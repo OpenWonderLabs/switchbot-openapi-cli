@@ -1,0 +1,49 @@
+src/lib/devices.ts
+  s_3183b13a595c62::t_c7149de55f474e 127-133,142,144,183,190,435,448,509,515-516
+tests/commands/mcp.test.ts
+  s_3183b13a595c62::t_2eedbacbce04c4 230-258
+tests/commands/plan.test.ts
+  s_3183b13a595c62::t_2eedbacbce04c4 277-302
+src/devices/resources.ts
+  s_3183b13a595c62::t_17468fe32cf116 1317-1329
+tests/commands/explain.test.ts
+  s_3183b13a595c62::t_3edecf3cb8354f 192-197,199-204,209
+src/devices/param-validator.ts
+  s_3183b13a595c62::t_c7149de55f474e 10,136,159,171,175-180
+src/lib/plan-preflight.ts
+  s_3183b13a595c62::t_c7149de55f474e 113
+src/commands/explain.ts
+  s_3183b13a595c62::t_c7149de55f474e 64
+src/commands/mcp.ts
+  s_3183b13a595c62::t_c7149de55f474e 859-860,899,942,1006
+tests/commands/devices.test.ts
+  s_3183b13a595c62::t_69df0939af49f9 214-219,221,234,249-265,2974
+tests/commands/schema.test.ts
+  s_3183b13a595c62::t_3edecf3cb8354f 212-222,423-442
+  s_3183b13a595c62::t_bc736a6698000b 443
+src/devices/catalog.ts
+  s_3183b13a595c62::t_17468fe32cf116 733
+CHANGELOG.md
+  s_3183b13a595c62::t_e54117e4099c28 21
+  s_3183b13a595c62::t_17468fe32cf116 12-15,19,22
+src/commands/schema.ts
+  s_3183b13a595c62::t_17468fe32cf116 12,106,108-115,117,121-129,137,146,150,158,178,205
+src/devices/cache.ts
+  s_3183b13a595c62::t_c7149de55f474e 191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b0854b4a5f075266b0a25950a198d89fe6a77504",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
