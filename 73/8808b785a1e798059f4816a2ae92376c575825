@@ -1,0 +1,92 @@
+tests/commands/expand.test.ts
+  s_3183b13a595c62::t_e8d58c31da8e48 44-45,182,187,191-217
+  s_3183b13a595c62::t_11642521c31bc5 218
+tests/commands/batch.test.ts
+  s_3183b13a595c62::t_c6c8ba6f6ee64d 185-198
+src/devices/cache.ts
+  s_3183b13a595c62::t_4236a72bb45efa 9-17,22,25,28,35,39,43,46,49-50,56-57,108-112,165-169,191-193
+  s_3183b13a595c62::t_fa4ca8f249ce58 34
+tests/commands/schema.test.ts
+  s_3183b13a595c62::t_796a0fbfcab2ea 188-193,195-211
+  s_3183b13a595c62::t_6646e763b098a2 401-411
+  s_3183b13a595c62::t_236a5d3643fa32 194
+src/commands/webhook.ts
+  s_3183b13a595c62::t_cd1c42313aac4a 15-21,115-116
+tests/devices/catalog-fidelity.test.ts
+  s_3183b13a595c62::t_6646e763b098a2 4,19-39
+tests/commands/devices.test.ts
+  s_3183b13a595c62::t_c6c8ba6f6ee64d 44,915-916,924
+  s_3183b13a595c62::t_fa4ca8f249ce58 160-163,178-193
+  s_3183b13a595c62::t_092d44ddb0eef1 233,926
+  s_3183b13a595c62::t_e7026a1cb84a4f 148-159,164-173,2931,2948-2959,3030-3032,3260
+  s_3183b13a595c62::t_74d8f040353139 194-232,234-243,864,908-914,917-923,925,927-928,1028,1043
+src/commands/devices.ts
+  s_3183b13a595c62::t_f5d77698e71466 48-49,57-59,69
+  s_3183b13a595c62::t_517883893af38e 237,264,302,311,322
+src/api/client.ts
+  s_3183b13a595c62::t_286398b8c8688a 95
+src/devices/resources.ts
+  s_3183b13a595c62::t_687e6dfff5feb6 195
+src/utils/filter.ts
+  s_3183b13a595c62::t_517883893af38e 214
+src/commands/schema.ts
+  s_3183b13a595c62::t_26b4dea8cbf73d 106,118-123,139,143,151,171,198
+src/devices/param-validator.ts
+  s_3183b13a595c62::t_c31539d0cfc73f 85-89,91-93,96-100,135-138,265-266,1341,1343-1344,1346,1349-1352
+  s_3183b13a595c62::t_236a5d3643fa32 329-332,334-335,1327,1342,1345,1347-1348
+tests/commands/webhook.test.ts
+  s_3183b13a595c62::t_796a0fbfcab2ea 129-130,144-153,166,171
+  s_3183b13a595c62::t_092d44ddb0eef1 154-155
+tests/lib/devices.test.ts
+  s_3183b13a595c62::t_6646e763b098a2 5,52-53,61-88
+  s_3183b13a595c62::t_abbd24e01b6206 89
+src/commands/mcp.ts
+  s_3183b13a595c62::t_54fb6006a61dcc 404,452,460
+  s_3183b13a595c62::t_796a0fbfcab2ea 478-489
+  s_3183b13a595c62::t_517883893af38e 938
+tests/commands/devices-json-fields.test.ts
+  s_3183b13a595c62::t_c75221a696a320 48,62,66
+tests/devices/param-validator.test.ts
+  s_3183b13a595c62::t_796a0fbfcab2ea 823
+  s_3183b13a595c62::t_236a5d3643fa32 852
+  s_3183b13a595c62::t_3ae12b95fb7e10 13-18,137-157,811-822
+tests/commands/plan.test.ts
+  s_3183b13a595c62::t_c6c8ba6f6ee64d 277-288
+docs/openapi-alignment-ambiguities.md
+  s_3183b13a595c62::t_ba1f6934b42ddf 99-108
+src/lib/devices.ts
+  s_3183b13a595c62::t_4a90f629d5c6f5 21,29,33-34,36,39-40,47-48,134-137,152-153,159-163,170,358,539,596,644,646,649,700
+  s_3183b13a595c62::t_c75221a696a320 701,716
+src/commands/expand.ts
+  s_3183b13a595c62::t_293e5244054fc2 28,41,63-66,85-86,167-170
+tests/commands/mcp.test.ts
+  s_3183b13a595c62::t_166d86bd22863b 171-229
+src/devices/catalog.ts
+  s_3183b13a595c62::t_236a5d3643fa32 939
+  s_3183b13a595c62::t_37cb279e5d8d2d 195-201,205,273,279-281,284,413,417-422,430,438,460,474-483,944-948,1090-1097,1162,1202-1214,1227-1231,1233-1235
+tests/mcp/output-schema-boundary.test.ts
+  s_3183b13a595c62::t_c75221a696a320 75-100
+  s_3183b13a595c62::t_02bb2415387b6c 101-128
+CHANGELOG.md
+  s_3183b13a595c62::t_2d2c14e9095e09 10-19
+tests/devices/webhook-alignment.test.ts
+  s_3183b13a595c62::t_5ae8e2d8e9983c 12
+  s_3183b13a595c62::t_6646e763b098a2 8,13-14
+  s_3183b13a595c62::t_236a5d3643fa32 7,9-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "738808b785a1e798059f4816a2ae92376c575825",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
