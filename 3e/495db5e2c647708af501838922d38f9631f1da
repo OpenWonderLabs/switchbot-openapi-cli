@@ -1,0 +1,23 @@
+CHANGELOG.md
+  s_0bf6c5ac794a1c::t_d071d54dbb8cd3 10
+package.json
+  s_0bf6c5ac794a1c::t_d071d54dbb8cd3 3
+package-lock.json
+  s_0bf6c5ac794a1c::t_674dee21fa02c7 3,10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3e495db5e2c647708af501838922d38f9631f1da",
+  "prompts": {},
+  "sessions": {
+    "s_0bf6c5ac794a1c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23144-f4f0-7622-b66d-80fea7ca1ffe",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
