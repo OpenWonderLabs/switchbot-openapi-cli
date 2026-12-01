@@ -211,7 +211,10 @@ describe('schema export', () => {
 
   it.each([
     ['S20', 'Robot Vacuum Cleaner S20', 'Robot Vacuum Cleaner s20'],
+    ['S1', 'Robot Vacuum Cleaner S1', 'WoSweeper'],
     ['S1 Plus', 'Robot Vacuum Cleaner S1 Plus', 'WoSweeperPlus'],
+    ['K10+', 'Mini Robot Vacuum K10+', 'WoSweeperMini'],
+    ['K10+ Pro', 'Mini Robot Vacuum K10+ Pro', 'WoSweeperMiniPro'],
   ])('maps %s and %s to the same webhook', async (shortName, fullName, contextType) => {
     for (const name of [shortName, fullName]) {
       const result = await runCli(registerSchemaCommand, ['schema', 'export', '--type', name]);
@@ -438,6 +441,23 @@ describe('schema export B3 slim flags', () => {
       expect(resources.webhooks.events.map(event => event.context.deviceType)).toEqual([
         'Robot Vacuum Cleaner s20', 'WoSweeperPlus',
       ]);
+    }
+  });
+
+  it.each([
+    [['K10+'], ['WoSweeperMini']],
+    [['K10+ Pro'], ['WoSweeperMiniPro']],
+    [['K10+', 'K10+ Pro'], ['WoSweeperMini', 'WoSweeperMiniPro']],
+    [['K10+', 'K10+ Pro', 'S1', 'S1 Plus'], ['WoSweeper', 'WoSweeperMini', 'WoSweeperMiniPro', 'WoSweeperPlus']],
+  ])('exports the exact webhook set for named and cached vacuums %j', async (names, contexts) => {
+    updateCacheFromDeviceList({
+      deviceList: names.map((deviceType, index) => ({ deviceId: `VAC-${index}`, deviceName: deviceType, deviceType })),
+      infraredRemoteList: [],
+    });
+    for (const args of [['--types', names.join(',')], ['--used']]) {
+      const result = await runCli(registerSchemaCommand, ['schema', 'export', ...args]);
+      const { resources } = JSON.parse(result.stdout.join('')).data as { resources: ResourceCatalog };
+      expect(resources.webhooks.events.map(event => event.context.deviceType)).toEqual(contexts);
     }
   });
 

@@ -10,6 +10,7 @@ import {
   type DeviceCatalogEntry,
   type CommandSpec,
 } from '../devices/catalog.js';
+import { isWeatherStationTextCommand } from '../devices/param-validator.js';
 import {
   getCachedDevice,
   updateCacheFromDeviceList,
@@ -443,9 +444,11 @@ export function validateCommandForDevice(
     };
   }
 
-  // Warn when a parameter is required but the user omitted it
+  // OpenAPI uses "default" for commands without parameters. WeatherStation
+  // text commands also accept that literal as user-provided text.
   const paramRequired = !noParamExpected && spec.parameter !== 'default';
-  if (paramRequired && parameter === undefined) {
+  const defaultPlaceholder = parameter === 'default' && !isWeatherStationTextCommand(match.type, normalizedCmd);
+  if (paramRequired && (parameter === undefined || defaultPlaceholder)) {
     const example = (spec as { exampleParams?: string[] }).exampleParams?.[0];
     return {
       ok: false,

@@ -668,7 +668,10 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
     category: 'physical',
     description: 'Entry-level robot vacuum with start/stop/dock and four suction power levels.',
     role: 'cleaning',
-    aliases: ['Robot Vacuum', 'S1', 'S1 Plus', 'Robot Vacuum Cleaner S1 Plus', 'K10+', 'K10+ Pro'],
+    aliases: [
+      'Robot Vacuum', 'S1', 'S1 Plus', 'Robot Vacuum Cleaner S1 Plus',
+      'K10+', 'Mini Robot Vacuum K10+', 'K10+ Pro', 'Mini Robot Vacuum K10+ Pro',
+    ],
     commands: [
       { command: 'start', parameter: '—', description: 'Start cleaning', idempotent: true },
       { command: 'stop', parameter: '—', description: 'Stop cleaning', idempotent: true },

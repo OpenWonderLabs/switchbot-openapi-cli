@@ -1319,6 +1319,8 @@ const WEBHOOK_INVENTORY_ALIASES: Record<string, readonly string[]> = {
   WoKeypad: ['Keypad'],
   'Robot Vacuum Cleaner s20': ['S20'],
   WoSweeperPlus: ['S1 Plus'],
+  WoSweeperMini: ['K10+'],
+  WoSweeperMiniPro: ['K10+ Pro'],
 };
 
 export function webhookInventoryNames(event: WebhookEventSpec): string[] {

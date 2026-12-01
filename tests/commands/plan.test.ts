@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resetCatalogOverlayCache } from '../../src/devices/catalog.js';
 import { readAudit } from '../../src/utils/audit.js';
 
 // The real private claim and receipt paths are bound when plan-store is imported.
@@ -274,8 +275,13 @@ describe('plan command', () => {
   });
 
   describe('plan run', () => {
-    it.each(['customPage', 'customQuote'])('requires WeatherStation %s text before preview or dispatch', async command => {
-      cacheMock.map.set('WEATHER', { type: 'WeatherStation', name: 'Weather', category: 'physical' });
+    it.each([
+      ['WeatherStation', 'customPage'],
+      ['WeatherStation', 'customQuote'],
+      ['Weather Station', 'customPage'],
+      ['Weather Station', 'customQuote'],
+    ])('requires %s %s text before preview or dispatch', async (type, command) => {
+      cacheMock.map.set('WEATHER', { type, name: 'Weather', category: 'physical' });
       for (const flags of [[], ['--dry-run']]) {
         for (const parameter of [[1, 2], { note: 'text' }, false, 123, null, undefined]) {
           const file = writePlan({
@@ -297,6 +303,55 @@ describe('plan command', () => {
         expect(apiMock.__instance.post).toHaveBeenLastCalledWith('/v1.1/devices/WEATHER/commands', {
           command, commandType: 'command', parameter,
         });
+      }
+    });
+
+    it('blocks the default placeholder for required overlay parameters before running a plan', async () => {
+      const directory = path.join(tmp, '.switchbot');
+      fs.mkdirSync(directory);
+      const catalogPath = path.join(directory, 'catalog.json');
+      fs.writeFileSync(catalogPath, JSON.stringify([{
+        type: 'QA Dimmer',
+        category: 'physical',
+        commands: [
+          { command: 'setLevel', parameter: 'integer 1-10', description: 'Set dimmer level' },
+          { command: 'turnOn', parameter: '—', description: 'Turn on' },
+        ],
+      }]));
+      const homedir = vi.spyOn(os, 'homedir').mockReturnValue(tmp);
+      resetCatalogOverlayCache();
+      cacheMock.map.set('DIMMER', { type: 'QA Dimmer', name: 'Dimmer', category: 'physical' });
+      apiMock.__instance.post.mockResolvedValue({ data: { body: {} } });
+      try {
+        const invalidPlan = writePlan({
+          version: '1.0',
+          steps: [{ type: 'command', deviceId: 'DIMMER', command: 'setLevel', parameter: 'default' }],
+        });
+        for (const dryRun of [true, false]) {
+          flagsMock.dryRun = dryRun;
+          const result = await runCli(registerPlanCommand, ['plan', 'run', invalidPlan]);
+          expect(result.exitCode).toBe(2);
+          expect(result.stderr.join('\n')).toContain('requires a parameter (integer 1-10)');
+        }
+        expect(apiMock.__instance.post).not.toHaveBeenCalled();
+
+        const validPlan = writePlan({
+          version: '1.0',
+          steps: [
+            { type: 'command', deviceId: 'DIMMER', command: 'setLevel', parameter: '5' },
+            { type: 'command', deviceId: 'DIMMER', command: 'turnOn' },
+          ],
+        });
+        const result = await runCli(registerPlanCommand, ['plan', 'run', validPlan]);
+        expect(result.exitCode).toBeNull();
+        expect(apiMock.__instance.post.mock.calls).toEqual([
+          ['/v1.1/devices/DIMMER/commands', { command: 'setLevel', commandType: 'command', parameter: '5' }],
+          ['/v1.1/devices/DIMMER/commands', { command: 'turnOn', commandType: 'command', parameter: 'default' }],
+        ]);
+      } finally {
+        homedir.mockRestore();
+        resetCatalogOverlayCache();
+        fs.rmSync(catalogPath, { force: true });
       }
     });
 

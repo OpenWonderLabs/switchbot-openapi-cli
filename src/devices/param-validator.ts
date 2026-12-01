@@ -131,12 +131,14 @@ export type ValidateResult =
   | { ok: true; normalized?: string }
   | { ok: false; error: string };
 
+export function isWeatherStationTextCommand(deviceType: string | undefined, command: string | undefined): boolean {
+  return deviceType !== undefined && command !== undefined &&
+    WEATHER_STATION_TEXT_COMMANDS.has(command) && canonicalizeDeviceType(deviceType) === 'WeatherStation';
+}
+
 export function parseParameterForWire(parameter: string | undefined, deviceType?: string, command?: string): unknown {
   if (parameter === undefined) return 'default';
-  if (command && WEATHER_STATION_TEXT_COMMANDS.has(command) && deviceType &&
-      canonicalizeDeviceType(deviceType) === 'WeatherStation') {
-    return parameter;
-  }
+  if (isWeatherStationTextCommand(deviceType, command)) return parameter;
   const trimmed = parameter.trim();
   // S30 selfClean explicitly takes a JSON number; other scalar commands use strings.
   if (command === 'selfClean' && deviceType && canonicalizeDeviceType(deviceType) === 'Robot Vacuum Cleaner S30' && /^[1-4]$/.test(trimmed)) {
@@ -171,12 +173,12 @@ export function validateParameter(
   parameter: unknown,
 ): ValidateResult {
   if (!deviceType) return { ok: true };
-  const dt = canonicalizeDeviceType(deviceType);
-  if (dt === 'WeatherStation' && WEATHER_STATION_TEXT_COMMANDS.has(command)) {
+  if (isWeatherStationTextCommand(deviceType, command)) {
     return typeof parameter === 'string'
       ? { ok: true }
       : { ok: false, error: `${command} requires a string parameter.` };
   }
+  const dt = canonicalizeDeviceType(deviceType);
   const raw = parameter === undefined || typeof parameter === 'string' ? parameter : JSON.stringify(parameter);
 
   // --- Air Conditioner ---

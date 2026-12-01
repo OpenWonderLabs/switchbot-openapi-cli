@@ -3,6 +3,7 @@ import { parseErrorText } from '../helpers/mcp-test-utils.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resetCatalogOverlayCache } from '../../src/devices/catalog.js';
 import { Command } from 'commander';
 
 // ---------------------------------------------------------------------------
@@ -227,8 +228,13 @@ describe('mcp server', () => {
     }
   });
 
-  it.each(['customPage', 'customQuote'])('requires a string for WeatherStation %s in previews and sends', async command => {
-    cacheMock.map.set('WEATHER', { type: 'WeatherStation', name: 'Weather', category: 'physical' });
+  it.each([
+    ['WeatherStation', 'customPage'],
+    ['WeatherStation', 'customQuote'],
+    ['Weather Station', 'customPage'],
+    ['Weather Station', 'customQuote'],
+  ])('requires a string for %s %s in previews and sends', async (type, command) => {
+    cacheMock.map.set('WEATHER', { type, name: 'Weather', category: 'physical' });
     apiMock.__instance.post.mockResolvedValue({ data: { body: {} } });
     const { client } = await pair();
     try {
@@ -253,6 +259,54 @@ describe('mcp server', () => {
       }
     } finally {
       await client.close();
+    }
+  });
+
+  it('rejects the default placeholder for a required overlay parameter before MCP dispatch', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-mcp-catalog-'));
+    const directory = path.join(home, '.switchbot');
+    fs.mkdirSync(directory);
+    fs.writeFileSync(path.join(directory, 'catalog.json'), JSON.stringify([{
+      type: 'QA Dimmer',
+      category: 'physical',
+      commands: [
+        { command: 'setLevel', parameter: 'integer 1-10', description: 'Set dimmer level' },
+        { command: 'turnOn', parameter: '—', description: 'Turn on' },
+      ],
+    }]));
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
+    resetCatalogOverlayCache();
+    cacheMock.map.set('DIMMER', { type: 'QA Dimmer', name: 'Dimmer', category: 'physical' });
+    apiMock.__instance.post.mockResolvedValue({ data: { body: {} } });
+    try {
+      const { client } = await pair();
+      try {
+        for (const dryRun of [true, false]) {
+          const result = await client.callTool({
+            name: 'send_command',
+            arguments: { deviceId: 'DIMMER', command: 'setLevel', parameter: 'default', dryRun },
+          });
+          expect(result.isError).toBe(true);
+          expect(result.structuredContent).toMatchObject({
+            error: { message: expect.stringContaining('requires a parameter (integer 1-10)') },
+          });
+        }
+        expect(apiMock.__instance.post).not.toHaveBeenCalled();
+
+        for (const args of [{ command: 'setLevel', parameter: '5' }, { command: 'turnOn' }, { command: 'turnOn', parameter: 'default' }]) {
+          const result = await client.callTool({ name: 'send_command', arguments: { deviceId: 'DIMMER', ...args } });
+          expect(result.isError).toBeFalsy();
+          expect(apiMock.__instance.post).toHaveBeenLastCalledWith('/v1.1/devices/DIMMER/commands', {
+            command: args.command, commandType: 'command', parameter: args.parameter ?? 'default',
+          });
+        }
+      } finally {
+        await client.close();
+      }
+    } finally {
+      homedir.mockRestore();
+      resetCatalogOverlayCache();
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 
