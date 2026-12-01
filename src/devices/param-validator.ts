@@ -7,6 +7,7 @@ export const AC_FAN_MAP: Record<string, number> = { auto: 1, low: 2, mid: 3, hig
 export const CURTAIN_MODE_MAP: Record<string, string> = { default: 'ff', performance: '0', silent: '1' };
 export const RELAY_MODE_MAP: Record<string, number> = { toggle: 0, edge: 1, detached: 2, momentary: 3 };
 const BLIND_DIRECTION = new Set(['up', 'down']);
+const WEATHER_STATION_TEXT_COMMANDS = new Set(['customQuote', 'customPage']);
 const LIGHT_EFFECT_DEVICES: Record<string, true> = {
   'Permanent Outdoor Lights': true,
   'RGBIC Neon Rope Light': true,
@@ -132,7 +133,7 @@ export type ValidateResult =
 
 export function parseParameterForWire(parameter: string | undefined, deviceType?: string, command?: string): unknown {
   if (parameter === undefined) return 'default';
-  if ((command === 'customQuote' || command === 'customPage') && deviceType &&
+  if (command && WEATHER_STATION_TEXT_COMMANDS.has(command) && deviceType &&
       canonicalizeDeviceType(deviceType) === 'WeatherStation') {
     return parameter;
   }
@@ -155,7 +156,7 @@ export function parseParameterForWire(parameter: string | undefined, deviceType?
 }
 
 /**
- * Validate a raw wire-format parameter string for (deviceType, command)
+ * Validate a CLI string or a typed JSON parameter for (deviceType, command)
  * combos where the shape is well-defined. Unknown combos pass through so
  * `devices command` remains a usable escape hatch for types/commands the
  * CLI hasn't modelled yet.
@@ -167,10 +168,16 @@ export function parseParameterForWire(parameter: string | undefined, deviceType?
 export function validateParameter(
   deviceType: string | undefined,
   command: string,
-  raw: string | undefined,
+  parameter: unknown,
 ): ValidateResult {
   if (!deviceType) return { ok: true };
   const dt = canonicalizeDeviceType(deviceType);
+  if (dt === 'WeatherStation' && WEATHER_STATION_TEXT_COMMANDS.has(command)) {
+    return typeof parameter === 'string'
+      ? { ok: true }
+      : { ok: false, error: `${command} requires a string parameter.` };
+  }
+  const raw = parameter === undefined || typeof parameter === 'string' ? parameter : JSON.stringify(parameter);
 
   // --- Air Conditioner ---
   if (dt === 'Air Conditioner' && command === 'setAll') {

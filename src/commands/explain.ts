@@ -61,7 +61,7 @@ Examples:
         const desc: DescribeResult = await describeDevice(deviceId, { live: wantLive });
 
         const warnings: string[] = [...(desc.warnings ?? [])];
-        if (desc.isPhysical && !(desc.device as Device).enableCloudService) {
+        if (desc.isPhysical && (desc.device as Device).enableCloudService === false) {
           warnings.push('Cloud service disabled on this device — commands will fail.');
         }
         if (!desc.catalog) {

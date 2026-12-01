@@ -211,9 +211,14 @@ describe('devices command', () => {
       expect(apiMock.__instance.get).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['legacy', 'fresh'])('refreshes a complete Keypad inventory from a %s snapshot', async snapshot => {
+    it.each([
+      ['legacy', 'Keypad'],
+      ['fresh', 'Keypad'],
+      ['legacy', 'Lock Vision'],
+      ['legacy', 'Lock Vision Pro'],
+    ])('refreshes a %s snapshot to restore the full %s inventory', async (snapshot, deviceType) => {
       const keypad = {
-        deviceId: 'KEYPAD', deviceName: 'Keypad', deviceType: 'Keypad', lockDeviceId: 'LOCK',
+        deviceId: 'KEYPAD', deviceName: 'Security Device', deviceType, lockDeviceId: 'LOCK',
         keyList: [{ id: 123, password: 'fake-encrypted-passcode', iv: 'fake-iv' }],
       };
       const inventoryResponse = { data: { body: { deviceList: [keypad], infraredRemoteList: [] } } };
@@ -226,7 +231,7 @@ describe('devices command', () => {
         fs.writeFileSync(cachePath, JSON.stringify(legacy));
       }
       resetListCache();
-      expect(getCachedDevice('KEYPAD')?.type).toBe('Keypad');
+      expect(getCachedDevice('KEYPAD')?.type).toBe(deviceType);
       apiMock.__instance.get.mockResolvedValueOnce(inventoryResponse);
       const result = await runCli(registerDevicesCommand, ['--cache', '5m', 'devices', 'list', '--json']);
       expect(JSON.parse(result.stdout.join('\n')).data.deviceList).toStrictEqual([keypad]);
@@ -239,6 +244,23 @@ describe('devices command', () => {
       const failed = await runCli(registerDevicesCommand, ['--cache', '5m', 'devices', 'list', '--json']);
       expect(failed.exitCode).not.toBeNull();
       expect(JSON.parse(failed.stdout.join('\n')).error.message).toContain('inventory failed');
+    });
+
+    it('makes one live inventory request when describe misses in an account with a key list', async () => {
+      const body = {
+        deviceList: [{
+          deviceId: 'LOCK', deviceName: 'Lock', deviceType: 'Lock Vision',
+          keyList: [{ id: 123, password: 'fake-encrypted-passcode', iv: 'fake-iv' }],
+        }],
+        infraredRemoteList: [],
+      };
+      updateCacheFromDeviceList(body);
+      apiMock.__instance.get.mockResolvedValue({ data: { body } });
+
+      const result = await runCli(registerDevicesCommand, ['--cache', '5m', '--json', 'devices', 'describe', 'MISSING']);
+      expect(result.exitCode).not.toBeNull();
+      expect(JSON.parse(result.stdout.join('\n')).error.message).toContain('MISSING');
+      expect(apiMock.__instance.get.mock.calls).toEqual([['/v1.1/devices']]);
     });
 
     it('preserves Vision Doorbell lock bindings in cold and warm JSON inventory', async () => {
@@ -2949,6 +2971,7 @@ describe('devices command', () => {
       ['customQuote', '[1,2]'],
       ['customPage', '{"note":"text"}'],
       ['customQuote', '今天晴朗'],
+      ['customPage', 'default'],
     ])('sends WeatherStation %s with a text parameter', async (command, parameter) => {
       const result = await runCli(registerDevicesCommand, ['devices', 'command', 'WEATHER', command, parameter]);
       expect(result.exitCode).toBeNull();

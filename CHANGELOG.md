@@ -9,13 +9,17 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed (BREAKING)
+
+- The MCP `list_devices` output schema now makes `deviceList[].enableCloudService` optional. Update clients and validators to accept `boolean | undefined`. An omitted field means unknown, `false` means disabled, and `true` means enabled.
+
 ### Fixed
 
 - `devices expand setMode` sends the single-channel mode for Relay Switch 1 and 1PM and retains the channel and mode format for Relay Switch 2PM.
-- MCP and cached device lists preserve omitted cloud-service and Hub fields, including MindClip and Kata Friends inventories. An omitted cloud-service field means the state is unknown.
+- Cached device lists preserve omitted cloud-service and Hub fields, including MindClip and Kata Friends inventories. `devices explain` warns about disabled cloud service only when the API reports `false`.
 - Documented DVD Player, Projector, Camera, Air Purifier, Water Heater and Robot Vacuum Cleaner IR remotes support built-in power commands and report when device confirmation is unavailable.
-- Cached inventory retains Curtain metadata and refreshes complete Keypad inventory without writing passcode data to disk. CLI status prefers the type returned by the API.
-- Keypad deletion accepts safe integer IDs and decimal integer strings. WeatherStation text is sent as text, Kata toggles validate `on` and `off`, and discovery reports model-specific webhook support and metering units. Webhook query details display both Unix seconds and milliseconds correctly.
+- Cached inventory retains Curtain metadata and refreshes complete Keypad and Lock Vision inventory without writing passcode data to disk. A missing device ID triggers a second lookup only after a cache hit. CLI status prefers the type returned by the API.
+- Keypad deletion accepts safe integer IDs and decimal integer strings. WeatherStation text commands require strings, including in previews and plans. Kata toggles validate `on` and `off`. Webhook discovery resolves short and full model names to the same event, metered devices report their documented units, and webhook query details display both Unix seconds and milliseconds correctly.
 
 ## [3.11.0]
 

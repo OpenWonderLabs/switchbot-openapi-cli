@@ -227,6 +227,35 @@ describe('mcp server', () => {
     }
   });
 
+  it.each(['customPage', 'customQuote'])('requires a string for WeatherStation %s in previews and sends', async command => {
+    cacheMock.map.set('WEATHER', { type: 'WeatherStation', name: 'Weather', category: 'physical' });
+    apiMock.__instance.post.mockResolvedValue({ data: { body: {} } });
+    const { client } = await pair();
+    try {
+      for (const dryRun of [true, false]) {
+        for (const parameter of [[1, 2], { note: 'text' }, false, 123, undefined]) {
+          const result = await client.callTool({
+            name: 'send_command', arguments: { deviceId: 'WEATHER', command, parameter, dryRun },
+          });
+          expect(result.isError, JSON.stringify({ parameter, dryRun })).toBe(true);
+        }
+      }
+      expect(apiMock.__instance.post).not.toHaveBeenCalled();
+      for (const parameter of ['default', '[1,2]', '{"note":"text"}', 'false', '123']) {
+        const args = { deviceId: 'WEATHER', command, parameter };
+        const preview = await client.callTool({ name: 'send_command', arguments: { ...args, dryRun: true } });
+        expect(preview.structuredContent).toMatchObject({ wouldSend: { parameter } });
+        const result = await client.callTool({ name: 'send_command', arguments: args });
+        expect(result.isError).toBeFalsy();
+        expect(apiMock.__instance.post).toHaveBeenLastCalledWith('/v1.1/devices/WEATHER/commands', {
+          command, commandType: 'command', parameter,
+        });
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
   it('validates structured tool errors after SDK discovery', async () => {
     cacheMock.map.set('BULB1', { type: 'Color Bulb', name: 'Desk Lamp', category: 'physical' });
     const { server, client } = await pair();

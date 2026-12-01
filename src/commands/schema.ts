@@ -9,7 +9,7 @@ import {
   type DeviceCatalogEntry,
   type SafetyTier,
 } from '../devices/catalog.js';
-import { RESOURCE_CATALOG, type ResourceCatalog } from '../devices/resources.js';
+import { RESOURCE_CATALOG, webhookInventoryNames, type ResourceCatalog, type WebhookEventSpec } from '../devices/resources.js';
 import { loadCache } from '../devices/cache.js';
 
 interface SchemaEntry {
@@ -103,23 +103,30 @@ function projectFields<T extends Record<string, unknown>>(entry: T, fields: stri
   return out;
 }
 
-function resourcesForTypes(types: DeviceCatalogEntry[], requestedNames?: Set<string>): ResourceCatalog {
+function resourcesForTypes(types: DeviceCatalogEntry[], nameFilters: Set<string>[]): ResourceCatalog {
   const { version, scenes, webhooks, keys } = RESOURCE_CATALOG;
-  // A catalog alias can be a model with its own event (Keypad Touch) or
-  // just a spelling with no event of its own (S30). Prefer an exact event.
-  const eventModel = (event: ResourceCatalog['webhooks']['events'][number]) =>
-    event.context.deviceType === 'WoKeypad' ? 'keypad' : event.devicePattern.toLowerCase();
-  const eventNames = new Set(webhooks.events.flatMap(e => [eventModel(e), e.context.deviceType.toLowerCase()]));
+  const eventsByName = new Map<string, WebhookEventSpec[]>();
+  for (const event of webhooks.events) {
+    for (const name of new Set(webhookInventoryNames(event))) {
+      const matches = eventsByName.get(name) ?? [];
+      matches.push(event);
+      eventsByName.set(name, matches);
+    }
+  }
   const names = new Set<string>();
-  const selectedEvents = new Set<string>();
+  const selectedEvents = new Set<WebhookEventSpec>();
   for (const entry of types) {
     const aliases = [entry.type.toLowerCase(), ...(entry.aliases ?? []).map(a => a.toLowerCase())];
     for (const name of aliases) names.add(name);
-    const requested = aliases.filter(name => requestedNames?.has(name));
-    const fallback = aliases.find(name => eventNames.has(name));
-    for (const name of requested.length ? requested : aliases) {
-      if (eventNames.has(name)) selectedEvents.add(name);
-      else if (fallback) selectedEvents.add(fallback);
+    const entryEvents = aliases.map(name => eventsByName.get(name) ?? []);
+    // A spelling alias can fall back to the family's primary event. Aliases
+    // for distinct models with their own events are resolved first above.
+    const fallback = entryEvents.find(events => events.length > 0) ?? [];
+    const allowedByFilter = nameFilters.map(filter => new Set(
+      aliases.filter(name => filter.has(name)).flatMap(name => eventsByName.get(name) ?? fallback),
+    ));
+    for (const event of entryEvents.flat()) {
+      if (allowedByFilter.every(allowed => allowed.has(event))) selectedEvents.add(event);
     }
   }
   return {
@@ -127,7 +134,7 @@ function resourcesForTypes(types: DeviceCatalogEntry[], requestedNames?: Set<str
     scenes: { description: scenes.description, operations: [] },
     webhooks: {
       endpoints: [],
-      events: webhooks.events.filter(e => selectedEvents.has(eventModel(e)) || selectedEvents.has(e.context.deviceType.toLowerCase())),
+      events: webhooks.events.filter(event => selectedEvents.has(event)),
     },
     keys: keys.filter((key) => key.supportedDevices.some((name) => names.has(name.toLowerCase()))),
   };
@@ -136,11 +143,11 @@ function resourcesForTypes(types: DeviceCatalogEntry[], requestedNames?: Set<str
 function runSchemaExport(options: { type?: string; types?: string; role?: string; category?: string; compact?: boolean; used?: boolean; project?: string; capabilities?: boolean }): Promise<void> | void {
   const catalog = getEffectiveCatalog();
   let filtered = catalog;
-  let requestedNames: Set<string> | undefined;
+  const nameFilters: Set<string>[] = [];
 
   if (options.type) {
     const q = options.type.toLowerCase();
-    requestedNames = new Set([q]);
+    nameFilters.push(new Set([q]));
     filtered = filtered.filter((e) =>
       e.type.toLowerCase() === q ||
       (e.aliases ?? []).some((a) => a.toLowerCase() === q),
@@ -148,7 +155,7 @@ function runSchemaExport(options: { type?: string; types?: string; role?: string
   }
   if (options.types) {
     const set = new Set(options.types.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
-    requestedNames ??= set;
+    nameFilters.push(set);
     filtered = filtered.filter((e) =>
       set.has(e.type.toLowerCase()) ||
       (e.aliases ?? []).some((a) => set.has(a.toLowerCase())),
@@ -168,7 +175,7 @@ function runSchemaExport(options: { type?: string; types?: string; role?: string
       const usedTypes = new Set(
         Object.values(cache.devices).map((d) => d.type.toLowerCase()),
       );
-      requestedNames ??= usedTypes;
+      nameFilters.push(usedTypes);
       filtered = filtered.filter((e) =>
         usedTypes.has(e.type.toLowerCase()) ||
         (e.aliases ?? []).some((a) => usedTypes.has(a.toLowerCase())),
@@ -195,7 +202,7 @@ function runSchemaExport(options: { type?: string; types?: string; role?: string
     };
     if (!options.compact) {
       payload.generatedAt = new Date().toISOString();
-      payload.resources = filtered === catalog ? RESOURCE_CATALOG : resourcesForTypes(filtered, requestedNames);
+      payload.resources = filtered === catalog ? RESOURCE_CATALOG : resourcesForTypes(filtered, nameFilters);
       payload.cliAddedFields = [
         {
           field: 'fetchedAt',

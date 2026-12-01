@@ -1314,6 +1314,19 @@ export const RESOURCE_CATALOG: ResourceCatalog = {
   ],
 };
 
+// Models sharing a command catalog entry can have separate webhook identities.
+const WEBHOOK_INVENTORY_ALIASES: Record<string, readonly string[]> = {
+  WoKeypad: ['Keypad'],
+  'Robot Vacuum Cleaner s20': ['S20'],
+  WoSweeperPlus: ['S1 Plus'],
+};
+
+export function webhookInventoryNames(event: WebhookEventSpec): string[] {
+  const { devicePattern, context: { deviceType } } = event;
+  return [devicePattern, deviceType, ...(WEBHOOK_INVENTORY_ALIASES[deviceType] ?? [])]
+    .map(name => name.toLowerCase());
+}
+
 /** Convenience: return the documented webhook context device types. */
 export function listWebhookContextDeviceTypes(): string[] {
   return RESOURCE_CATALOG.webhooks.events.map((e) => e.context.deviceType);

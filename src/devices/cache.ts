@@ -188,7 +188,7 @@ export function updateCacheFromDeviceList(body: DeviceListBodyShape, scope = rea
   const cache: DeviceCache = {
     lastUpdated: new Date().toISOString(),
     devices,
-    // Keypad key lists may contain encrypted passcodes and IVs. Keep only
+    // Key lists may contain encrypted passcodes and IVs. Keep only
     // metadata and fetch the full list on demand when it includes key lists.
     inventoryComplete: !body.deviceList.some(d => d.keyList !== undefined),
   };

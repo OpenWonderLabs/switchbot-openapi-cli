@@ -274,6 +274,32 @@ describe('plan command', () => {
   });
 
   describe('plan run', () => {
+    it.each(['customPage', 'customQuote'])('requires WeatherStation %s text before preview or dispatch', async command => {
+      cacheMock.map.set('WEATHER', { type: 'WeatherStation', name: 'Weather', category: 'physical' });
+      for (const flags of [[], ['--dry-run']]) {
+        for (const parameter of [[1, 2], { note: 'text' }, false, 123, null, undefined]) {
+          const file = writePlan({
+            version: '1.0', steps: [{ type: 'command', deviceId: 'WEATHER', command, parameter }],
+          });
+          const result = await runCli(registerPlanCommand, ['plan', 'run', file, ...flags]);
+          expect(result.exitCode, JSON.stringify({ parameter, flags })).toBe(2);
+        }
+      }
+      expect(apiMock.__instance.post).not.toHaveBeenCalled();
+
+      apiMock.__instance.post.mockResolvedValue({ data: { body: {} } });
+      for (const parameter of ['default', '[1,2]', '{"note":"text"}']) {
+        const file = writePlan({
+          version: '1.0', steps: [{ type: 'command', deviceId: 'WEATHER', command, parameter }],
+        });
+        const result = await runCli(registerPlanCommand, ['plan', 'run', file]);
+        expect(result.exitCode).toBeNull();
+        expect(apiMock.__instance.post).toHaveBeenLastCalledWith('/v1.1/devices/WEATHER/commands', {
+          command, commandType: 'command', parameter,
+        });
+      }
+    });
+
     it('blocks a non-integer Keypad deletion during preflight before any POST', async () => {
       cacheMock.map.set('KEYPAD', { type: 'Keypad', name: 'Keypad', category: 'physical' });
       const file = writePlan({

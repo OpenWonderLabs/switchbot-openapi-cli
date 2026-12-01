@@ -730,7 +730,7 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
     category: 'physical',
     description: 'Advanced floor cleaning robot with sweep/mop modes, self-wash dock, and humidifier refill.',
     role: 'cleaning',
-    aliases: ['S10', 'Robot Vacuum Cleaner S10', 'Robot Vacuum Cleaner S20', 'S20'],
+    aliases: ['S10', 'Robot Vacuum Cleaner S10', 'Robot Vacuum Cleaner S20', 'Floor Cleaning Robot S20', 'S20'],
     commands: [
       { command: 'startClean', parameter: '\'{"action":"sweep"|"sweep_mop","param":{"fanLevel":1-4,"waterLevel":1-2,"times":1-2639999}}\'', description: 'Begin a cleaning session', idempotent: false, exampleParams: ['{"action":"sweep","param":{"fanLevel":2,"waterLevel":1,"times":1}}'] },
       { command: 'pause', parameter: '—', description: 'Pause cleaning', idempotent: true },

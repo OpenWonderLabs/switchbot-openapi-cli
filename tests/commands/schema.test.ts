@@ -209,6 +209,17 @@ describe('schema export', () => {
     }
   });
 
+  it.each([
+    ['S20', 'Robot Vacuum Cleaner S20', 'Robot Vacuum Cleaner s20'],
+    ['S1 Plus', 'Robot Vacuum Cleaner S1 Plus', 'WoSweeperPlus'],
+  ])('maps %s and %s to the same webhook', async (shortName, fullName, contextType) => {
+    for (const name of [shortName, fullName]) {
+      const result = await runCli(registerSchemaCommand, ['schema', 'export', '--type', name]);
+      const { resources } = JSON.parse(result.stdout.join('')).data as { resources: ResourceCatalog };
+      expect(resources.webhooks.events.map(event => event.context.deviceType)).toEqual([contextType]);
+    }
+  });
+
   it('uses the schema help projection tip to retrieve only type and commands', async () => {
     const help = await runCli(registerSchemaCommand, ['schema', 'export', '--help']);
     const projection = help.stdout.join('\n').match(/^\s*(--[\w-]+ type,commands)\s/m)?.[1];
@@ -407,6 +418,27 @@ describe('schema export B3 slim flags', () => {
     const { types, resources } = JSON.parse(res.stdout.join('')).data;
     expect(types.map((entry: { type: string }) => entry.type)).toEqual(['Pan/Tilt Cam 2K']);
     expect(resources.webhooks.events).toEqual([]);
+  });
+
+  it('selects exact model webhooks for combined names and cached inventory', async () => {
+    updateCacheFromDeviceList({
+      deviceList: [
+        { deviceId: 'A', deviceName: 'Vacuum', deviceType: 'S20' },
+        { deviceId: 'B', deviceName: 'Vacuum Plus', deviceType: 'S1 Plus' },
+      ],
+      infraredRemoteList: [],
+    });
+    for (const args of [
+      ['--types', 'S20,S1 Plus'],
+      ['--used'],
+      ['--used', '--types', 'S10,Robot Vacuum Cleaner S20,S1,Robot Vacuum Cleaner S1 Plus'],
+    ]) {
+      const result = await runCli(registerSchemaCommand, ['schema', 'export', ...args]);
+      const { resources } = JSON.parse(result.stdout.join('')).data as { resources: ResourceCatalog };
+      expect(resources.webhooks.events.map(event => event.context.deviceType)).toEqual([
+        'Robot Vacuum Cleaner s20', 'WoSweeperPlus',
+      ]);
+    }
   });
 
   it('--project projects only requested top-level keys on each entry', async () => {

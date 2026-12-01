@@ -124,6 +124,13 @@ export async function fetchDeviceList(
   client?: AxiosInstance,
   options: { bypassCache?: boolean } = {},
 ): Promise<DeviceListBody> {
+  return (await readDeviceList(client, options)).body;
+}
+
+async function readDeviceList(
+  client?: AxiosInstance,
+  options: { bypassCache?: boolean } = {},
+): Promise<{ body: DeviceListBody; fromCache: boolean }> {
   const scope = readCredentialScope();
   // TTL-gated read: when the on-disk cache is younger than the configured
   // list TTL, skip the API call and synthesize a DeviceListBody from the
@@ -132,9 +139,9 @@ export async function fetchDeviceList(
   if (!options.bypassCache && mode.listTtlMs > 0 && isListCacheFresh(mode.listTtlMs)) {
     const cached = loadCache();
     // Older snapshots omitted Curtain details and could not record whether
-    // Keypad key lists were present. They still work for device type lookups.
+    // Keypad or Lock Vision key lists were present.
     if (cached && (cached.inventoryComplete ??
-        !Object.values(cached.devices).some(d => d.category === 'physical' && /^(curtain|keypad)/i.test(d.type)))) {
+        !Object.values(cached.devices).some(d => d.category === 'physical' && /^(curtain|keypad|lock vision)/i.test(d.type)))) {
       const deviceList: Device[] = [];
       const infraredRemoteList: InfraredDevice[] = [];
       for (const [deviceId, entry] of Object.entries(cached.devices)) {
@@ -173,14 +180,14 @@ export async function fetchDeviceList(
         }
       }
       assertCredentialScope(scope);
-      return { deviceList, infraredRemoteList };
+      return { body: { deviceList, infraredRemoteList }, fromCache: true };
     }
   }
   const c = client ?? createClient();
   const res = await c.get<{ body: DeviceListBody }>('/v1.1/devices');
   assertCredentialScope(scope);
   updateCacheFromDeviceList(res.data.body, scope);
-  return res.data.body;
+  return { body: res.data.body, fromCache: false };
 }
 
 /** Fetch live status for a single physical device. IR remotes have no status channel. */
@@ -425,8 +432,7 @@ export function validateCommandForDevice(
   if (!spec) return { ok: true, normalized: normalizedCmd, caseNormalizedFrom };
 
   const noParamExpected = spec.parameter === '—';
-  const userProvidedParam = parameter !== undefined && parameter !== 'default';
-  if (noParamExpected && userProvidedParam) {
+  if (noParamExpected && parameter !== undefined && parameter !== 'default') {
     return {
       ok: false,
       error: new CommandValidationError(
@@ -439,7 +445,7 @@ export function validateCommandForDevice(
 
   // Warn when a parameter is required but the user omitted it
   const paramRequired = !noParamExpected && spec.parameter !== 'default';
-  if (paramRequired && !userProvidedParam) {
+  if (paramRequired && parameter === undefined) {
     const example = (spec as { exampleParams?: string[] }).exampleParams?.[0];
     return {
       ok: false,
@@ -500,19 +506,14 @@ export async function describeDevice(
   options: { live?: boolean } = {},
   client?: AxiosInstance
 ): Promise<DescribeResult> {
-  const mode = getCacheMode();
-  const hadFreshListCache =
-    mode.listTtlMs > 0 && isListCacheFresh(mode.listTtlMs) && loadCache() !== null;
-  let body = await fetchDeviceList(client);
+  const { body, fromCache } = await readDeviceList(client);
   let { deviceList, infraredRemoteList } = body;
 
   let physical = deviceList.find((d) => d.deviceId === deviceId);
   let ir = infraredRemoteList.find((d) => d.deviceId === deviceId);
 
-  if (!physical && !ir && hadFreshListCache) {
-    body = await fetchDeviceList(client, { bypassCache: true });
-    deviceList = body.deviceList;
-    infraredRemoteList = body.infraredRemoteList;
+  if (!physical && !ir && fromCache) {
+    ({ deviceList, infraredRemoteList } = await fetchDeviceList(client, { bypassCache: true }));
     physical = deviceList.find((d) => d.deviceId === deviceId);
     ir = infraredRemoteList.find((d) => d.deviceId === deviceId);
   }

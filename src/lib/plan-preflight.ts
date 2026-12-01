@@ -110,7 +110,7 @@ export async function preparePlanTargets(
     const command = commandValidation.normalized ?? step.command;
     let parameter = step.parameter;
     if (commandType === "command") {
-      const parameterValidation = validateParameter(cached.type, command, rawParameter);
+      const parameterValidation = validateParameter(cached.type, command, step.parameter);
       if (!parameterValidation.ok) {
         return {
           ok: false,

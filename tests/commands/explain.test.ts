@@ -189,17 +189,24 @@ describe('devices explain', () => {
     expect(devicesMock.describeDevice).toHaveBeenCalledWith(DID, { live: true });
   });
 
-  it('--json: cloud service disabled emits a warning', async () => {
-    const noCloud = {
+  it.each([
+    [undefined, false],
+    [false, true],
+    [true, false],
+  ])('--json: warns that cloud service is disabled only when the field is false (%s)', async (cloudService, disabled) => {
+    devicesMock.describeDevice.mockResolvedValue({
       ...botDescribeResult,
-      device: { ...botDescribeResult.device, enableCloudService: false },
-    };
-    devicesMock.describeDevice.mockResolvedValue(noCloud);
+      typeName: 'Kata Friends',
+      device: {
+        deviceId: DID, deviceName: 'Kata', deviceType: 'Kata Friends',
+        ...(cloudService !== undefined ? { enableCloudService: cloudService } : {}),
+      },
+    });
 
     const res = await runExplain('--json', DID);
 
     const parsed = JSON.parse(res.stdout[0]);
-    expect(parsed.data.warnings.some((w: string) => w.toLowerCase().includes('cloud'))).toBe(true);
+    expect(parsed.data.warnings.some((w: string) => w.includes('Cloud service disabled'))).toBe(disabled);
   });
 
   it('--json: surfaces dangling hubDeviceId warnings from describeDevice', async () => {

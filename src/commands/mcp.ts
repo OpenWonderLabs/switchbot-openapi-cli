@@ -856,8 +856,8 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
     let effectiveCommand = command;
     let effectiveParameter: unknown = parameter;
   
-    // stringifiedParam mirrors the CLI form that validateCommand /
-    // validateParameter expect — B-1 runs on the string representation.
+    // Command lookup needs the CLI form. Parameter validation receives the
+    // native value so it can distinguish text from structured input.
     const stringifiedParam =
       parameter === undefined ? undefined : typeof parameter === 'string' ? parameter : JSON.stringify(parameter);
   
@@ -896,7 +896,7 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
       // R-2: run B-1 param validation in dry-run too, so dry-run doesn't
       // falsely accept inputs the live API would reject.
       if (effectiveType !== 'customize') {
-        const pv = validateParameter(cached.type, effectiveCommand, stringifiedParam);
+        const pv = validateParameter(cached.type, effectiveCommand, parameter);
         if (!pv.ok) {
           return mcpError('usage', 2, pv.error, {
             hint: 'Dry-run rejected the parameter client-side; the API would reject it too.',
@@ -939,8 +939,7 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
     }
   
     // validateCommand covers command existence + required/unexpected-parameter.
-    // stringifiedParam was computed once at the top of the handler so dry-run
-    // and live paths share the same shape.
+    // Dry-run and live paths use the same command and parameter checks.
     const validation = validateCommand(deviceId, effectiveCommand, stringifiedParam, effectiveType);
     if (!validation.ok) {
       return mcpError(
@@ -1004,7 +1003,7 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
     // Customize commands (user-defined IR buttons) opt out — the catalog
     // cannot know their expected shape.
     if (effectiveType !== 'customize') {
-      const pv = validateParameter(typeName, effectiveCommand, stringifiedParam);
+      const pv = validateParameter(typeName, effectiveCommand, parameter);
       if (!pv.ok) {
         return mcpError('usage', 2, pv.error, {
           context: { deviceType: typeName, command: effectiveCommand, parameter: stringifiedParam, validationKind: 'param-out-of-range' },
