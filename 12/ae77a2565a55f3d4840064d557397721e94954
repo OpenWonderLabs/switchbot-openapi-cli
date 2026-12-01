@@ -1,0 +1,34 @@
+tests/commands/schema.test.ts
+  s_3183b13a595c62::t_decaa5f2f49d7f 214,216-217,447-460
+  s_3183b13a595c62::t_9100d7632d2dc6 461-463
+src/lib/devices.ts
+  s_3183b13a595c62::t_62960293d0ac23 13,447-448,450-451
+tests/commands/plan.test.ts
+  s_3183b13a595c62::t_4885e77e0e0321 5,278-284,309-354
+  s_3183b13a595c62::t_942a7b7adfe932 355-357
+tests/commands/mcp.test.ts
+  s_3183b13a595c62::t_fb9e2d64b90132 6,231-237,265-309
+  s_3183b13a595c62::t_abca4296de59a1 310-312
+src/devices/param-validator.ts
+  s_3183b13a595c62::t_62960293d0ac23 134-138,141,176,181
+src/devices/catalog.ts
+  s_3183b13a595c62::t_62960293d0ac23 671-674
+src/devices/resources.ts
+  s_3183b13a595c62::t_62960293d0ac23 1322-1323
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "12ae77a2565a55f3d4840064d557397721e94954",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
