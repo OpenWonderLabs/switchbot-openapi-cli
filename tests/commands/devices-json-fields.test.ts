@@ -45,6 +45,7 @@ describe('devices list --json --fields cloud', () => {
       deviceList: [
         { deviceId: 'DEV1', deviceName: 'Bot', deviceType: 'Bot', enableCloudService: true, hubDeviceId: '' },
         { deviceId: 'DEV2', deviceName: 'Plug', deviceType: 'Plug Mini (US)', enableCloudService: false, hubDeviceId: '' },
+        { deviceId: 'DEV3', deviceName: 'Clip', deviceType: 'AI MindClip' },
       ],
       infraredRemoteList: [],
     });
@@ -58,10 +59,11 @@ describe('devices list --json --fields cloud', () => {
     const parsed = JSON.parse(res.stdout.join('\n')) as Record<string, unknown>;
     const data = (parsed['data'] ?? parsed) as Record<string, unknown>;
     const list = data['deviceList'] as Array<{ cloud: unknown }>;
-    expect(list).toHaveLength(2);
+    expect(list).toHaveLength(3);
     // cloud must be boolean, not string
     expect(list[0].cloud).toBe(true);
     expect(list[1].cloud).toBe(false);
+    expect(list[2].cloud).toBeNull();
     expect(typeof list[0].cloud).toBe('boolean');
   });
 

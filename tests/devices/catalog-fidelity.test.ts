@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DEVICE_CATALOG } from '../../src/devices/catalog.js';
+import { DEVICE_CATALOG, deriveStatusQueries, findExactCatalogEntry } from '../../src/devices/catalog.js';
 
 interface ObservedCatalogFixture {
   type: string;
@@ -16,6 +16,27 @@ function loadObservedFixtures(): ObservedCatalogFixture[] {
 }
 
 describe('catalog fidelity fixtures', () => {
+  it.each([
+    ['Relay Switch 1PM', 'power', 'watts'],
+    ['Relay Switch 1PM', 'usedElectricity', 'watt-minutes'],
+    ['Relay Switch 2PM', 'switch1Status', '0 off, 1 on'],
+    ['Relay Switch 2PM', 'switch2Status', '0 off, 1 on'],
+    ['Relay Switch 2PM', 'switch1Power', 'watts'],
+    ['Relay Switch 2PM', 'switch2UsedElectricity', 'watt-minutes'],
+    ['Plug Mini (EU)', 'power', 'watts'],
+    ['Plug Mini (EU)', 'usedElectricity', 'watt-minutes'],
+    ['Plug Mini (US)', 'weight', 'watts'],
+    ['Plug Mini (JP)', 'electricityOfDay', 'minutes'],
+    ['Plug Mini (IT)', 'usedElectricity', 'watt-minutes'],
+    ['Outdoor Plug (EU)', 'power', 'watts'],
+    ['Plug', 'power', 'on/off'],
+    ['Presence Sensor', 'detected', 'boolean'],
+  ])('describes %s %s with %s', (type, field, expected) => {
+    const entry = findExactCatalogEntry(type);
+    expect(entry).toBeDefined();
+    expect(deriveStatusQueries(entry!).find(query => query.field === field)?.description).toContain(expected);
+  });
+
   it('keeps observed real-device role/statusFields aligned for pinned device types', () => {
     const fixtures = loadObservedFixtures();
     expect(fixtures.length).toBeGreaterThan(0);

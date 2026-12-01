@@ -41,6 +41,8 @@ const sampleBody = {
     { deviceId: CURTAIN_ID, deviceName: 'Living Curtain', deviceType: 'Curtain', hubDeviceId: 'H1', enableCloudService: true },
     { deviceId: BLIND_ID,   deviceName: 'Bedroom Blind',  deviceType: 'Blind Tilt', hubDeviceId: 'H1', enableCloudService: true },
     { deviceId: RELAY_ID,   deviceName: 'Kitchen Switch', deviceType: 'Relay Switch 2PM', hubDeviceId: 'H1', enableCloudService: true },
+    { deviceId: 'RELAY-1', deviceName: 'Single Relay', deviceType: 'Relay Switch 1' },
+    { deviceId: 'RELAY-1PM', deviceName: 'Metered Relay', deviceType: 'Relay Switch 1PM' },
     { deviceId: BULB_ID,    deviceName: 'Bedroom Bulb',   deviceType: 'Color Bulb',   hubDeviceId: 'H1', enableCloudService: true },
     { deviceId: BOT_ID,     deviceName: 'Door Bot',       deviceType: 'Bot',          hubDeviceId: 'H1', enableCloudService: true },
     { deviceId: LAMP_ID,    deviceName: 'Desk Lamp',      deviceType: 'Floor Lamp',   hubDeviceId: 'H1', enableCloudService: true },
@@ -177,13 +179,41 @@ describe('devices expand', () => {
   it('translates Relay Switch 2PM setMode to wire format', async () => {
     const res = await runCli(registerDevicesCommand, [
       'devices', 'expand', RELAY_ID, 'setMode',
-      '--channel', '1', '--mode', 'edge',
+      '--channel', '2', '--mode', 'momentary',
     ]);
     expect(res.exitCode).toBe(null);
     expect(apiMock.__instance.post).toHaveBeenCalledWith(
       `/v1.1/devices/${RELAY_ID}/commands`,
-      { command: 'setMode', parameter: '1;1', commandType: 'command' }
+      { command: 'setMode', parameter: '2;3', commandType: 'command' }
     );
+  });
+
+  it.each([
+    ['RELAY-1', 'toggle', '0', []],
+    ['RELAY-1', 'edge', '1', []],
+    ['RELAY-1PM', 'edge', '1', []],
+    ['RELAY-1PM', 'detached', '2', ['--channel', '1']],
+    ['RELAY-1PM', 'momentary', '3', []],
+  ])('sends %s mode %s as a scalar', async (id, mode, parameter, extraFlags) => {
+    const result = await runCli(registerDevicesCommand, [
+      'devices', 'expand', id, 'setMode', '--mode', mode, ...extraFlags,
+    ]);
+    expect(result.exitCode).toBeNull();
+    expect(apiMock.__instance.post).toHaveBeenCalledWith(
+      `/v1.1/devices/${id}/commands`, { command: 'setMode', parameter, commandType: 'command' },
+    );
+  });
+
+  it.each([
+    ['RELAY-1', ['--mode', 'edge', '--channel', '2'], '--channel'],
+    ['RELAY-1PM', ['--mode', 'unknown'], '--mode'],
+    [RELAY_ID, ['--mode', 'edge'], '--channel'],
+    ['UNKNOWN-RELAY', ['--mode', 'edge'], 'devices list'],
+  ])('rejects invalid Relay setMode options on %s', async (id, flags, error) => {
+    const result = await runCli(registerDevicesCommand, ['devices', 'expand', id, 'setMode', ...flags]);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.join('\n')).toContain(error);
+    expect(apiMock.__instance.post).not.toHaveBeenCalled();
   });
 
   it('Relay: rejects invalid channel', async () => {

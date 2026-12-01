@@ -45,6 +45,8 @@ const EXPAND_HINTS: Record<string, { command: string; flags: string }> = {
   'Curtain':          { command: 'setPosition',  flags: '--position 50 --mode silent' },
   'Curtain 3':        { command: 'setPosition',  flags: '--position 50' },
   'Blind Tilt':       { command: 'setPosition',  flags: '--direction up --angle 50' },
+  'Relay Switch 1':   { command: 'setMode',      flags: '--mode edge' },
+  'Relay Switch 1PM': { command: 'setMode',      flags: '--mode edge' },
   'Relay Switch 2PM': { command: 'setMode',      flags: '--channel 1 --mode edge' },
 };
 
@@ -52,8 +54,9 @@ function annotateStatusPayload(
   deviceId: string,
   body: Record<string, unknown>,
 ): Record<string, unknown> {
-  const cached = getCachedDevice(deviceId);
-  const deviceType = cached?.type ?? '';
+  const deviceType = typeof body.deviceType === 'string' && body.deviceType.trim()
+    ? body.deviceType
+    : getCachedDevice(deviceId)?.type ?? '';
   const annotated: Record<string, unknown> = { deviceId, deviceType, ...body };
   annotated.deviceId = deviceId;
   annotated.deviceType = deviceType;
@@ -63,7 +66,7 @@ function annotateStatusPayload(
     return annotated;
   }
 
-  const looksLikeMeter = cached?.type?.toLowerCase().includes('meter') ?? false;
+  const looksLikeMeter = deviceType.toLowerCase().includes('meter');
   const staleZeroReading =
     looksLikeMeter &&
     !Object.prototype.hasOwnProperty.call(body, 'onlineStatus') &&
@@ -231,7 +234,7 @@ Cache note:
             alias: deviceMeta.devices[d.deviceId]?.alias ?? '—',
           });
           const normIr = (d: typeof infraredRemoteList[0]): Record<string, unknown> => {
-            const inh = hubLocation.get(d.hubDeviceId);
+            const inh = d.hubDeviceId ? hubLocation.get(d.hubDeviceId) : undefined;
             return {
               deviceId: d.deviceId, deviceName: d.deviceName,
               type: d.remoteType, category: 'ir', controlType: d.controlType || '—',
@@ -258,7 +261,7 @@ Cache note:
               matchesFilter({ deviceId: d.deviceId, type: d.deviceType || '', name: d.deviceName, category: 'physical', room: d.roomName || '', controlType: d.controlType || '', family: d.familyName || '', hub: d.hubDeviceId || '', roomID: d.roomID || '', cloud: String(d.enableCloudService), alias: deviceMeta.devices[d.deviceId]?.alias || '' })
             );
             const filteredIrList = infraredRemoteList.filter((d) => {
-              const inherited = hubLocation.get(d.hubDeviceId);
+              const inherited = d.hubDeviceId ? hubLocation.get(d.hubDeviceId) : undefined;
               return matchesFilter({ deviceId: d.deviceId, type: d.remoteType, name: d.deviceName, category: 'ir', room: inherited?.room || '', controlType: d.controlType || '', family: inherited?.family || '', hub: d.hubDeviceId || '', roomID: inherited?.roomID || '', cloud: '', alias: deviceMeta.devices[d.deviceId]?.alias || '' });
             });
             printJson({
@@ -296,7 +299,7 @@ Cache note:
             d.roomID || '—',
             d.roomName || '—',
             !d.hubDeviceId || d.hubDeviceId === '000000000000' ? '—' : d.hubDeviceId,
-            d.enableCloudService,
+            d.enableCloudService ?? null,
             deviceMeta.devices[d.deviceId]?.alias ?? '—',
           ];
           if (includeLockId) row.push(d.lockDeviceId ?? null);
@@ -305,7 +308,7 @@ Cache note:
 
         for (const d of infraredRemoteList) {
           if (!options.showHidden && deviceMeta.devices[d.deviceId]?.hidden) continue;
-          const inherited = hubLocation.get(d.hubDeviceId);
+          const inherited = d.hubDeviceId ? hubLocation.get(d.hubDeviceId) : undefined;
           if (!matchesFilter({ deviceId: d.deviceId, type: d.remoteType, name: d.deviceName, category: 'ir', room: inherited?.room || '', controlType: d.controlType || '', family: inherited?.family || '', hub: d.hubDeviceId || '', roomID: inherited?.roomID || '', cloud: '', alias: deviceMeta.devices[d.deviceId]?.alias || '' })) continue;
           const row: (string | boolean | null)[] = [
             d.deviceId,
@@ -316,7 +319,7 @@ Cache note:
             inherited?.family || '—',
             inherited?.roomID || '—',
             inherited?.room || '—',
-            d.hubDeviceId,
+            d.hubDeviceId ?? null,
             null,
             deviceMeta.devices[d.deviceId]?.alias ?? '—',
           ];

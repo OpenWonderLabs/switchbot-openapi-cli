@@ -25,7 +25,7 @@ export function registerExpandCommand(devices: Command): void {
     .command('expand')
     .description('Send a command with semantic flags instead of raw positional parameters')
     .argument('[deviceId]', 'Target device ID from "devices list" (or use --name)')
-    .argument('[command]', 'Command name: setAll (AC), setPosition (Curtain/Blind Tilt), setMode (Relay Switch 2), setBrightness/setColor/setColorTemperature (lighting)')
+    .argument('[command]', 'Command name: setAll (AC), setPosition (Curtain/Blind Tilt), setMode (Relay Switch), setBrightness/setColor/setColorTemperature (lighting)')
     .option('--name <query>', 'Resolve device by fuzzy name instead of deviceId', stringArg('--name'))
     .option('--name-strategy <s>', `Name match strategy: ${ALL_STRATEGIES.join('|')} (default: require-unique)`, stringArg('--name-strategy'))
     .option('--name-type <type>', 'Narrow --name by device type (e.g. "Curtain", "Air Conditioner")', stringArg('--name-type'))
@@ -38,7 +38,7 @@ export function registerExpandCommand(devices: Command): void {
     .option('--position <percent>', 'Curtain setPosition: 0-100 (0=open, 100=closed)', intArg('--position', { min: 0, max: 100 }))
     .option('--direction <dir>', 'Blind Tilt setPosition: up|down', stringArg('--direction'))
     .option('--angle <percent>', 'Blind Tilt setPosition: 0-100 (0=closed, 100=open)', intArg('--angle', { min: 0, max: 100 }))
-    .option('--channel <n>', 'Relay Switch 2 setMode: channel 1 or 2', intArg('--channel', { min: 1, max: 2 }))
+    .option('--channel <n>', 'Relay setMode: required for 2PM (1 or 2), optional for 1/1PM (1 only)', intArg('--channel', { min: 1, max: 2 }))
     .option('--brightness <percent>', 'setBrightness: 0-100 percent (minimum depends on device)', intArg('--brightness', { min: 0, max: 100 }))
     .option('--color <value>', 'setColor: R:G:B, #RRGGBB, or named color (red, blue, etc.)', stringArg('--color'))
     .option('--color-temp <kelvin>', 'setColorTemperature: 2700-6500 Kelvin', intArg('--color-temp', { min: 2700, max: 6500 }))
@@ -60,9 +60,12 @@ Supported expansions:
   Blind Tilt — setPosition
     --direction up --angle 50  →  "up;50"
 
+  Relay Switch 1 / 1PM — setMode
+    --mode edge              →  "1"
+    --mode values: toggle (0) | edge (1) | detached (2) | momentary (3)
+
   Relay Switch 2PM — setMode
     --channel 1 --mode edge  →  "1;1"
-    --mode values: toggle (0) | edge (1) | detached (2) | momentary (3)
 
   Color Bulb / Strip Light / Ceiling Light — setBrightness
     --brightness 80  →  "80"
@@ -79,7 +82,8 @@ Examples:
   $ switchbot devices expand <acId>      setAll               --temp 26 --mode cool --fan low --power on
   $ switchbot devices expand <curtainId> setPosition          --position 50 --mode silent
   $ switchbot devices expand <blindId>   setPosition          --direction up --angle 50
-  $ switchbot devices expand <relayId>   setMode              --channel 1 --mode edge
+  $ switchbot devices expand <relayId>   setMode              --mode edge
+  $ switchbot devices expand <relay2Id>  setMode              --channel 1 --mode edge
   $ switchbot devices expand <stripId>   setBrightness        --brightness 80
   $ switchbot devices expand <bulbId>    setColor             --color "#FF0000"
   $ switchbot devices expand <bulbId>    setColorTemperature  --color-temp 4000
@@ -160,8 +164,10 @@ Examples:
           } else {
             parameter = buildCurtainSetPosition(options);
           }
-        } else if (command === 'setMode' && deviceType.startsWith('Relay Switch')) {
-          parameter = buildRelaySetMode(options);
+        } else if (command === 'setMode' && (!cached || deviceType === 'Unknown Device')) {
+          throw new UsageError(`Device type for ${deviceId} is unknown — run 'switchbot devices list --no-cache' first.`);
+        } else if (command === 'setMode' && ['Relay Switch 1', 'Relay Switch 1PM', 'Relay Switch 2PM'].includes(deviceType)) {
+          parameter = buildRelaySetMode(options, deviceType);
         } else if (command === 'setBrightness' || command === 'setColor' || command === 'setColorTemperature') {
           if (!cached) {
             throw new UsageError(

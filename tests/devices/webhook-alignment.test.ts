@@ -4,6 +4,14 @@ import type { WebhookEventSpec } from '../../src/devices/resources.js';
 import { runCli } from '../helpers/cli.js';
 
 describe('webhook resource discovery alignment', () => {
+  it('reports the Presence Sensor detection values without assigning an ambiguous webhook identity', async () => {
+    const result = await runCli(registerSchemaCommand, ['schema', 'export', '--type', 'Presence Sensor']);
+    const { types, resources } = JSON.parse(result.stdout.join('')).data;
+    expect(resources.webhooks.events).toEqual([]);
+    expect(types[0].description).toMatch(/DETECTED and NOT_DETECTED/);
+    expect(types[0].statusFields).toContain('detected');
+  });
+
   it('discovers the EU Plug webhook context as Plug Mini (EU) with documented event fields', async () => {
     const result = await runCli(registerSchemaCommand, ['schema', 'export']);
     const data = JSON.parse(result.stdout.join('')) as {

@@ -182,6 +182,20 @@ describe('devices batch', () => {
     expect(data.succeeded.map((s) => s.deviceId).sort()).toEqual(['BOT1', 'BOT2']);
   });
 
+  it('preserves WeatherStation JSON-looking text in batch dispatch', async () => {
+    apiMock.__instance.get.mockResolvedValue({ data: { body: {
+      deviceList: [{ deviceId: 'WEATHER', deviceName: 'Weather', deviceType: 'WeatherStation' }],
+      infraredRemoteList: [],
+    } } });
+    apiMock.__instance.post.mockResolvedValue({ data: { body: {} } });
+    const parameter = '[1,2]';
+    const result = await runCli(registerDevicesCommand, ['devices', 'batch', 'customQuote', parameter, '--ids', 'WEATHER']);
+    expect(result.exitCode).toBeNull();
+    expect(apiMock.__instance.post).toHaveBeenCalledWith('/v1.1/devices/WEATHER/commands', {
+      command: 'customQuote', commandType: 'command', parameter,
+    });
+  });
+
   it('dispatches by --ids (intersected with --filter when both are set)', async () => {
     apiMock.__instance.get.mockResolvedValue({ data: { statusCode: 100, body: DEVICE_LIST_BODY } });
     apiMock.__instance.post.mockResolvedValue({ data: { statusCode: 100, body: {} } });

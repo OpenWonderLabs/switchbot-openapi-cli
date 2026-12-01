@@ -2,7 +2,6 @@ import type { AxiosInstance } from 'axios';
 import { createClient, ApiError } from '../api/client.js';
 import { idempotencyCache, fingerprintIdempotencyKey } from './idempotency.js';
 import {
-  findCatalogEntry,
   findExactCatalogEntry,
   suggestedActions,
   getEffectiveCatalog,
@@ -19,6 +18,7 @@ import {
   getCachedStatus,
   setCachedStatus,
   type CachedDevice,
+  type CurtainInventoryFields,
 } from '../devices/cache.js';
 import { getCacheMode } from '../utils/flags.js';
 import { writeAudit } from '../utils/audit.js';
@@ -26,25 +26,26 @@ import { isDryRun } from '../utils/flags.js';
 import { getActiveProfile } from '../lib/request-context.js';
 import { assertCredentialScope, readCredentialScope } from '../credentials/scope.js';
 
-export interface Device {
+export interface Device extends CurtainInventoryFields {
   deviceId: string;
   deviceName: string;
   deviceType?: string;
-  enableCloudService: boolean;
-  hubDeviceId: string;
+  enableCloudService?: boolean;
+  hubDeviceId?: string | null;
   lockDeviceId?: string | null;
-  roomID?: string;
+  roomID?: string | null;
   roomName?: string | null;
   familyName?: string;
-  controlType?: string;
+  controlType?: string | null;
+  keyList?: unknown;
 }
 
 export interface InfraredDevice {
   deviceId: string;
   deviceName: string;
   remoteType: string;
-  hubDeviceId: string;
-  controlType?: string;
+  hubDeviceId?: string | null;
+  controlType?: string | null;
 }
 
 export interface DeviceListBody {
@@ -130,7 +131,10 @@ export async function fetchDeviceList(
   const mode = getCacheMode();
   if (!options.bypassCache && mode.listTtlMs > 0 && isListCacheFresh(mode.listTtlMs)) {
     const cached = loadCache();
-    if (cached) {
+    // Older snapshots omitted Curtain details and could not record whether
+    // Keypad key lists were present. They still work for device type lookups.
+    if (cached && (cached.inventoryComplete ??
+        !Object.values(cached.devices).some(d => d.category === 'physical' && /^(curtain|keypad)/i.test(d.type)))) {
       const deviceList: Device[] = [];
       const infraredRemoteList: InfraredDevice[] = [];
       for (const [deviceId, entry] of Object.entries(cached.devices)) {
@@ -145,20 +149,25 @@ export async function fetchDeviceList(
             deviceId,
             deviceName: entry.name,
             ...(cachedDeviceType && cachedDeviceType !== 'Unknown Device' ? { deviceType: cachedDeviceType } : {}),
-            enableCloudService: entry.enableCloudService ?? true,
-            hubDeviceId: entry.hubDeviceId ?? '',
+            ...(entry.enableCloudService !== undefined ? { enableCloudService: entry.enableCloudService } : {}),
+            ...(entry.hubDeviceId !== undefined ? { hubDeviceId: entry.hubDeviceId } : {}),
             ...(entry.lockDeviceId !== undefined ? { lockDeviceId: entry.lockDeviceId } : {}),
             roomID: entry.roomID,
             roomName: entry.roomName,
             familyName: entry.familyName,
             controlType: entry.controlType,
+            ...(entry.curtainDevicesIds !== undefined ? { curtainDevicesIds: entry.curtainDevicesIds } : {}),
+            ...(entry.calibrate !== undefined ? { calibrate: entry.calibrate } : {}),
+            ...(entry.group !== undefined ? { group: entry.group } : {}),
+            ...(entry.master !== undefined ? { master: entry.master } : {}),
+            ...(entry.openDirection !== undefined ? { openDirection: entry.openDirection } : {}),
           });
         } else {
           infraredRemoteList.push({
             deviceId,
             deviceName: entry.name,
             remoteType: entry.type,
-            hubDeviceId: entry.hubDeviceId ?? '',
+            ...(entry.hubDeviceId !== undefined ? { hubDeviceId: entry.hubDeviceId } : {}),
             controlType: entry.controlType,
           });
         }
@@ -346,7 +355,7 @@ export function validateCommandForDevice(
   parameter: string | undefined,
   commandType: string,
 ): CommandValidationResult {
-  const match = findExactCatalogEntry(cached.type);
+  const match = findExactCatalogEntry(cached.type, undefined, cached.category);
   if (commandType === 'customize' && !match?.readOnly) {
     if (cached.category === 'ir') return { ok: true };
     return {
@@ -527,8 +536,7 @@ export async function describeDevice(
     typeName = ir!.remoteType;
     typeSource = 'remoteType';
   }
-  const match = typeName ? findCatalogEntry(typeName) : null;
-  const catalogEntry = !match || Array.isArray(match) ? null : match;
+  const catalogEntry = findExactCatalogEntry(typeName, undefined, physical ? 'physical' : 'ir') ?? null;
 
   let liveStatus: Record<string, unknown> | undefined;
   if (options.live && physical) {
@@ -585,7 +593,7 @@ export async function describeDevice(
     suggestedActions: catalogEntry ? suggestedActions(catalogEntry) : [],
     ...(catalogEntry ? {} : { catalogNote: describeCatalogNote(deviceId, typeName, Boolean(physical)) }),
     ...(warnings.length > 0 ? { warnings } : {}),
-    inheritedLocation: ir ? buildHubLocationMap(deviceList).get(ir.hubDeviceId) : undefined,
+    inheritedLocation: ir?.hubDeviceId ? buildHubLocationMap(deviceList).get(ir.hubDeviceId) : undefined,
   };
 }
 
@@ -633,12 +641,12 @@ export interface McpDescribeShape {
     deviceName: string;
     deviceType?: string;
     enableCloudService?: boolean;
-    hubDeviceId?: string;
+    hubDeviceId?: string | null;
     lockDeviceId?: string | null;
-    roomID?: string;
+    roomID?: string | null;
     roomName?: string | null;
     familyName?: string;
-    controlType?: string;
+    controlType?: string | null;
     remoteType?: string;
   };
   isPhysical: boolean;
@@ -689,8 +697,8 @@ export function toMcpDeviceListShape(d: Device): Record<string, unknown> {
     deviceId: d.deviceId,
     deviceName: d.deviceName,
     deviceType: d.deviceType,
-    enableCloudService: d.enableCloudService,
-    hubDeviceId: d.hubDeviceId,
+    ...(d.enableCloudService !== undefined ? { enableCloudService: d.enableCloudService } : {}),
+    ...(d.hubDeviceId !== undefined ? { hubDeviceId: d.hubDeviceId } : {}),
     ...(d.lockDeviceId !== undefined ? { lockDeviceId: d.lockDeviceId } : {}),
     roomID: d.roomID,
     roomName: d.roomName,
@@ -705,7 +713,7 @@ export function toMcpIrDeviceShape(d: InfraredDevice): Record<string, unknown> {
     deviceId: d.deviceId,
     deviceName: d.deviceName,
     remoteType: d.remoteType,
-    hubDeviceId: d.hubDeviceId,
+    ...(d.hubDeviceId !== undefined ? { hubDeviceId: d.hubDeviceId } : {}),
     controlType: d.controlType,
   };
 }

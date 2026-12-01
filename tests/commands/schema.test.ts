@@ -185,6 +185,30 @@ describe('schema export', () => {
     expect(resources.keys.find(k => k.keyType === 'disposable')?.requiredParams).toContain('startTime');
   });
 
+  it.each([
+    ['--type', 'Pan/Tilt Cam 2K', []],
+    ['--types', 'Pan/Tilt Cam 2K', []],
+    ['--type', 'Pan/Tilt Cam', ['WoPanTiltCam']],
+    ['--types', 'Pan/Tilt Cam 2K,Pan/Tilt Cam', ['WoPanTiltCam']],
+    ['--type', 'Solar Pan/Tilt Cam 2K', ['Solar Pan/Tilt Cam 2K']],
+    ['--type', 'Human Presence Sensor', []],
+  ])('exports the documented webhook events for %s %s', async (flag, types, events) => {
+    const res = await runCli(registerSchemaCommand, ['schema', 'export', flag, types]);
+    const { resources } = JSON.parse(res.stdout.join('\n')).data as { resources: ResourceCatalog };
+    expect(resources.webhooks.events.map(e => e.context.deviceType)).toEqual(events);
+  });
+
+  it('exports the documented virtual remote types and their IR capabilities', async () => {
+    const requested = 'DVD Player,Projector,Camera,Air Purifier,Water Heater,Robot Vacuum Cleaner';
+    const res = await runCli(registerSchemaCommand, ['schema', 'export', '--types', requested]);
+    const { types } = JSON.parse(res.stdout.join('\n')).data;
+    expect(types.map((entry: { type: string }) => entry.type)).toEqual(requested.replace('DVD Player', 'DVD').split(','));
+    for (const entry of types) {
+      expect(entry.category).toBe('ir');
+      expect(entry.commands).toContainEqual(expect.objectContaining({ command: 'turnOn', safetyTier: 'ir-fire-forget' }));
+    }
+  });
+
   it('uses the schema help projection tip to retrieve only type and commands', async () => {
     const help = await runCli(registerSchemaCommand, ['schema', 'export', '--help']);
     const projection = help.stdout.join('\n').match(/^\s*(--[\w-]+ type,commands)\s/m)?.[1];
@@ -372,6 +396,17 @@ describe('schema export B3 slim flags', () => {
     const res = await runCli(registerSchemaCommand, ['schema', 'export', '--used']);
     const parsed = JSON.parse(res.stdout.join('')).data;
     expect(parsed.types).toEqual([]);
+  });
+
+  it('--used does not advertise the original camera webhook for only a 2K camera', async () => {
+    updateCacheFromDeviceList({
+      deviceList: [{ deviceId: 'CAM', deviceName: 'Camera', deviceType: 'Pan/Tilt Cam 2K' }],
+      infraredRemoteList: [],
+    });
+    const res = await runCli(registerSchemaCommand, ['schema', 'export', '--used']);
+    const { types, resources } = JSON.parse(res.stdout.join('')).data;
+    expect(types.map((entry: { type: string }) => entry.type)).toEqual(['Pan/Tilt Cam 2K']);
+    expect(resources.webhooks.events).toEqual([]);
   });
 
   it('--project projects only requested top-level keys on each entry', async () => {

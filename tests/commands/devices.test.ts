@@ -41,7 +41,7 @@ vi.mock('../../src/api/client.js', () => ({
 import { registerDevicesCommand } from '../../src/commands/devices.js';
 import { ApiError } from '../../src/api/client.js';
 import { runCli } from '../helpers/cli.js';
-import { updateCacheFromDeviceList, resetListCache, setCachedStatus, resetStatusCache } from '../../src/devices/cache.js';
+import { getCachedDevice, getCachedStatusEntry, updateCacheFromDeviceList, resetListCache, setCachedStatus, resetStatusCache } from '../../src/devices/cache.js';
 import { resetCatalogOverlayCache } from '../../src/devices/catalog.js';
 
 // ---- Helpers -----------------------------------------------------------
@@ -145,10 +145,102 @@ describe('devices command', () => {
     }
   });
 
+  it.each(['DVD Player', 'DVD', 'Projector', 'Camera', 'Air Purifier', 'Water Heater', 'Robot Vacuum Cleaner'])(
+    'discovers %s from inventory and sends built-in power with no feedback', async remoteType => {
+      updateCacheFromDeviceList({
+        deviceList: [],
+        infraredRemoteList: [{ deviceId: 'IR-REMOTE', deviceName: 'Remote', remoteType }],
+      });
+      const description = await runCli(registerDevicesCommand, ['--json', 'devices', 'describe', 'IR-REMOTE']);
+      const { data } = JSON.parse(description.stdout.join('\n'));
+      expect(data.device.remoteType).toBe(remoteType);
+      expect(data.capabilities.commands).toContainEqual(expect.objectContaining({
+        command: 'turnOn', safetyTier: 'ir-fire-forget',
+      }));
+      const commands = await runCli(registerDevicesCommand, ['--json', 'devices', 'commands', remoteType]);
+      expect(JSON.parse(commands.stdout.join('\n')).data[0].commands).toContainEqual(expect.objectContaining({
+        command: 'turnOff', safetyTier: 'ir-fire-forget',
+      }));
+      const result = await runCli(registerDevicesCommand, ['--json', 'devices', 'command', 'IR-REMOTE', 'turnOn']);
+      expect(JSON.parse(result.stdout.join('\n')).data).toMatchObject({
+        subKind: 'ir-no-feedback', verification: { verifiable: false },
+      });
+      expect(apiMock.__instance.post).toHaveBeenCalledWith('/v1.1/devices/IR-REMOTE/commands', {
+        command: 'turnOn', commandType: 'command', parameter: 'default',
+      });
+    },
+  );
+
   // =====================================================================
   // list
   // =====================================================================
   describe('list', () => {
+    it('keeps cloud service unknown in old metadata without a cloud flag', async () => {
+      const body = {
+        deviceList: [{ deviceId: 'CLIP', deviceName: 'MindClip', deviceType: 'AI MindClip' }],
+        infraredRemoteList: [],
+      };
+      updateCacheFromDeviceList(body);
+      const cachePath = path.join(tmpHome, '.switchbot', 'devices.json');
+      const legacy = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+      delete legacy.inventoryComplete;
+      fs.writeFileSync(cachePath, JSON.stringify(legacy));
+      resetListCache();
+      const result = await runCli(registerDevicesCommand, ['--cache', '5m', 'devices', 'list', '--json']);
+      expect(JSON.parse(result.stdout.join('\n')).data.deviceList).toStrictEqual(body.deviceList);
+      expect(apiMock.__instance.get).not.toHaveBeenCalled();
+    });
+
+    it('preserves Curtain and optional metadata across warm reads and disk reloads', async () => {
+      const body = {
+        deviceList: [
+          { deviceId: 'CLIP', deviceName: 'MindClip', deviceType: 'AI MindClip' },
+          { deviceId: 'KATA', deviceName: 'Kata', deviceType: 'Kata Friends' },
+          { deviceId: 'CURTAIN', deviceName: 'Curtain', deviceType: 'Curtain 4', enableCloudService: false,
+            curtainDevicesIds: [], calibrate: false, group: false, master: false, openDirection: null, hubDeviceId: null },
+          { deviceId: 'KEYPAD', deviceName: 'Keypad', deviceType: 'Keypad', lockDeviceId: null },
+        ],
+        infraredRemoteList: [],
+      };
+      apiMock.__instance.get.mockResolvedValueOnce({ data: { body } });
+      for (const stage of ['cold', 'warm', 'reload']) {
+        if (stage === 'reload') resetListCache();
+        const result = await runCli(registerDevicesCommand, ['--cache', '5m', 'devices', 'list', '--json']);
+        expect(JSON.parse(result.stdout.join('\n')).data.deviceList, stage).toStrictEqual(body.deviceList);
+      }
+      expect(apiMock.__instance.get).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['legacy', 'fresh'])('refreshes a complete Keypad inventory from a %s snapshot', async snapshot => {
+      const keypad = {
+        deviceId: 'KEYPAD', deviceName: 'Keypad', deviceType: 'Keypad', lockDeviceId: 'LOCK',
+        keyList: [{ id: 123, password: 'fake-encrypted-passcode', iv: 'fake-iv' }],
+      };
+      const inventoryResponse = { data: { body: { deviceList: [keypad], infraredRemoteList: [] } } };
+      const cachePath = path.join(tmpHome, '.switchbot', 'devices.json');
+      updateCacheFromDeviceList(inventoryResponse.data.body);
+      if (snapshot === 'legacy') {
+        const legacy = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+        delete legacy.inventoryComplete;
+        delete legacy.devices.KEYPAD.lockDeviceId;
+        fs.writeFileSync(cachePath, JSON.stringify(legacy));
+      }
+      resetListCache();
+      expect(getCachedDevice('KEYPAD')?.type).toBe('Keypad');
+      apiMock.__instance.get.mockResolvedValueOnce(inventoryResponse);
+      const result = await runCli(registerDevicesCommand, ['--cache', '5m', 'devices', 'list', '--json']);
+      expect(JSON.parse(result.stdout.join('\n')).data.deviceList).toStrictEqual([keypad]);
+      expect(apiMock.__instance.get.mock.calls).toEqual([['/v1.1/devices']]);
+      const disk = fs.readFileSync(cachePath, 'utf8');
+      expect(disk).not.toMatch(/keyList|fake-encrypted-passcode|fake-iv/);
+      expect(JSON.parse(disk)).toMatchObject({ inventoryComplete: false, devices: { KEYPAD: { lockDeviceId: 'LOCK' } } });
+
+      apiMock.__instance.get.mockRejectedValueOnce(new ApiError('inventory failed', 190));
+      const failed = await runCli(registerDevicesCommand, ['--cache', '5m', 'devices', 'list', '--json']);
+      expect(failed.exitCode).not.toBeNull();
+      expect(JSON.parse(failed.stdout.join('\n')).error.message).toContain('inventory failed');
+    });
+
     it('preserves Vision Doorbell lock bindings in cold and warm JSON inventory', async () => {
       const doorbell = { deviceName: 'Doorbell', deviceType: 'Vision Doorbell', hubDeviceId: '000000000000', enableCloudService: true };
       const deviceList = [
@@ -769,6 +861,7 @@ describe('devices command', () => {
       });
       const res = await runCli(registerDevicesCommand, ['devices', 'status', 'XYZ', '--json']);
       expect(res.stdout.join('\n')).toContain('"power"');
+      expect(JSON.parse(res.stdout.join('\n')).data.deviceType).toBe('');
     });
 
     it('annotates empty status bodies as unsupported in --json mode', async () => {
@@ -812,6 +905,27 @@ describe('devices command', () => {
 
     // P2 — identity injection
     describe('identity injection (P2)', () => {
+      it('preserves the status type without a list cache and when the cache conflicts', async () => {
+        apiMock.__instance.get.mockResolvedValue({
+          data: { body: { deviceId: 'API-ID', deviceType: 'Hub 4', temperature: 24 } },
+        });
+        const cold = await runCli(registerDevicesCommand, ['--cache', '5m', '--json', 'devices', 'status', 'HUB']);
+        const coldStatus = JSON.parse(cold.stdout.join('\n')).data;
+        expect(coldStatus).toMatchObject({ deviceId: 'HUB', deviceType: 'Hub 4' });
+        const cached = getCachedStatusEntry('HUB', 5 * 60_000);
+        expect(cached).not.toBeNull();
+
+        updateCacheFromDeviceList({
+          deviceList: [{ deviceId: 'HUB', deviceName: 'Hub', deviceType: 'Meter' }],
+          infraredRemoteList: [],
+        });
+        const warm = await runCli(registerDevicesCommand, ['--cache', '5m', '--json', 'devices', 'status', 'HUB']);
+        expect(JSON.parse(warm.stdout.join('\n')).data).toMatchObject({
+          deviceId: 'HUB', deviceType: 'Hub 4', fetchedAt: cached?.fetchedAt,
+        });
+        expect(apiMock.__instance.get.mock.calls).toEqual([['/v1.1/devices/HUB/status']]);
+      });
+
       it('injects deviceId and deviceType into unsupported (empty body) status response', async () => {
         updateCacheFromDeviceList({
           deviceList: [{
@@ -911,7 +1025,7 @@ describe('devices command', () => {
       it('exits 1 on partial failures when --strict is set', async () => {
         apiMock.__instance.get.mockImplementation((url: string) => {
           if (url === '/v1.1/devices/BATCH-OK/status') {
-            return Promise.resolve({ data: { body: { battery: 80 } } });
+            return Promise.resolve({ data: { body: { deviceType: 'Hub 4', battery: 80 } } });
           }
           if (url === '/v1.1/devices/BATCH-FAIL/status') {
             return Promise.reject(new Error('timeout'));
@@ -926,7 +1040,7 @@ describe('devices command', () => {
         expect(res.exitCode).toBe(1);
         const parsed = JSON.parse(res.stdout.find((line) => line.trim().startsWith('{')) ?? '');
         expect(parsed.data).toHaveLength(2);
-        expect(parsed.data[0]).toMatchObject({ deviceId: 'BATCH-OK', ok: true, battery: 80 });
+        expect(parsed.data[0]).toMatchObject({ deviceId: 'BATCH-OK', ok: true, deviceType: 'Hub 4', battery: 80 });
         expect(parsed.data[1]).toMatchObject({ deviceId: 'BATCH-FAIL', ok: false, error: 'timeout' });
       });
 
@@ -2814,6 +2928,7 @@ describe('devices command', () => {
           { deviceId: K11_ID, deviceName: 'K11', deviceType: 'Robot Vacuum Cleaner K11+' },
           { deviceId: K20_ID, deviceName: 'K20', deviceType: 'Robot Vacuum Cleaner K20 Plus Pro' },
           { deviceId: KATA_ID, deviceName: 'Kata', deviceType: 'Kata Friends' },
+          { deviceId: 'WEATHER', deviceName: 'Weather', deviceType: 'WeatherStation' },
           { deviceId: RGBIC_CEILING_ID, deviceName: 'Ceiling', deviceType: 'RGBICWW Ceiling Light' },
           { deviceId: KEYPAD_ID, deviceName: 'Keypad', deviceType: 'Keypad' },
           { deviceId: KEYPAD_VISION_ID, deviceName: 'Vision', deviceType: 'Keypad Vision' },
@@ -2828,6 +2943,18 @@ describe('devices command', () => {
     afterEach(() => {
       vi.restoreAllMocks();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    it.each([
+      ['customQuote', '[1,2]'],
+      ['customPage', '{"note":"text"}'],
+      ['customQuote', '今天晴朗'],
+    ])('sends WeatherStation %s with a text parameter', async (command, parameter) => {
+      const result = await runCli(registerDevicesCommand, ['devices', 'command', 'WEATHER', command, parameter]);
+      expect(result.exitCode).toBeNull();
+      expect(apiMock.__instance.post).toHaveBeenCalledWith('/v1.1/devices/WEATHER/commands', {
+        command, commandType: 'command', parameter,
+      });
     });
 
     it.each([
@@ -2900,6 +3027,9 @@ describe('devices command', () => {
       ["accepts canonical Kata mode", KATA_ID, "mode", "Normal", true],
       ["rejects uppercase Kata child lock", KATA_ID, "childLock", "ON", false],
       ["accepts canonical Kata child lock", KATA_ID, "childLock", "on", true],
+      ["accepts Kata camera toggle", KATA_ID, "pictureTaking", "off", true],
+      ["rejects invalid Kata snapshots toggle", KATA_ID, "snapshots", "enabled", false],
+      ["rejects invalid Kata talk toggle", KATA_ID, "talk", "true", false],
       ["rejects zero RGBICWW main-light brightness", RGBIC_CEILING_ID, "setMainLightBrightness", "0", false],
       ["accepts RGBICWW main-light brightness 100", RGBIC_CEILING_ID, "setMainLightBrightness", "100", true],
     ] as const)("validates Kata and RGBICWW command parameters: %s", async (_label, deviceId, command, parameter, accepted) => {
@@ -3125,10 +3255,9 @@ describe('devices command', () => {
       vi.spyOn(os, 'homedir').mockReturnValue(tmpDir);
       updateCacheFromDeviceList({
         deviceList: [
-          { deviceId: 'AC-FUZZY', deviceName: 'Living Room AC', deviceType: 'Air Conditioner' },
           { deviceId: 'BOT-FUZZY', deviceName: 'Kitchen Bot', deviceType: 'Bot' },
         ],
-        infraredRemoteList: [],
+        infraredRemoteList: [{ deviceId: 'AC-FUZZY', deviceName: 'Living Room AC', remoteType: 'Air Conditioner' }],
       });
     });
 

@@ -192,13 +192,17 @@ const STATUS_FIELD_DESCRIPTIONS: Record<string, string> = {
 export function deriveStatusQueries(entry: DeviceCatalogEntry): ReadOnlyQuerySpec[] {
   if (entry.statusQueries && entry.statusQueries.length > 0) return entry.statusQueries;
   if (entry.category === 'ir') return [];
-  const fields = entry.statusFields ?? [];
-  return fields.map((f) => ({
-    field: f,
-    description: STATUS_FIELD_DESCRIPTIONS[f] ?? `${f} (see API docs)`,
+  return statusFieldsWithDescriptions(entry.statusFields ?? [], {}).statusQueries;
+}
+
+function statusFieldsWithDescriptions(statusFields: string[], overrides: Record<string, string>) {
+  const statusQueries = statusFields.map((field): ReadOnlyQuerySpec => ({
+    field,
+    description: overrides[field] ?? STATUS_FIELD_DESCRIPTIONS[field] ?? `${field} (see API docs)`,
     endpoint: 'status',
     safetyTier: 'read',
   }));
+  return { statusFields, statusQueries };
 }
 
 // ---- Command fragments (reused across entries) -------------------------
@@ -266,16 +270,18 @@ const artFrameCommands: CommandSpec[] = [
 ];
 
 // On these metering plugs `power` is measured load, not the relay state.
-const meteredPlugStatusQueries: ReadOnlyQuerySpec[] = Object.entries({
+const meteredPowerDescriptions = {
   switchStatus: 'Relay state: 0 off, 1 on',
   voltage: 'Line voltage in volts',
   power: 'Instantaneous power in watts',
   electricCurrent: 'Instantaneous current draw in mA',
   usedElectricity: 'Daily energy consumption in watt-minutes',
+};
+const meteredPlugDescriptions = {
+  ...meteredPowerDescriptions,
   version: 'BLE and Wi-Fi firmware version',
   onlineStatus: 'Connection status: online or offline',
-}).map(([field, description]) => ({ field, description, endpoint: 'status', safetyTier: 'read' }));
-const meteredPlugStatusFields = meteredPlugStatusQueries.map(({ field }) => field);
+};
 
 export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
   // ---------- Physical devices ----------
@@ -404,11 +410,16 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
   {
     type: 'Plug Mini (US)',
     category: 'physical',
-    description: 'Compact smart plug with voltage, current, and daily energy consumption reporting.',
+    description: 'Compact smart plug with voltage, current, and daily usage reporting.',
     role: 'power',
     aliases: ['Plug Mini (JP)'],
     commands: onOffToggle,
-    statusFields: ['voltage', 'weight', 'electricityOfDay', 'electricCurrent', 'power', 'version'],
+    ...statusFieldsWithDescriptions(['voltage', 'weight', 'electricityOfDay', 'electricCurrent', 'power', 'version'], {
+      voltage: meteredPowerDescriptions.voltage,
+      electricCurrent: meteredPowerDescriptions.electricCurrent,
+      weight: 'Daily power consumption, reported in watts',
+      electricityOfDay: 'Daily usage duration in minutes',
+    }),
   },
   {
     type: 'Plug Mini (EU)',
@@ -416,7 +427,7 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
     description: 'European smart plug with voltage, power, current, and daily energy reporting.',
     role: 'power',
     commands: onOffToggle,
-    statusFields: ['switchStatus', 'voltage', 'power', 'electricCurrent', 'usedElectricity', 'version'],
+    ...statusFieldsWithDescriptions(['switchStatus', 'voltage', 'power', 'electricCurrent', 'usedElectricity', 'version'], meteredPowerDescriptions),
   },
   ...['Plug Mini (IT)', 'Outdoor Plug (EU)'].map((type): DeviceCatalogEntry => ({
     type,
@@ -424,8 +435,7 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
     description: `${type} reports switchStatus (0 off, 1 on), voltage in volts, power in watts, electricCurrent in mA, and daily usedElectricity in watt-minutes.`,
     role: 'power',
     commands: onOffToggle,
-    statusFields: meteredPlugStatusFields,
-    statusQueries: meteredPlugStatusQueries,
+    ...statusFieldsWithDescriptions(Object.keys(meteredPlugDescriptions), meteredPlugDescriptions),
   })),
   {
     type: 'Relay Switch 1',
@@ -447,7 +457,7 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
       ...onOffToggle,
       { command: 'setMode', parameter: '0=toggle | 1=edge | 2=detached | 3=momentary', description: 'Switch operating mode', idempotent: true, exampleParams: ['0', '1', '2', '3'] },
     ],
-    statusFields: ['switchStatus', 'voltage', 'version', 'useTime', 'electricCurrent', 'power', 'usedElectricity'],
+    ...statusFieldsWithDescriptions(['switchStatus', 'voltage', 'version', 'useTime', 'electricCurrent', 'power', 'usedElectricity'], meteredPowerDescriptions),
   },
   {
     type: 'Relay Switch 2PM',
@@ -461,7 +471,16 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
       { command: 'setMode', parameter: '"<channel>;<mode>" e.g. "1;0"', description: 'Per-channel mode (see Relay Switch 1 modes)', idempotent: true, exampleParams: ['1;0', '2;3'] },
       { command: 'setPosition', parameter: '0-100 (roller percentage)', description: 'Roller-shade-pair mode only', idempotent: true, exampleParams: ['0', '50', '100'] },
     ],
-    statusFields: ['switch1Status', 'switch2Status', 'switch1Voltage', 'switch2Voltage', 'switch1ElectricCurrent', 'switch2ElectricCurrent', 'switch1Power', 'switch2Power', 'switch1UsedElectricity', 'switch2UsedElectricity', 'online', 'version', 'calibrate', 'position', 'isStuck'],
+    ...statusFieldsWithDescriptions(
+      ['switch1Status', 'switch2Status', 'switch1Voltage', 'switch2Voltage', 'switch1ElectricCurrent', 'switch2ElectricCurrent', 'switch1Power', 'switch2Power', 'switch1UsedElectricity', 'switch2UsedElectricity', 'online', 'version', 'calibrate', 'position', 'isStuck'],
+      Object.fromEntries([1, 2].flatMap(channel => [
+        [`switch${channel}Status`, `Channel ${channel} relay state: 0 off, 1 on`],
+        [`switch${channel}Voltage`, `Channel ${channel} line voltage in volts`],
+        [`switch${channel}ElectricCurrent`, `Channel ${channel} instantaneous current draw in mA`],
+        [`switch${channel}Power`, `Channel ${channel} instantaneous power in watts`],
+        [`switch${channel}UsedElectricity`, `Channel ${channel} daily energy consumption in watt-minutes`],
+      ])),
+    ),
   },
   {
     type: 'Humidifier',
@@ -917,12 +936,16 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
   {
     type: 'Presence Sensor',
     category: 'physical',
-    description: 'Presence detector that reports occupancy and ambient light through a paired hub; read-only.',
+    description: 'Read-only presence detector. The documented webhook detectionState values are DETECTED and NOT_DETECTED. Its webhook context type remains unconfirmed.',
     role: 'sensor',
     readOnly: true,
     aliases: ['Human Presence Sensor', 'Prensence Sensor'],
     commands: [],
-    statusFields: ['version', 'battery', 'lightLevel', 'detected', 'hubDeviceId'],
+    ...statusFieldsWithDescriptions(['version', 'battery', 'lightLevel', 'detected', 'hubDeviceId'], {
+      battery: 'Battery level reported in four steps: 10, 20, 60 or 100',
+      lightLevel: 'Ambient illuminance level from 1 to 20',
+      detected: 'Human presence (boolean); documented as Detected in the status response',
+    }),
   },
   {
     type: 'Contact Sensor',
@@ -1064,7 +1087,14 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
     description: 'Pan/tilt indoor security camera; listed by the cloud API but exposes no cloud status or control commands.',
     role: 'security',
     readOnly: true,
-    aliases: ['Pan/Tilt Cam 2K'],
+    commands: [],
+  },
+  {
+    type: 'Pan/Tilt Cam 2K',
+    category: 'physical',
+    description: 'Pan/tilt indoor security camera listed in the cloud inventory.',
+    role: 'security',
+    readOnly: true,
     commands: [],
   },
   {
@@ -1129,6 +1159,7 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
   {
     type: 'DVD',
     category: 'ir',
+    aliases: ['DVD Player'],
     description: 'IR-controlled disc player with playback and track navigation. Volume commands are accepted for CLI compatibility, not documented for DVD by the Cloud API.',
     role: 'media',
     commands: [
@@ -1168,6 +1199,19 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
       { command: 'brightnessDown', parameter: '—', description: 'Brightness down', idempotent: false },
     ],
   },
+  ...([
+    ['Projector', 'media'],
+    ['Camera', 'security'],
+    ['Air Purifier', 'climate'],
+    ['Water Heater', 'climate'],
+    ['Robot Vacuum Cleaner', 'cleaning'],
+  ] as const).map(([type, role]): DeviceCatalogEntry => ({
+    type,
+    category: 'ir',
+    description: `Virtual IR remote for ${type.toLowerCase()} power control.`,
+    role,
+    commands: onOff,
+  })),
   {
     type: 'Others',
     category: 'ir',
@@ -1180,10 +1224,15 @@ export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
 ];
 
 /** Inventory and dispatch must not infer a type from a partial name. */
-export function findExactCatalogEntry(type: string, catalog = getEffectiveCatalog()): DeviceCatalogEntry | undefined {
+export function findExactCatalogEntry(
+  type: string,
+  catalog = getEffectiveCatalog(),
+  category?: DeviceCatalogEntry['category'],
+): DeviceCatalogEntry | undefined {
   const lower = type.toLowerCase();
-  return catalog.find((entry) => entry.type.toLowerCase() === lower)
-    ?? catalog.find((entry) => entry.aliases?.some((alias) => alias.toLowerCase() === lower));
+  const matchesCategory = (entry: DeviceCatalogEntry) => category === undefined || entry.category === category;
+  return catalog.find((entry) => matchesCategory(entry) && entry.type.toLowerCase() === lower)
+    ?? catalog.find((entry) => matchesCategory(entry) && entry.aliases?.some((alias) => alias.toLowerCase() === lower));
 }
 
 export function canonicalizeDeviceType(deviceType: string): string {

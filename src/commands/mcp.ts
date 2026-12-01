@@ -401,7 +401,7 @@ Device categories:
 Key constraints:
 - API quota: 10,000 requests/day per account — use cache, avoid polling
 - Destructive commands (unlock, garage open, keypad createKey/deleteKey) require confirm:true
-- Devices without enableCloudService cannot receive commands via API
+- enableCloudService=false indicates cloud service is disabled; an omitted value is unknown
 
 Recommended bootstrap sequence:
 1. list_devices → get deviceIds and categories
@@ -449,7 +449,7 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
   {
     title: 'List all devices on the account',
     description:
-      'Fetch the complete inventory of physical devices and IR remotes on this SwitchBot account. Refreshes the local metadata cache and groups devices by type. Use this as the bootstrap call to discover available deviceIds. Devices without enableCloudService cannot receive commands via API. IR remotes depend on a Hub for connectivity.',
+      'Fetch the complete inventory of physical devices and IR remotes on this SwitchBot account. Refreshes the local metadata cache and groups devices by type. Use this as the bootstrap call to discover deviceIds. A false enableCloudService means cloud service is disabled; an omitted value is unknown. IR remotes depend on a Hub for connectivity.',
     _meta: { agentSafetyTier: 'read' },
     inputSchema: z.object({}).strict(),
     outputSchema: {
@@ -457,7 +457,7 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
         deviceId: z.string(),
         deviceName: z.string(),
         deviceType: z.string().optional(),
-        enableCloudService: z.boolean(),
+        enableCloudService: z.boolean().optional(),
         hubDeviceId: z.string().nullable().optional(),
         lockDeviceId: z.string().nullable().optional(),
         roomID: z.string().nullable().optional(),
@@ -475,14 +475,18 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
     },
   },
   async () => {
-    const body = await fetchDeviceList();
-    return {
-      content: [{ type: 'text', text: JSON.stringify(body, null, 2) }],
-      structuredContent: {
-        deviceList: body.deviceList.map(toMcpDeviceListShape),
-        infraredRemoteList: body.infraredRemoteList.map(toMcpIrDeviceShape),
-      },
-    };
+    try {
+      const body = await fetchDeviceList();
+      return {
+        content: [{ type: 'text', text: JSON.stringify(body, null, 2) }],
+        structuredContent: {
+          deviceList: body.deviceList.map(toMcpDeviceListShape),
+          infraredRemoteList: body.infraredRemoteList.map(toMcpIrDeviceShape),
+        },
+      };
+    } catch (error) {
+      return apiErrorToMcpError(error);
+    }
   })
 
   // ---- device_diary ---------------------------------------------------------
@@ -931,7 +935,7 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
           hint: "Check the deviceId with 'switchbot devices list' (IDs are case-sensitive).",
         });
       }
-      typeName = physical ? physical.deviceType || physical.controlType : ir!.remoteType;
+      typeName = physical ? physical.deviceType || physical.controlType || undefined : ir!.remoteType;
     }
   
     // validateCommand covers command existence + required/unexpected-parameter.

@@ -82,18 +82,22 @@ export function buildBlindTiltSetPosition(opts: {
 
 export function buildRelaySetMode(opts: {
   channel?: string; mode?: string;
-}): string {
-  if (!opts.channel) throw new UsageError('--channel is required (1 or 2)');
-  if (!opts.mode) throw new UsageError('--mode is required (toggle|edge|detached|momentary)');
-  const ch = parseInt(opts.channel, 10);
-  if (ch !== 1 && ch !== 2) {
-    throw new UsageError(`--channel must be 1 or 2 (got "${opts.channel}")`);
+}, deviceType = 'Relay Switch 2PM'): string {
+  const dualChannel = deviceType === 'Relay Switch 2PM';
+  if (dualChannel && !opts.channel) throw new UsageError('--channel is required (1 or 2)');
+  if (!dualChannel && opts.channel !== undefined && opts.channel !== '1') {
+    throw new UsageError('--channel must be 1 when specified for a single-channel Relay Switch');
   }
-  const modeInt = RELAY_MODE_MAP[opts.mode.toLowerCase()];
-  if (modeInt === undefined) {
+  if (!opts.mode) throw new UsageError('--mode is required (toggle|edge|detached|momentary)');
+  const mode = opts.mode.toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(RELAY_MODE_MAP, mode)) {
     throw new UsageError(`--mode must be one of: toggle, edge, detached, momentary (got "${opts.mode}")`);
   }
-  return `${ch};${modeInt}`;
+  const modeInt = RELAY_MODE_MAP[mode];
+  const raw = dualChannel ? `${opts.channel};${modeInt}` : String(modeInt);
+  const result = validateParameter(deviceType, 'setMode', raw);
+  if (!result.ok) throw new UsageError(result.error);
+  return result.normalized ?? raw;
 }
 
 export function buildBrightnessSet(opts: { brightness?: string }, deviceType?: string): string {
@@ -128,6 +132,10 @@ export type ValidateResult =
 
 export function parseParameterForWire(parameter: string | undefined, deviceType?: string, command?: string): unknown {
   if (parameter === undefined) return 'default';
+  if ((command === 'customQuote' || command === 'customPage') && deviceType &&
+      canonicalizeDeviceType(deviceType) === 'WeatherStation') {
+    return parameter;
+  }
   const trimmed = parameter.trim();
   // S30 selfClean explicitly takes a JSON number; other scalar commands use strings.
   if (command === 'selfClean' && deviceType && canonicalizeDeviceType(deviceType) === 'Robot Vacuum Cleaner S30' && /^[1-4]$/.test(trimmed)) {
@@ -254,8 +262,8 @@ export function validateParameter(
   if (dt === "Kata Friends" && command === "mode") {
     return validateExactEnum(raw, "mode", ["Normal", "Standby", "Sleep"]);
   }
-  if (dt === "Kata Friends" && command === "childLock") {
-    return validateExactEnum(raw, "childLock", ["on", "off"]);
+  if (dt === "Kata Friends" && ["childLock", "pictureTaking", "snapshots", "talk"].includes(command)) {
+    return validateExactEnum(raw, command, ["on", "off"]);
   }
 
   // --- Air Purifier VOC ---
@@ -318,11 +326,13 @@ export function validateParameter(
   }
 
   // --- Keypad / Lock Vision ---
-  if ((dt === "Keypad" || dt === "Keypad Vision" || dt.startsWith("Lock Vision")) && command === "createKey") {
-    return validatePasscodeCreateKey(raw, dt === "Keypad" || dt === "Keypad Vision");
+  const keypad = dt === 'Keypad' || dt === 'Keypad Vision';
+  const lockVision = dt === 'Lock Vision' || dt === 'Lock Vision Pro';
+  if ((keypad || lockVision) && command === 'createKey') {
+    return validatePasscodeCreateKey(raw, keypad);
   }
-  if ((dt === "Keypad" || dt === "Keypad Vision" || dt.startsWith("Lock Vision")) && command === "deleteKey") {
-    return validateKeypadDeleteKey(raw);
+  if ((keypad || lockVision) && command === 'deleteKey') {
+    return validatePasscodeDeleteKey(raw, keypad);
   }
 
   // --- TV (IR) ---
@@ -1314,7 +1324,7 @@ function isKeypadUnixSeconds(value: unknown): value is number {
     && value <= 9_999_999_999;
 }
 
-function validateKeypadDeleteKey(raw: string | undefined): ValidateResult {
+function validatePasscodeDeleteKey(raw: string | undefined, keypad: boolean): ValidateResult {
   if (raw === undefined || raw === '' || raw === 'default') {
     return {
       ok: false,
@@ -1328,9 +1338,16 @@ function validateKeypadDeleteKey(raw: string | undefined): ValidateResult {
   if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
     return { ok: false, error: `deleteKey expects a JSON object.` };
   }
-  const o = obj as Record<string, unknown>;
-  if (o.id === undefined || (typeof o.id !== 'number' && typeof o.id !== 'string')) {
-    return { ok: false, error: `deleteKey "id" is required (passcode ID). Got ${JSON.stringify(o.id)}.` };
+  const { id } = obj as Record<string, unknown>;
+  // Lock Vision documents a string parameter without a decimal-only constraint.
+  const validId = typeof id === 'number'
+    ? Number.isSafeInteger(id)
+    : typeof id === 'string' && (keypad ? /^-?\d+$/.test(id) : id.trim().length > 0);
+  if (!validId) {
+    const stringFormat = keypad ? 'a decimal integer string' : 'a non-empty string';
+    return { ok: false, error: `deleteKey requires "id" to be a safe integer or ${stringFormat}.` };
   }
-  return { ok: true };
+  // Preserve the id's JSON type while allowing callers that pass the outer
+  // object as a JSON string to send the same object as typed callers.
+  return { ok: true, normalized: raw.trim() };
 }

@@ -92,7 +92,7 @@ function canRepeatRequest(method: string, config: InternalAxiosRequestConfig | u
   if (!control?.command || control.command === 'deleteImage') return false;
   const device = getCachedDevice(control.deviceId);
   if (!device) return false;
-  const entry = findExactCatalogEntry(device.type);
+  const entry = findExactCatalogEntry(device.type, undefined, device.category);
   const spec = entry?.commands.find(c => c.command === control.command && c.commandType !== 'customize');
   return spec?.idempotent === true && deriveSafetyTier(spec, entry ?? undefined) !== 'destructive';
 }

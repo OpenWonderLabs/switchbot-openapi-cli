@@ -12,6 +12,13 @@ interface WebhookDetails {
   enable: boolean;
 }
 
+function formatWebhookTimestamp(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return '—';
+  const timestamp = value >= 1_000_000_000 && value < 10_000_000_000 ? value * 1000 : value;
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
+}
+
 function assertValidUrl(url: string): void {
   let parsed: URL;
   try {
@@ -105,8 +112,8 @@ Examples:
               url: d.url,
               enable: d.enable,
               deviceList: d.deviceList,
-              createTime: new Date(d.createTime).toLocaleString(),
-              lastUpdateTime: new Date(d.lastUpdateTime).toLocaleString(),
+              createTime: formatWebhookTimestamp(d.createTime),
+              lastUpdateTime: formatWebhookTimestamp(d.lastUpdateTime),
             });
           }
         } else {

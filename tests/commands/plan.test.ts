@@ -274,6 +274,18 @@ describe('plan command', () => {
   });
 
   describe('plan run', () => {
+    it('blocks a non-integer Keypad deletion during preflight before any POST', async () => {
+      cacheMock.map.set('KEYPAD', { type: 'Keypad', name: 'Keypad', category: 'physical' });
+      const file = writePlan({
+        version: '1.0',
+        steps: [{ type: 'command', deviceId: 'KEYPAD', command: 'deleteKey', parameter: { id: 1.5 } }],
+      });
+      const result = await runCli(registerPlanCommand, ['plan', 'run', file]);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr.join('\n')).toContain('safe integer');
+      expect(apiMock.__instance.post).not.toHaveBeenCalled();
+    });
+
     it('executes commands + scenes + waits in order', async () => {
       const file = writePlan({
         version: '1.0',

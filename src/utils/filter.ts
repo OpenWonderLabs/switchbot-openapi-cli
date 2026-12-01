@@ -211,7 +211,7 @@ function toFilterable(
     };
   }
   const ir = d as InfraredDevice;
-  const inherited = hubLocation?.get(ir.hubDeviceId);
+  const inherited = ir.hubDeviceId ? hubLocation?.get(ir.hubDeviceId) : undefined;
   return {
     deviceId: ir.deviceId,
     type: ir.remoteType ?? '',

@@ -72,6 +72,60 @@ describe('list_devices outputSchema — nullable/optional field boundaries', () 
     apiMock.__instance.get.mockReset();
   });
 
+  it('keeps a mixed inventory with unknown, enabled and disabled cloud service', async () => {
+    const { client } = await pair();
+    const deviceList = [
+      { deviceId: 'MIND1', deviceName: 'Clip', deviceType: 'AI MindClip' },
+      { deviceId: 'KATA1', deviceName: 'Kata', deviceType: 'Kata Friends' },
+      { deviceId: 'HUB1', deviceName: 'Hub', deviceType: 'Hub 4', enableCloudService: true },
+      { deviceId: 'BOT1', deviceName: 'Bot', deviceType: 'Bot', enableCloudService: false, hubDeviceId: 'HUB1' },
+    ];
+    const infraredRemoteList = [
+      { deviceId: 'IR1', deviceName: 'DVD', remoteType: 'DVD Player', hubDeviceId: 'HUB1' },
+    ];
+    apiMock.__instance.get.mockResolvedValueOnce(makeApiResponse(deviceList, infraredRemoteList));
+    try {
+      const { tools } = await client.listTools();
+      const schema = tools.find(tool => tool.name === 'list_devices')?.outputSchema;
+      expect(schema).toHaveProperty('properties.deviceList.items.required', ['deviceId', 'deviceName']);
+      const result = await client.callTool({ name: 'list_devices', arguments: {} });
+      expect(result.isError).toBeFalsy();
+      const content = result.content as Array<{ text: string }>;
+      expect(JSON.parse(content[0].text)).toStrictEqual({ deviceList, infraredRemoteList });
+      expect(JSON.parse(JSON.stringify(result.structuredContent))).toStrictEqual({ deviceList, infraredRemoteList });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('projects Keypad metadata and reports structured inventory request errors', async () => {
+    const { client } = await pair();
+    const keypad = {
+      deviceId: 'KEY1', deviceName: 'Keypad', deviceType: 'Keypad', lockDeviceId: 'LOCK1',
+      keyList: [{ id: 123, password: 'fake-encrypted-passcode', iv: 'fake-iv' }],
+    };
+    apiMock.__instance.get
+      .mockResolvedValueOnce(makeApiResponse([keypad]))
+      .mockRejectedValueOnce(new Error('inventory unavailable'));
+    try {
+      const result = await client.callTool({ name: 'list_devices', arguments: {} });
+      expect(result.isError).toBeFalsy();
+      const content = result.content as Array<{ text: string }>;
+      expect(JSON.parse(content[0].text).deviceList).toEqual([keypad]);
+      const structured = result.structuredContent as { deviceList: object[] };
+      expect(structured.deviceList[0]).toHaveProperty('lockDeviceId', 'LOCK1');
+      expect(structured.deviceList[0]).not.toHaveProperty('keyList');
+
+      const failure = await client.callTool({ name: 'list_devices', arguments: {} });
+      expect(failure.isError).toBe(true);
+      expect(failure.structuredContent).toMatchObject({
+        error: { message: expect.stringContaining('inventory unavailable') },
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
   it('accepts a physical device with roomID: null and roomName: null', async () => {
     const { client } = await pair();
     apiMock.__instance.get.mockResolvedValueOnce(makeApiResponse([

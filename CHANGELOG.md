@@ -7,6 +7,16 @@ All notable changes to `@switchbot/openapi-cli` are documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `devices expand setMode` sends the single-channel mode for Relay Switch 1 and 1PM and retains the channel and mode format for Relay Switch 2PM.
+- MCP and cached device lists preserve omitted cloud-service and Hub fields, including MindClip and Kata Friends inventories. An omitted cloud-service field means the state is unknown.
+- Documented DVD Player, Projector, Camera, Air Purifier, Water Heater and Robot Vacuum Cleaner IR remotes support built-in power commands and report when device confirmation is unavailable.
+- Cached inventory retains Curtain metadata and refreshes complete Keypad inventory without writing passcode data to disk. CLI status prefers the type returned by the API.
+- Keypad deletion accepts safe integer IDs and decimal integer strings. WeatherStation text is sent as text, Kata toggles validate `on` and `off`, and discovery reports model-specific webhook support and metering units. Webhook query details display both Unix seconds and milliseconds correctly.
+
 ## [3.11.0]
 
 ### Added

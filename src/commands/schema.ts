@@ -103,21 +103,24 @@ function projectFields<T extends Record<string, unknown>>(entry: T, fields: stri
   return out;
 }
 
-function resourcesForTypes(types: DeviceCatalogEntry[], requested?: string): ResourceCatalog {
+function resourcesForTypes(types: DeviceCatalogEntry[], requestedNames?: Set<string>): ResourceCatalog {
   const { version, scenes, webhooks, keys } = RESOURCE_CATALOG;
   // A catalog alias can be a model with its own event (Keypad Touch) or
   // just a spelling with no event of its own (S30). Prefer an exact event.
   const eventModel = (event: ResourceCatalog['webhooks']['events'][number]) =>
     event.context.deviceType === 'WoKeypad' ? 'keypad' : event.devicePattern.toLowerCase();
-  const requestedNames = new Set(requested?.toLowerCase().split(',').map(s => s.trim()));
   const eventNames = new Set(webhooks.events.flatMap(e => [eventModel(e), e.context.deviceType.toLowerCase()]));
   const names = new Set<string>();
   const selectedEvents = new Set<string>();
   for (const entry of types) {
     const aliases = [entry.type.toLowerCase(), ...(entry.aliases ?? []).map(a => a.toLowerCase())];
     for (const name of aliases) names.add(name);
-    const distinct = aliases.filter(a => requestedNames.has(a) && eventNames.has(a));
-    for (const name of distinct.length ? distinct : aliases) selectedEvents.add(name);
+    const requested = aliases.filter(name => requestedNames?.has(name));
+    const fallback = aliases.find(name => eventNames.has(name));
+    for (const name of requested.length ? requested : aliases) {
+      if (eventNames.has(name)) selectedEvents.add(name);
+      else if (fallback) selectedEvents.add(fallback);
+    }
   }
   return {
     version,
@@ -133,9 +136,11 @@ function resourcesForTypes(types: DeviceCatalogEntry[], requested?: string): Res
 function runSchemaExport(options: { type?: string; types?: string; role?: string; category?: string; compact?: boolean; used?: boolean; project?: string; capabilities?: boolean }): Promise<void> | void {
   const catalog = getEffectiveCatalog();
   let filtered = catalog;
+  let requestedNames: Set<string> | undefined;
 
   if (options.type) {
     const q = options.type.toLowerCase();
+    requestedNames = new Set([q]);
     filtered = filtered.filter((e) =>
       e.type.toLowerCase() === q ||
       (e.aliases ?? []).some((a) => a.toLowerCase() === q),
@@ -143,6 +148,7 @@ function runSchemaExport(options: { type?: string; types?: string; role?: string
   }
   if (options.types) {
     const set = new Set(options.types.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+    requestedNames ??= set;
     filtered = filtered.filter((e) =>
       set.has(e.type.toLowerCase()) ||
       (e.aliases ?? []).some((a) => set.has(a.toLowerCase())),
@@ -162,6 +168,7 @@ function runSchemaExport(options: { type?: string; types?: string; role?: string
       const usedTypes = new Set(
         Object.values(cache.devices).map((d) => d.type.toLowerCase()),
       );
+      requestedNames ??= usedTypes;
       filtered = filtered.filter((e) =>
         usedTypes.has(e.type.toLowerCase()) ||
         (e.aliases ?? []).some((a) => usedTypes.has(a.toLowerCase())),
@@ -188,7 +195,7 @@ function runSchemaExport(options: { type?: string; types?: string; role?: string
     };
     if (!options.compact) {
       payload.generatedAt = new Date().toISOString();
-      payload.resources = filtered === catalog ? RESOURCE_CATALOG : resourcesForTypes(filtered, options.type ?? options.types);
+      payload.resources = filtered === catalog ? RESOURCE_CATALOG : resourcesForTypes(filtered, requestedNames);
       payload.cliAddedFields = [
         {
           field: 'fetchedAt',

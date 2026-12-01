@@ -6,44 +6,55 @@ import { assertCredentialScope, readCredentialScope, type CredentialScope } from
 /** GC cutoff for status entries: evict anything older than this. */
 const DEFAULT_STATUS_GC_TTL_MS = 24 * 60 * 60 * 1000; // 24 h
 
-export interface CachedDevice {
+export interface CurtainInventoryFields {
+  curtainDevicesIds?: string[] | null;
+  calibrate?: boolean | null;
+  group?: boolean | null;
+  master?: boolean | null;
+  openDirection?: string | null;
+}
+
+export interface CachedDevice extends CurtainInventoryFields {
   type: string;
   typeSource?: 'deviceType' | 'controlType' | 'remoteType';
   name: string;
   category: 'physical' | 'ir';
-  hubDeviceId?: string;
+  hubDeviceId?: string | null;
   lockDeviceId?: string | null;
   enableCloudService?: boolean;
-  roomID?: string;
+  roomID?: string | null;
   roomName?: string | null;
   familyName?: string;
-  controlType?: string;
+  controlType?: string | null;
 }
 
 export interface DeviceCache {
   lastUpdated: string;
   devices: Record<string, CachedDevice>;
+  /** Whether list reads can use this snapshot without fetching key lists. */
+  inventoryComplete?: boolean;
 }
 
 export interface DeviceListBodyShape {
-  deviceList: Array<{
+  deviceList: Array<CurtainInventoryFields & {
     deviceId: string;
     deviceName: string;
     deviceType?: string;
-    hubDeviceId?: string;
+    hubDeviceId?: string | null;
     lockDeviceId?: string | null;
     enableCloudService?: boolean;
-    roomID?: string;
+    roomID?: string | null;
     roomName?: string | null;
     familyName?: string;
-    controlType?: string;
+    controlType?: string | null;
+    keyList?: unknown;
   }>;
   infraredRemoteList: Array<{
     deviceId: string;
     deviceName: string;
     remoteType: string;
-    hubDeviceId?: string;
-    controlType?: string;
+    hubDeviceId?: string | null;
+    controlType?: string | null;
   }>;
 }
 
@@ -94,7 +105,11 @@ export function loadCache(): DeviceCache | null {
     const parsed = JSON.parse(fs.readFileSync(cacheFilePath(scope), 'utf8')) as DeviceCache & { _credentialRevision?: string };
     if (parsed && typeof parsed.devices === 'object' && parsed.devices !== null &&
         (parsed._credentialRevision ?? '') === scope.revision) {
-      value = { lastUpdated: parsed.lastUpdated, devices: parsed.devices };
+      value = {
+        lastUpdated: parsed.lastUpdated,
+        devices: parsed.devices,
+        ...(typeof parsed.inventoryComplete === 'boolean' ? { inventoryComplete: parsed.inventoryComplete } : {}),
+      };
     }
   } catch {
     // Missing, unreadable or malformed cache data is a cache miss.
@@ -147,6 +162,11 @@ export function updateCacheFromDeviceList(body: DeviceListBodyShape, scope = rea
       roomName: d.roomName,
       familyName: d.familyName,
       controlType: d.controlType,
+      curtainDevicesIds: d.curtainDevicesIds,
+      calibrate: d.calibrate,
+      group: d.group,
+      master: d.master,
+      openDirection: d.openDirection,
     };
   }
   for (const d of body.infraredRemoteList) {
@@ -168,6 +188,9 @@ export function updateCacheFromDeviceList(body: DeviceListBodyShape, scope = rea
   const cache: DeviceCache = {
     lastUpdated: new Date().toISOString(),
     devices,
+    // Keypad key lists may contain encrypted passcodes and IVs. Keep only
+    // metadata and fetch the full list on demand when it includes key lists.
+    inventoryComplete: !body.deviceList.some(d => d.keyList !== undefined),
   };
 
   try {

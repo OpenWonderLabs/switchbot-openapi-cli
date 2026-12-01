@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { executeCommand } from '../../src/lib/devices.js';
+import { executeCommand, validateCommandForDevice } from '../../src/lib/devices.js';
 import { idempotencyCache, fingerprintIdempotencyKey } from '../../src/lib/idempotency.js';
 import { readAudit } from '../../src/utils/audit.js';
 
@@ -49,13 +49,43 @@ vi.mock('../../src/devices/cache.js', () => ({
   setCachedStatus: vi.fn(),
 }));
 
-vi.mock('../../src/devices/catalog.js', () => ({
+vi.mock('../../src/devices/catalog.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/devices/catalog.js')>(),
   findCatalogEntry: vi.fn(() => null),
   suggestedActions: vi.fn(() => []),
   getEffectiveCatalog: vi.fn(() => []),
   deriveSafetyTier: vi.fn(() => 'read'),
   getCommandSafetyReason: vi.fn(() => null),
 }));
+
+describe('inventory command preflight', () => {
+  it.each(['DVD Player', 'DVD', 'Projector', 'Camera', 'Air Purifier', 'Water Heater', 'Robot Vacuum Cleaner'])(
+    'recognizes the built-in power command for %s', type => {
+      const target = { type, name: 'IR', category: 'ir' } as const;
+      expect(validateCommandForDevice('IR1', target, 'turnOn', undefined, 'command')).toMatchObject({ ok: true });
+      expect(validateCommandForDevice('IR1', target, 'setMode', undefined, 'command'))
+        .toMatchObject({ ok: false, error: { kind: 'unknown-command' } });
+    },
+  );
+
+  it.each([
+    ['Air Purifier', 'physical', 'turnOn', 'unknown-device-type'],
+    ['Robot Vacuum Cleaner', 'physical', 'turnOn', 'unknown-device-type'],
+    ['Future Projector', 'ir', 'turnOn', 'unknown-device-type'],
+    ['Robot Vacuum Cleaner S30', 'physical', 'turnOn', 'unknown-command'],
+    ['Air Purifier VOC', 'physical', 'turnOn', undefined],
+  ] as const)('keeps the catalog category for %s', (type, category, command, kind) => {
+    const result = validateCommandForDevice('ID1', { type, name: 'Device', category }, command, undefined, 'command');
+    if (kind) expect(result).toMatchObject({ ok: false, error: { kind } });
+    else expect(result).toMatchObject({ ok: true });
+  });
+
+  it('keeps Others custom buttons and rejects undocumented built-in commands', () => {
+    const remote = { type: 'Others', name: 'Remote', category: 'ir' } as const;
+    expect(validateCommandForDevice('IR1', remote, 'Power', undefined, 'customize')).toMatchObject({ ok: true });
+    expect(validateCommandForDevice('IR1', remote, 'turnOn', undefined, 'command')).toMatchObject({ ok: false });
+  });
+});
 
 vi.mock('../../src/lib/request-context.js', () => ({
   getActiveProfile: vi.fn(() => 'default'),

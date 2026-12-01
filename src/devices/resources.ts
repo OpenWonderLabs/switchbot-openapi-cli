@@ -192,7 +192,7 @@ export const RESOURCE_CATALOG: ResourceCatalog = {
           deviceType: 'WoPresence',
           fields: [
           ...COMMON_WEBHOOK_CONTEXT_FIELDS,
-          { name: 'detectionState', type: 'string', description: 'Detection result word', example: 'DETECTED' },
+          { name: 'detectionState', type: 'string', description: 'Motion state: DETECTED or NOT_DETECTED.', example: 'DETECTED' },
           { name: 'battery', type: 'number', description: 'Battery remaining (%)' },
           ],
         },

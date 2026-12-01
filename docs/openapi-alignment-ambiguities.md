@@ -96,6 +96,16 @@ Speaker. DVD volume remains accepted for compatibility and is labeled
 undocumented. A user-defined button is not a cataloged command: its name
 does not establish what it does or whether it can be repeated.
 
+The [IR inventory table](https://github.com/OpenWonderLabs/SwitchBotAPI/blob/0db92c78b56808f25b74c61535313f44bef4cd91/README.md#L810-L827)
+uses `DVD Player`, and the control table uses `DVD`. The CLI recognizes both
+names. The name returned by the live service remains unconfirmed.
+
+[Keypad deletion](https://github.com/OpenWonderLabs/SwitchBotAPI/blob/0db92c78b56808f25b74c61535313f44bef4cd91/devices/locks-security/keypad.md#L47-L64)
+shows an integer ID in the command table and a string ID in the parameter
+table. CLI and MCP validation accept safe integers and decimal integer strings
+and preserve the input type. The server's acceptance of both forms remains
+unconfirmed.
+
 The [official glossary](https://github.com/OpenWonderLabs/SwitchBotAPI/blob/0db92c78b56808f25b74c61535313f44bef4cd91/README.md#glossary)
 lists Lock Vision and Lock Vision Pro for North America, Lock Lite for Japan,
 Smart Radiator Thermostat for Europe, and Lock Ultra Max for Japan and Europe

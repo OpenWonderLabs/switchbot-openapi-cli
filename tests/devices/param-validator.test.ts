@@ -10,6 +10,12 @@ import {
 } from '../../src/devices/param-validator.js';
 
 describe('parseParameterForWire', () => {
+  it.each(['customQuote', 'customPage'])('keeps WeatherStation %s as text', command => {
+    for (const text of ['[1,2]', '{"note":"text"}', '今天晴朗']) {
+      expect(parseParameterForWire(text, 'WeatherStation', command)).toBe(text);
+    }
+  });
+
   it('keeps scalar numeric parameters as strings', () => {
     expect(parseParameterForWire('50')).toBe('50');
     expect(parseParameterForWire('true')).toBe('true');
@@ -128,6 +134,27 @@ describe('buildRelaySetMode', () => {
 });
 
 describe('validateParameter (raw wire-format validator)', () => {
+  it.each(['Relay Switch 1', 'Relay Switch 1PM'])('requires a mode scalar for %s', type => {
+    for (const mode of ['0', '1', '2', '3']) {
+      expect(validateParameter(type, 'setMode', mode)).toMatchObject({ ok: true, normalized: mode });
+    }
+    expect(validateParameter(type, 'setMode', '1;1').ok).toBe(false);
+  });
+
+  it('requires a mode and channel for Relay Switch 2PM', () => {
+    expect(validateParameter('Relay Switch 2PM', 'setMode', '2;3')).toMatchObject({ ok: true, normalized: '2;3' });
+    expect(validateParameter('Relay Switch 2PM', 'setMode', '3').ok).toBe(false);
+  });
+
+  it.each(['pictureTaking', 'snapshots', 'talk'])('validates Kata %s as on/off', command => {
+    for (const parameter of ['on', 'off']) {
+      expect(validateParameter('Kata Friends', command, parameter).ok).toBe(true);
+    }
+    for (const parameter of [undefined, '', 'onn', 'true']) {
+      expect(validateParameter('Kata Friends', command, parameter).ok).toBe(false);
+    }
+  });
+
   // ---- AC setAll ----
   it('accepts valid AC setAll CSV', () => {
     const r = validateParameter('Air Conditioner', 'setAll', '26,2,2,on');
@@ -781,14 +808,19 @@ describe('validateParameter — Keypad', () => {
     expect(validateParameter('Keypad', 'createKey', '{"name":"test","type":"permanent","password":"123"}').ok).toBe(false);
   });
 
-  it('validates deleteKey', () => {
-    expect(validateParameter('Keypad', 'deleteKey', '{"id":12345}').ok).toBe(true);
-    expect(validateParameter('Keypad', 'deleteKey', '{"id":"abc123"}').ok).toBe(true);
-  });
-
-  it('rejects deleteKey without id', () => {
-    expect(validateParameter('Keypad', 'deleteKey', '{}').ok).toBe(false);
-  });
+  it.each(['Keypad', 'Keypad Touch', 'Keypad Vision', 'Keypad Vision Pro'])(
+    'validates %s deleteKey and preserves the ID type', type => {
+      for (const id of [123, '00123', Number.MAX_SAFE_INTEGER]) {
+        const validated = validateParameter(type, 'deleteKey', JSON.stringify({ id }));
+        expect(validated.ok).toBe(true);
+        if (validated.ok) expect(parseParameterForWire(validated.normalized, type, 'deleteKey')).toEqual({ id });
+      }
+      for (const id of [undefined, '', 'abc123', '1.5', 1.5, true, null, [1], Number.MAX_SAFE_INTEGER + 1]) {
+        expect(validateParameter(type, 'deleteKey', JSON.stringify({ id })).ok).toBe(false);
+      }
+      expect(validateParameter(type, 'deleteKey', '[123]').ok).toBe(false);
+    },
+  );
 });
 
 describe('validateParameter — Keypad Vision scheduling', () => {
@@ -817,6 +849,7 @@ describe('validateParameter — Lock Vision object contract', () => {
 
   it('validates deleteKey', () => {
     expect(validateParameter('Lock Vision', 'deleteKey', '{"id":12345}').ok).toBe(true);
+    expect(validateParameter('Lock Vision Pro', 'deleteKey', '{"id":"passcode-id"}').ok).toBe(true);
   });
 
   it('rejects deleteKey without id', () => {

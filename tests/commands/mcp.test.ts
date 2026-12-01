@@ -168,6 +168,65 @@ describe('mcp server', () => {
     delete process.env.SWITCHBOT_ALLOW_DIRECT_DESTRUCTIVE;
   });
 
+  it('sends built-in power for a documented IR remote and returns open-loop verification', async () => {
+    cacheMock.map.set('IR-DVD', { type: 'DVD Player', name: 'DVD', category: 'ir' });
+    apiMock.__instance.post.mockResolvedValue({ data: { body: {} } });
+    const { client } = await pair();
+    try {
+      const result = await client.callTool({
+        name: 'send_command', arguments: { deviceId: 'IR-DVD', command: 'turnOn' },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ verification: { verifiable: false } });
+      expect(apiMock.__instance.post).toHaveBeenCalledWith('/v1.1/devices/IR-DVD/commands', {
+        command: 'turnOn', commandType: 'command', parameter: 'default',
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('preserves the raw Hub 4 type when the inventory cache has a different type', async () => {
+    cacheMock.map.set('HUB', { type: 'Hub 3', name: 'Hub', category: 'physical' });
+    const body = { deviceId: 'HUB', deviceType: 'Hub 4', temperature: 24 };
+    apiMock.__instance.get.mockResolvedValue({ data: { body } });
+    const { client } = await pair();
+    try {
+      const result = await client.callTool({ name: 'get_device_status', arguments: { deviceId: 'HUB' } });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual({ status: body });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('preserves WeatherStation text and guards unapproved Keypad deletions', async () => {
+    cacheMock.map.set('WEATHER', { type: 'WeatherStation', name: 'Weather', category: 'physical' });
+    cacheMock.map.set('KEYPAD', { type: 'Keypad', name: 'Keypad', category: 'physical' });
+    apiMock.__instance.post.mockResolvedValue({ data: { body: {} } });
+    const { client } = await pair();
+    try {
+      for (const id of [123, '00123']) {
+        const arguments_ = { deviceId: 'KEYPAD', command: 'deleteKey', parameter: JSON.stringify({ id }) };
+        const preview = await client.callTool({ name: 'send_command', arguments: { ...arguments_, dryRun: true } });
+        expect(preview.structuredContent).toMatchObject({ wouldSend: { parameter: { id } } });
+        const result = await client.callTool({ name: 'send_command', arguments: arguments_ });
+        expect(result.isError).toBe(true);
+      }
+      expect(apiMock.__instance.post).not.toHaveBeenCalled();
+      const parameter = '{"note":"text"}';
+      const result = await client.callTool({
+        name: 'send_command', arguments: { deviceId: 'WEATHER', command: 'customPage', parameter },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(apiMock.__instance.post).toHaveBeenCalledWith('/v1.1/devices/WEATHER/commands', {
+        command: 'customPage', commandType: 'command', parameter,
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
   it('validates structured tool errors after SDK discovery', async () => {
     cacheMock.map.set('BULB1', { type: 'Color Bulb', name: 'Desk Lamp', category: 'physical' });
     const { server, client } = await pair();

@@ -126,8 +126,8 @@ describe('webhook command', () => {
               url: URL_A,
               enable: true,
               deviceList: 'ALL',
-              createTime: 1700000000000,
-              lastUpdateTime: 1700000123000,
+              createTime: 1634567890,
+              lastUpdateTime: 1634567890000,
             },
           ],
         },
@@ -141,8 +141,18 @@ describe('webhook command', () => {
       expect(out).toContain(URL_A);
       expect(out).toContain('deviceList');
       expect(out).toContain('ALL');
-      // timestamps formatted via toLocaleString — don't assert exact format, only that they're not raw ms
-      expect(out).not.toContain('1700000000000');
+      const date = new Date(1634567890000).toLocaleString();
+      expect(out.split('\n').find(line => line.includes('createTime'))).toContain(date);
+      expect(out.split('\n').find(line => line.includes('lastUpdateTime'))).toContain(date);
+    });
+
+    it('uses a placeholder for invalid and missing timestamps', async () => {
+      apiMock.__instance.post.mockResolvedValue({
+        data: { body: [{ url: URL_A, enable: true, deviceList: 'ALL', createTime: 9_000_000_000_000_000 }] },
+      });
+      const res = await runCli(registerWebhookCommand, ['webhook', 'query', '--details', URL_A]);
+      expect(res.stdout.join('\n')).toMatch(/createTime.*—/);
+      expect(res.stdout.join('\n')).toMatch(/lastUpdateTime.*—/);
     });
 
     it('prints "No webhook configuration found" when the API returns an empty array', async () => {
@@ -153,12 +163,12 @@ describe('webhook command', () => {
 
     it('in --json mode, outputs raw array', async () => {
       apiMock.__instance.post.mockResolvedValue({
-        data: { body: [{ url: URL_A, enable: true, deviceList: 'ALL', createTime: 1, lastUpdateTime: 2 }] },
+        data: { body: [{ url: URL_A, enable: true, deviceList: 'ALL', createTime: 1634567890, lastUpdateTime: 1634567890000 }] },
       });
       const res = await runCli(registerWebhookCommand, ['webhook', 'query', '--json', '--details', URL_A]);
       const out = JSON.parse(res.stdout.join('\n')) as Record<string, unknown>;
       const data = expectJsonArrayEnvelope(out) as Array<{ url: string }>;
-      expect(data[0].url).toBe(URL_A);
+      expect(data[0]).toMatchObject({ url: URL_A, createTime: 1634567890, lastUpdateTime: 1634567890000 });
     });
   });
 
