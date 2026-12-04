@@ -56,6 +56,33 @@ function verifyPackage(file, name, version) {
   return value;
 }
 
+function verifyInstalledPackage(work, { name, version }) {
+  const packageDir = path.join(work, 'node_modules', name);
+  const manifest = verifyPackage(path.join(packageDir, 'package.json'), name, version);
+  const peer = manifest.peerDependencies?.[CLI];
+  if (name !== CLI && (typeof peer !== 'string' || !peer.trim() || peer.trim().startsWith('workspace:'))) {
+    throw new Error('Invalid CLI peer dependency for ' + name);
+  }
+  const bin = typeof manifest.bin === 'string' ? [manifest.bin] : Object.values(manifest.bin ?? {});
+  if (bin.some(entry => !existsSync(path.join(packageDir, entry)))) {
+    throw new Error('Installed bin entry is missing for ' + name);
+  }
+}
+
+function verifyInstalledCli(work, version) {
+  const cli = path.join(work, 'node_modules', '.bin', 'switchbot');
+  const env = { ...process.env, HOME: work, USERPROFILE: work, XDG_CONFIG_HOME: work,
+    SWITCHBOT_TOKEN: '', SWITCHBOT_SECRET: '' };
+  if (run(cli, ['--version'], { cwd: work, env }).trim() !== version) {
+    throw new Error('CLI binary version does not match the release candidate');
+  }
+  run(cli, ['--help'], { cwd: work, env });
+  run(cli, ['schema', 'export', '--compact'], { cwd: work, env });
+  if (!JSON.parse(run(cli, ['capabilities', '--json'], { cwd: work, env })).data?.commandMeta) {
+    throw new Error('Candidate CLI capabilities are missing command metadata');
+  }
+}
+
 function runHosts(candidate) {
   cpSync(path.join(root, '.agents'), path.join(candidate, '.agents'), { recursive: true });
   const args = [path.join(root, 'scripts', 'smoke-host-runtime.mjs'), '--candidate', candidate, '--host', 'all'];
@@ -82,33 +109,14 @@ async function verifyBundleInstallation(directory) {
     run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', ...files], { cwd: work });
     const installed = JSON.parse(readFileSync(path.join(work, 'package-lock.json'), 'utf8')).packages;
     for (const item of packages) {
-      const packageDir = path.join(work, 'node_modules', item.name);
-      const manifest = verifyPackage(path.join(packageDir, 'package.json'), item.name, item.version);
+      verifyInstalledPackage(work, item);
       const expected = 'sha512-' + Buffer.from(item.sha512, 'hex').toString('base64');
       if (installed?.['node_modules/' + item.name]?.integrity !== expected) {
         throw new Error('Installed artifact integrity mismatch for ' + item.name);
       }
-      const peer = manifest.peerDependencies?.[CLI];
-      if (item.name !== CLI && (!peer || peer.startsWith('workspace:'))) {
-        throw new Error('Invalid CLI peer dependency for ' + item.name);
-      }
-      const bin = typeof manifest.bin === 'string' ? [manifest.bin] : Object.values(manifest.bin ?? {});
-      if (bin.some(entry => !existsSync(path.join(packageDir, entry)))) {
-        throw new Error('Installed bin entry is missing for ' + item.name);
-      }
     }
     const candidate = path.join(work, 'node_modules', CLI);
-    const cli = path.join(work, 'node_modules', '.bin', 'switchbot');
-    const env = { ...process.env, HOME: work, USERPROFILE: work, XDG_CONFIG_HOME: work,
-      SWITCHBOT_TOKEN: '', SWITCHBOT_SECRET: '' };
-    if (run(cli, ['--version'], { cwd: work, env }).trim() !== bundle.packages[0].version) {
-      throw new Error('CLI binary version does not match the release candidate');
-    }
-    run(cli, ['--help'], { cwd: work, env });
-    run(cli, ['schema', 'export', '--compact'], { cwd: work, env });
-    if (!JSON.parse(run(cli, ['capabilities', '--json'], { cwd: work, env })).data?.commandMeta) {
-      throw new Error('Candidate CLI capabilities are missing command metadata');
-    }
+    verifyInstalledCli(work, bundle.packages[0].version);
     if (!selected) {
       for (const [index, [name, relative]] of PACKAGES.slice(1).entries()) {
         const destination = path.join(candidate, relative);
@@ -153,6 +161,14 @@ function verifyExistingOutcomes() {
 
 try {
   if (process.argv.includes('--bundle')) await verifyBundleInstallation(option('--bundle'));
+  else if (process.argv.includes('--installed-project')) {
+    const work = path.resolve(option('--installed-project'));
+    const name = option('--package');
+    const version = option('--version');
+    if (!PACKAGES.some(([packageName]) => name === packageName)) throw new Error('Unknown smoke package: ' + name);
+    verifyInstalledPackage(work, { name, version });
+    if (name === CLI) verifyInstalledCli(work, version);
+  }
   else verifyExistingOutcomes();
 } catch (error) {
   process.stderr.write(`smoke-release-host: ${error instanceof Error ? error.message : String(error)}\n`);

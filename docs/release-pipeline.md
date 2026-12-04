@@ -143,15 +143,17 @@ gh workflow run publish.yml --ref main \
 
 To verify rejection, repeat the dispatch with a different full SHA.
 Inspect the preflight result and the skipped write jobs in the run. The
-positive rehearsal also produces the tested tarballs and manifest.
+positive rehearsal downloads the archive by its immutable artifact ID
+and verifies the archived manifest and tarballs in a separate read-only job.
 
 ### Confirmed release
 
 1. Prepare the version and changelog commit on main and get confirmation
    for the tag and full SHA. Dispatch with those exact values and
-   `dry_run=false`. A new tag must point to the main commit used for that
-   dispatch. An existing tag must resolve to the confirmed commit in main
-   history.
+   `dry_run=false`. Formal publication requires the candidate SHA to match
+   the main commit used for dispatch so npm provenance records that SHA.
+   An existing tag must resolve to that commit. Older tagged commits can
+   still be rehearsed in dry-run mode from a newer main.
 2. The read-only job runs the candidate's locked install, release gate,
    full CLI test suite, Markdown lint, and pinned workflow schema checks.
    It then assembles the five exact packages. A new package is packed
@@ -162,8 +164,8 @@ positive rehearsal also produces the tested tarballs and manifest.
    to load their plugin and execute the local read-only MCP call. The
    artifact records the tag, commit, run, preflight attempt, package
    versions, files and digests.
-4. After the preflight succeeds, the workflow binds the Git tag and
-   uploads the tested files to npm `next`. Both jobs download the
+4. After the preflight and artifact download check succeed, the workflow
+   binds the Git tag and uploads the tested files to npm `next`. Both jobs download the
    preflight artifact by ID and check the manifest and file hashes
    before any write. The publish job uses the accepted tarballs directly.
 5. The reusable smoke workflow verifies the uploaded candidate again.
@@ -172,7 +174,8 @@ positive rehearsal also produces the tested tarballs and manifest.
    packages together. Only after both checks pass does the promotion
    job advance `latest` for the new packages. The final job rechecks
    the tag and the root package's `latest` before publicly creating
-   the GitHub Release with a short changelog link.
+   the GitHub Release with a short summary, any specific breaking change,
+   and a link to that version's changelog.
 
 ### Interrupted release
 
@@ -180,9 +183,10 @@ positive rehearsal also produces the tested tarballs and manifest.
   Inspect the failing job and its log. Retry after resolving the failure.
 - After upload begins, use **Re-run failed jobs** in the original workflow
   run. This keeps the tested artifact and confirmed commit. The publisher
-  checks each registry version against the original digest, treats
-  versions uploaded by this candidate as promotion candidates, and
-  uploads only the missing versions. Failed runs retain the outcome
+  checks the registry digest and the matching upload receipt from an
+  earlier attempt of that run. The receipt comes from an immutable
+  GitHub artifact and identifies the package bytes and preflight.
+  The publisher uploads missing versions and retains the outcome
   artifact when upload preparation reached that step.
 - If the registry lists a version before its tarball can be downloaded,
   the installation jobs wait for it. If the wait expires or a host
@@ -194,7 +198,8 @@ positive rehearsal also produces the tested tarballs and manifest.
   newer `latest` blocks progression. If the original evidence expired
   or is otherwise unavailable, stop and investigate the affected package
   versions. Recovery after root upload requires the original run and its
-  evidence.
+  evidence. If an upload completed before its receipt could be saved,
+  the retry stops for that version.
 
 Both the preflight and the registry verification require these host versions:
 

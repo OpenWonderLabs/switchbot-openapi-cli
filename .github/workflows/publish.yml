@@ -99,8 +99,29 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  bind_tag:
+  verify_preflight:
     needs: [preflight]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/preflight
+      - name: Read and verify the uploaded preflight artifact
+        env:
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.attempt }}
+          PREFLIGHT_SHA512: ${{ needs.preflight.outputs.sha512 }}
+        run: node scripts/release-artifacts.mjs verify-preflight "$RUNNER_TEMP/preflight"
+
+  bind_tag:
+    needs: [preflight, verify_preflight]
     if: needs.preflight.result == 'success' && inputs.dry_run == false
     runs-on: ubuntu-latest
     permissions:
@@ -113,6 +134,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/preflight
       - name: Bind the tested commit to the release tag
         env:
@@ -126,6 +148,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
     outputs:
       artifact: ${{ steps.outcomes.outputs.artifact-id }}
@@ -142,6 +165,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/preflight
       - name: Upload only the verified tarballs to npm next
         id: upload
@@ -191,10 +215,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/preflight
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.publish.outputs.artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/outcomes
       - name: Publish verified GitHub Release after npm promotion
         env:

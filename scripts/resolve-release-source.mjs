@@ -11,7 +11,7 @@ function invalid(message) {
   throw error;
 }
 
-export async function githubReleaseRequest(endpoint, { method = 'GET', body, expected = [] } = {}) {
+export async function githubReleaseRequest(endpoint, { method = 'GET', body, expected = [], archive = false } = {}) {
   const repository = process.env.GITHUB_REPOSITORY;
   if (!repository || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) invalid('GITHUB_REPOSITORY is required');
   if (!process.env.GH_TOKEN) throw new Error('GH_TOKEN is required for source verification');
@@ -25,7 +25,9 @@ export async function githubReleaseRequest(endpoint, { method = 'GET', body, exp
   if (!response.ok && !expected.includes(response.status)) {
     throw new Error('GitHub ' + method + ' ' + endpoint + ' failed: HTTP ' + response.status);
   }
-  return { status: response.status, data: response.ok ? await response.json() : null };
+  return { status: response.status, data: response.ok
+    ? archive ? Buffer.from(await response.arrayBuffer()) : await response.json()
+    : null };
 }
 
 export async function resolveReleaseTag(tag, { allowMissing = false } = {}) {

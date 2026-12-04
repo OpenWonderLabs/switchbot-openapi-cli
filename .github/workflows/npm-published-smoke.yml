@@ -70,10 +70,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.preflight_artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/preflight
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.outcomes_artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/outcomes
       - name: Verify publication and immutable release source
         env:
@@ -110,10 +112,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.preflight_artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/preflight
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.outcomes_artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/outcomes
       - name: Install exact verified npm candidate
         env:
@@ -138,10 +142,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.preflight_artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/preflight
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.outcomes_artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/outcomes
       - name: Install pinned release hosts
         run: npm install --global @openai/codex@0.162.1 @anthropic-ai/claude-code@2.1.238 @google/gemini-cli@0.44.1 openclaw@2026.10.2
@@ -178,10 +184,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.preflight_artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/preflight
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.outcomes_artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/outcomes
       - name: Verify publication and immutable release source
         env:
@@ -191,6 +199,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.required-hosts.outputs.artifact }}
+          merge-multiple: true
           path: ${{ runner.temp }}/release-host
       - name: Mark completed artifact and local readonly host gates
         run: node scripts/release-candidate.mjs create-gates --outcomes "$RUNNER_TEMP/outcomes/release-candidate-outcomes.json" --host-evidence "$RUNNER_TEMP/release-host/release-host-evidence.json" --gates "$RUNNER_TEMP/outcomes/gates.json"
@@ -230,6 +239,7 @@ jobs:
           node-version: 24.x
           registry-url: https://registry.npmjs.org
       - name: Inspect an exact npm version without release credentials
+        shell: bash
         env:
           PACKAGE: ${{ matrix.package }}
           VERSION_PATH: ${{ matrix.version_path }}
@@ -243,13 +253,10 @@ jobs:
             echo "An exact version is required"
             exit 1
           fi
+          CHECK="$PWD/scripts/smoke-release-host.mjs"
           WORK=$(mktemp -d)
           trap 'rm -rf "$WORK"' EXIT
           cd "$WORK"
           npm init --yes >/dev/null
           npm install --ignore-scripts --no-audit --no-fund "$PACKAGE@$VERSION"
-          PACKAGE="$PACKAGE" VERSION="$VERSION" node -e 'const p = require("./node_modules/" + process.env.PACKAGE + "/package.json"); if (p.name !== process.env.PACKAGE || p.version !== process.env.VERSION) process.exit(1)'
-          if [ "$PACKAGE" = '@switchbot/openapi-cli' ]; then
-            test "$(node_modules/.bin/switchbot --version)" = "$VERSION"
-            node_modules/.bin/switchbot schema export --compact >/dev/null
-          fi
+          node "$CHECK" --installed-project "$WORK" --package "$PACKAGE" --version "$VERSION"

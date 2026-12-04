@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { githubReleaseRequest, requireBoundReleaseTag, resolveReleaseTag } from './resolve-release-source.mjs';
@@ -58,6 +59,10 @@ function expectedIdentity() {
   };
 }
 
+function currentAttempt() {
+  return Number(requireValue(process.env.GITHUB_RUN_ATTEMPT, numberPattern, 'GITHUB_RUN_ATTEMPT'));
+}
+
 function sha512(file) {
   if (!lstatSync(file).isFile()) throw new Error('Expected regular artifact file: ' + file);
   return createHash('sha512').update(readFileSync(file)).digest('hex');
@@ -87,7 +92,9 @@ export function readBundle(directory, { verifyFiles = true, sealed = true } = {}
   if (bundle.schemaVersion !== 1 || bundle.source?.tag !== expected.source.tag ||
       bundle.source?.revision !== expected.source.revision || bundle.runId !== expected.runId ||
       bundle.preflightAttempt !== expected.preflightAttempt || bundle.dryRun !== dryRun() ||
-      typeof bundle.breaking !== 'boolean' || !Array.isArray(bundle.packages) ||
+      typeof bundle.notes?.summary !== 'string' || typeof bundle.notes?.breaking !== 'string' ||
+      typeof bundle.notes?.anchor !== 'string' || !/^[\p{L}\p{N}_-]+$/u.test(bundle.notes.anchor) ||
+      (!bundle.notes.summary && !bundle.notes.breaking) || !Array.isArray(bundle.packages) ||
       bundle.packages.length !== PACKAGES.length) {
     throw new Error('Preflight identity or package set does not match this release');
   }
@@ -211,6 +218,9 @@ async function checkSource(candidate) {
   if (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.GITHUB_SHA !== workflowSha) {
     throw new Error('Release dispatch must use the trusted workflow on main');
   }
+  if (!dryRun() && source.revision !== workflowSha) {
+    throw new Error('Formal publication requires the candidate SHA to match the dispatch commit for npm provenance');
+  }
   const command = args => execFileSync('git', args, { cwd: candidate, encoding: 'utf8' }).trim();
   if (command(['rev-parse', 'HEAD']) !== source.revision) throw new Error('Checkout does not match expected SHA');
   command(['merge-base', '--is-ancestor', source.revision, workflowSha]);
@@ -220,6 +230,23 @@ async function checkSource(candidate) {
   }
   const versions = readVersions(candidate);
   if (source.tag !== 'v' + versions[0].version) throw new Error('Release tag does not match the root CLI manifest');
+}
+
+function releaseNotes(candidate, version) {
+  const heading = '[' + version + ']';
+  const release = readFileSync(path.join(candidate, 'CHANGELOG.md'), 'utf8')
+    .split(/^## /m).find(text => text.startsWith(heading));
+  if (!release) throw new Error('CHANGELOG.md is missing the candidate version heading ' + heading);
+  const [title, ...sections] = release.split(/^### /m);
+  const anchor = title.split('\n', 1)[0].trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+  const firstSentence = text => text.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s+(?=[A-Z`])/u)[0];
+  const bullets = text => Array.from(text.matchAll(/^- ([^\n]+(?:\n[ \t]+[^\n]+)*)/gm), match => firstSentence(match[1]));
+  const isBreaking = text => /^Changed \(BREAKING\)\s*$/i.test(text.split('\n', 1)[0]);
+  const summary = bullets([title, ...sections.filter(section => !isBreaking(section))].join('\n'))[0] ?? '';
+  const breaking = sections.filter(isBreaking).flatMap(bullets).join(' ');
+  if (!summary && !breaking) throw new Error('CHANGELOG.md needs release notes for ' + heading);
+  if (sections.some(isBreaking) && !breaking) throw new Error('CHANGELOG.md needs a specific breaking change for ' + heading);
+  return { summary, breaking, anchor };
 }
 
 async function prepare(candidate, directory) {
@@ -240,13 +267,9 @@ async function prepare(candidate, directory) {
     if (info) assertIntegrity(record, info);
     packages.push(record);
   }
-  const heading = '[' + identity.source.tag.slice(1) + ']';
-  const section = readFileSync(path.join(candidate, 'CHANGELOG.md'), 'utf8')
-    .split(/^## /m).find(text => text.startsWith(heading));
-  if (!section) throw new Error('CHANGELOG.md is missing the candidate version heading ' + heading);
   writeJson(path.join(directory, bundleFile), {
     schemaVersion: 1, ...identity, dryRun: isDryRun,
-    breaking: /^### Changed \(BREAKING\)\s*$/m.test(section), packages,
+    notes: releaseNotes(candidate, identity.source.tag.slice(1)), packages,
   });
 }
 
@@ -258,6 +281,9 @@ function seal(directory) {
 
 function requireWritable(manifest) {
   if (manifest.dryRun) throw new Error('Public writes require a formal preflight');
+  if (manifest.source.revision !== process.env.GITHUB_SHA) {
+    throw new Error('Formal publication requires the candidate SHA to match the dispatch commit for npm provenance');
+  }
 }
 
 async function bindTag(directory) {
@@ -274,6 +300,59 @@ async function bindTag(directory) {
   await requireBoundReleaseTag(bundle.source);
 }
 
+// Use GitHub's immutable run artifacts to recover successful npm writes.
+// Registry bytes alone cannot identify the run that originally uploaded them.
+async function priorPublicationReceipts(bundle, attempt) {
+  const receipts = new Map();
+  if (attempt === 1) return receipts;
+  const { data } = await githubReleaseRequest('actions/runs/' + bundle.runId + '/artifacts?per_page=100');
+  if (!Array.isArray(data?.artifacts) || data.artifacts.length !== data.total_count) {
+    throw new Error('Could not enumerate all previous publication receipts');
+  }
+  const directory = mkdtempSync(path.join(tmpdir(), 'release-outcome-receipt-'));
+  try {
+    for (const artifact of data.artifacts) {
+      const match = /^release-candidate-outcomes-([1-9]\d*)$/.exec(artifact.name);
+      if (!match || artifact.expired || Number(match[1]) >= attempt) continue;
+      if (!Number.isSafeInteger(artifact.id) || artifact.id <= 0 ||
+          String(artifact.workflow_run?.id) !== bundle.runId || artifact.workflow_run?.head_sha !== bundle.source.revision ||
+          artifact.workflow_run?.head_branch !== 'main' || !/^sha256:[0-9a-f]{64}$/.test(artifact.digest ?? '') ||
+          !Number.isSafeInteger(artifact.size_in_bytes) || artifact.size_in_bytes > 1024 * 1024) {
+        throw new Error('Invalid GitHub metadata for publication receipt ' + artifact.name);
+      }
+      const { data: zipped } = await githubReleaseRequest('actions/artifacts/' + artifact.id + '/zip', { archive: true });
+      if ('sha256:' + createHash('sha256').update(zipped).digest('hex') !== artifact.digest) {
+        throw new Error('Publication receipt archive SHA-256 mismatch');
+      }
+      const zip = path.join(directory, 'receipt.zip');
+      writeFileSync(zip, zipped);
+      const readReceipt = [
+        'import sys, zipfile',
+        'with zipfile.ZipFile(sys.argv[1]) as archive:',
+        '    entries = [entry for entry in archive.infolist() if entry.filename == sys.argv[2]]',
+        '    if len(entries) != 1 or entries[0].file_size > 1024 * 1024:',
+        '        raise ValueError("Invalid publication receipt ZIP entry")',
+        '    sys.stdout.buffer.write(archive.read(entries[0]))',
+      ].join('\n');
+      const receipt = JSON.parse(execFileSync('python3', ['-c', readReceipt, zip, outcomesFile], {
+        encoding: 'utf8', maxBuffer: 1024 * 1024,
+      }));
+      if (receipt.schemaVersion !== 1 || receipt.runId !== bundle.runId || receipt.attempt !== Number(match[1]) ||
+          receipt.source?.revision !== bundle.source.revision || receipt.source?.tag !== bundle.source.tag ||
+          receipt.preflight !== process.env.PREFLIGHT_SHA512 || !Array.isArray(receipt.packages)) continue;
+      for (const entry of receipt.packages) {
+        if (entry?.outcome === 'published' && Number.isSafeInteger(entry.uploadedAttempt) &&
+            entry.uploadedAttempt >= Number(bundle.preflightAttempt) && entry.uploadedAttempt <= receipt.attempt) {
+          receipts.set(entry.name + '@' + entry.version + ':' + entry.sha512, entry.uploadedAttempt);
+        }
+      }
+    }
+    return receipts;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 async function publish(directory, output) {
   const bundle = readBundle(directory);
   requireWritable(bundle);
@@ -281,33 +360,43 @@ async function publish(directory, output) {
   await requireBoundReleaseTag(bundle.source);
   mkdirSync(output, { recursive: true });
   const file = path.join(output, outcomesFile);
+  const attempt = currentAttempt();
   const outcomes = {
-    schemaVersion: 1, source: bundle.source, preflight: process.env.PREFLIGHT_SHA512,
+    schemaVersion: 1, source: bundle.source, runId: bundle.runId, attempt, preflight: process.env.PREFLIGHT_SHA512,
     expected: bundle.packages.map(item => item.name + '@' + item.version),
     packages: bundle.packages.map(({ name, version }) => ({
       name, version, outcome: 'failed', reason: 'not attempted',
     })),
   };
   writeJson(file, outcomes);
+  let receipts;
   for (const [index, item] of bundle.packages.entries()) {
     const { name, version, disposition } = item;
-    let outcome = 'failed';
     try {
       const info = registryInfo(item);
       if (info) assertIntegrity(item, info);
       if (!info && disposition === 'existing') throw new Error('Previously published dependency disappeared: ' + name);
-      if (!info) {
-        const tarball = path.join(directory, item.file);
-        verifyTarball(tarball, item.sha512);
-        checkedNpm(['publish', tarball, '--ignore-scripts', '--provenance', '--access', 'public', '--tag', 'next']);
+      let uploadedAttempt;
+      if (disposition === 'upload') {
+        receipts ??= await priorPublicationReceipts(bundle, attempt);
+        uploadedAttempt = receipts.get(name + '@' + version + ':' + item.sha512);
+        if (info && !uploadedAttempt) throw new Error('No verified upload receipt from this run for ' + name + '@' + version);
+        if (!info && uploadedAttempt) throw new Error('Earlier upload is not yet visible in the registry for ' + name + '@' + version);
+        if (!info) {
+          const tarball = path.join(directory, item.file);
+          verifyTarball(tarball, item.sha512);
+          checkedNpm(['publish', tarball, '--ignore-scripts', '--provenance', '--access', 'public', '--tag', 'next']);
+          uploadedAttempt = attempt;
+        }
       }
-      outcome = disposition === 'upload' ? 'published' : 'already-published';
+      outcomes.packages[index] = uploadedAttempt === undefined
+        ? { name, version, outcome: 'already-published' }
+        : { name, version, outcome: 'published', sha512: item.sha512, uploadedAttempt };
     } catch (error) {
-      outcomes.packages[index] = { name, version, outcome, reason: error.message };
+      outcomes.packages[index] = { name, version, outcome: 'failed', reason: error.message };
       writeJson(file, outcomes);
       throw error;
     }
-    outcomes.packages[index] = { name, version, outcome };
     writeJson(file, outcomes);
   }
   console.log('sha512=' + sha512(file));
@@ -319,11 +408,16 @@ export function checkOutcomes(bundle, directory) {
   const outcomes = json(file);
   if (outcomes.schemaVersion !== 1 || outcomes.source?.tag !== bundle.source.tag ||
       outcomes.source?.revision !== bundle.source.revision || outcomes.preflight !== process.env.PREFLIGHT_SHA512 ||
+      outcomes.runId !== bundle.runId || !Number.isSafeInteger(outcomes.attempt) ||
+      outcomes.attempt < Number(bundle.preflightAttempt) || outcomes.attempt > currentAttempt() ||
       !Array.isArray(outcomes.packages) || outcomes.packages.length !== bundle.packages.length ||
       !bundle.packages.every((item, index) => {
         const record = outcomes.packages[index];
-        return record?.name === item.name && record.version === item.version &&
-          record.outcome === (item.disposition === 'upload' ? 'published' : 'already-published');
+        if (record?.name !== item.name || record.version !== item.version) return false;
+        if (item.disposition === 'existing') return record.outcome === 'already-published';
+        return record.outcome === 'published' && record.sha512 === item.sha512 &&
+          Number.isSafeInteger(record.uploadedAttempt) && record.uploadedAttempt >= Number(bundle.preflightAttempt) &&
+          record.uploadedAttempt <= outcomes.attempt;
       })) throw new Error('Publication outcomes do not match the preflight manifest');
   return outcomes;
 }
@@ -343,9 +437,10 @@ async function publishRelease(directory, outcomesDirectory) {
       existing.data.prerelease === cli.version.includes('-')) return;
   if (existing.status !== 404) throw new Error('GitHub Release state conflicts with the verified candidate');
   const changelog = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/blob/' + revision
-    + '/CHANGELOG.md#' + cli.version.replaceAll('.', '').toLowerCase();
-  const body = 'See the [changelog](' + changelog + ') for updates.'
-    + (bundle.breaking ? '\n\n**Breaking:** Review the migration notes before upgrading.' : '');
+    + '/CHANGELOG.md#' + bundle.notes.anchor;
+  const { summary, breaking } = bundle.notes;
+  const body = [summary, breaking && '**Breaking:** ' + breaking, 'Full notes: [CHANGELOG.md](' + changelog + ')']
+    .filter(Boolean).join('\n\n');
   const result = await githubReleaseRequest('releases', {
     method: 'POST',
     body: { tag_name: tag, target_commitish: revision, name: tag, body, draft: false, prerelease: cli.version.includes('-') },
@@ -359,6 +454,7 @@ async function main() {
   if (command === 'source') await checkSource(path.resolve(first));
   else if (command === 'pack' && second) await prepare(path.resolve(first), path.resolve(second));
   else if (command === 'seal') seal(path.resolve(first));
+  else if (command === 'verify-preflight') readBundle(path.resolve(first));
   else if (command === 'bind-tag') await bindTag(path.resolve(first));
   else if (command === 'publish' && second) await publish(path.resolve(first), path.resolve(second));
   else if (command === 'verify-publication' && second) {

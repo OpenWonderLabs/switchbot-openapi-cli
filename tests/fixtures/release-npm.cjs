@@ -14,6 +14,39 @@ function failure(code, message) {
 }
 
 switch (args[0]) {
+  case 'test':
+    if (state.failTest) failure('ETEST', 'simulated preflight test failure');
+    break;
+  case 'init':
+    if (!state.manualSmoke) failure('E400', 'unexpected npm init');
+    break;
+  case 'install': {
+    if (!state.manualSmoke) failure('E400', 'unexpected npm install');
+    const spec = args.find(arg => arg.startsWith('@switchbot/'));
+    const index = spec.lastIndexOf('@');
+    const name = spec.slice(0, index);
+    const version = spec.slice(index + 1);
+    const directory = path.join('node_modules', name);
+    fs.mkdirSync(directory, { recursive: true });
+    const manifest = { name, version };
+    if (state.manualSmoke.peer !== undefined) {
+      manifest.peerDependencies = { '@switchbot/openapi-cli': state.manualSmoke.peer };
+    }
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify(manifest));
+    if (name === '@switchbot/openapi-cli') {
+      const bin = path.join('node_modules', '.bin', 'switchbot');
+      fs.mkdirSync(path.dirname(bin));
+      fs.writeFileSync(bin, '#!' + process.execPath + '\n'
+        + 'const args = process.argv.slice(2);\n'
+        + 'if (args[0] === "--version") console.log(' + JSON.stringify(version) + ');\n'
+        + 'if (args[0] === "--help" && ' + Boolean(state.manualSmoke.failHelp) + ') process.exit(9);\n'
+        + 'if (args[0] === "capabilities") console.log(' + JSON.stringify(JSON.stringify({
+          data: state.manualSmoke.missingCommandMeta ? {} : { commandMeta: {} },
+        })) + ');\n');
+      fs.chmodSync(bin, 0o755);
+    }
+    break;
+  }
   case 'view': {
     const item = state.registry[args[1]];
     if (!item) failure('E404', 'missing package');
