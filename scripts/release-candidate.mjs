@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { parseNpmView } from './release-artifacts.mjs';
+import { createPromotionReport, parseNpmView, readRegistryView } from './release-artifacts.mjs';
 
 const OUTCOMES = new Set(['published', 'already-published', 'failed', 'dry-run']);
 const GATES = ['artifact', 'exact-candidate', 'required-host'];
@@ -262,32 +262,91 @@ async function promote(args) {
   if (blocked.length > 0) fail(`Promotion blocked: ${blocked.join(', ')}`);
   // Other outcome commands stay dependency-free; only promotion needs SemVer.
   const { default: semver } = await import('semver');
-  // Preflight every tag before the first write so a stale plugin cannot leave
-  // a partially promoted candidate. The workflow serializes this whole job.
-  for (const item of outcomes.packages) {
-    if (item.outcome !== 'published') continue;
-    const result = runNpm(['view', candidateKey(item.name, item.version), 'dist-tags', '--json']);
-    if (result.status !== 0) fail(`Could not read current dist-tags for ${item.name}`);
-    const tags = parseNpmView(result.stdout);
-    if (!tags || typeof tags !== 'object' || Array.isArray(tags) ||
-        !semver.valid(item.version) || (tags.latest !== undefined && !semver.valid(tags.latest))) {
-      fail(`Invalid version metadata for ${item.name}`);
-    }
-    if (tags.latest !== undefined && semver.lt(item.version, tags.latest)) {
-      fail(`Refusing to move ${item.name} latest backward from ${tags.latest} to ${item.version}`);
-    }
-  }
-  const summary = { published: [], alreadyPublished: [] };
-  for (const item of outcomes.packages) {
+  const report = createPromotionReport(outcomes, 'latest-preflight');
+  const { packages } = report;
+  const saveReport = () => {
+    if (args.has('report')) writeJson(args.get('report'), report);
+  };
+  const observe = item => {
     const candidate = candidateKey(item.name, item.version);
-    if (item.outcome === 'already-published') {
-      summary.alreadyPublished.push(candidate);
-      continue;
+    item.status = 'unknown';
+    const result = readRegistryView(candidate, 'dist-tags');
+    if (result.status !== 0) fail(`Could not read current dist-tags for ${candidate}`);
+    let tags;
+    try {
+      tags = parseNpmView(result.stdout);
+    } catch (error) {
+      throw new Error(`Invalid dist-tags response for ${candidate}`, { cause: error });
     }
-    const tagged = runNpm(['dist-tag', 'add', candidate, 'latest']);
-    if (tagged.status !== 0) fail(`Could not promote ${candidate}: ${tagged.stderr.trim()}`);
-    summary.published.push(candidate);
+    if (!tags || typeof tags !== 'object' || Array.isArray(tags) ||
+        (tags.latest !== undefined && !semver.valid(tags.latest))) {
+      fail(`Invalid latest metadata for ${candidate}`);
+    }
+    item.observedLatest = tags.latest ?? null;
+    item.status = tags.latest === item.version ? 'confirmed' : 'pending';
+    saveReport();
+  };
+  const checkLatestForWrite = item => {
+    observe(item);
+    if (item.observedLatest !== null && semver.lt(item.version, item.observedLatest)) {
+      fail(`Refusing to move ${item.name} latest backward from ${item.observedLatest} to ${item.version}`);
+    }
+  };
+
+  try {
+    saveReport();
+    for (const item of packages) {
+      if (!semver.valid(item.version) || semver.prerelease(item.version)) {
+        fail(`Stable latest promotion requires a stable version: ${candidateKey(item.name, item.version)}`);
+      }
+    }
+    // Preflight the entire batch before the first write. The workflow serializes promotion jobs.
+    for (const item of packages) checkLatestForWrite(item);
+    report.stage = 'latest-update';
+    for (const item of packages) {
+      if (item.status === 'confirmed') continue;
+      // An external writer can move a later package while we are updating an earlier one.
+      checkLatestForWrite(item);
+      if (item.status === 'confirmed') continue;
+      const candidate = candidateKey(item.name, item.version);
+      item.status = 'unknown';
+      saveReport();
+      const tagged = runNpm(['dist-tag', 'add', candidate, 'latest', '--fetch-retries=0']);
+      // A registry error can arrive after the write took effect. Record what the registry reports either way.
+      const writeError = tagged.status === 0 ? undefined
+        : `Could not promote ${candidate}: ${(tagged.stderr || tagged.error?.message || '').trim()}`;
+      try {
+        observe(item);
+      } catch (error) {
+        if (writeError) fail(`${writeError}\n${error.message}`);
+        throw error;
+      }
+      if (writeError) fail(writeError);
+      if (item.status !== 'confirmed') fail(`npm latest did not reach ${candidate} after promotion`);
+    }
+    report.stage = 'latest-final-verification';
+    for (const item of packages) item.status = 'unknown';
+    saveReport();
+    for (const item of packages) observe(item);
+    const changed = packages.find(item => item.status !== 'confirmed');
+    if (changed) {
+      fail(`npm latest changed before promotion completed for ${candidateKey(changed.name, changed.version)}`);
+    }
+    report.status = 'complete';
+    saveReport();
+  } catch (error) {
+    report.status = 'failed';
+    report.reason = error.message;
+    saveReport();
+    console.error(`Promotion report: ${JSON.stringify(report)}`);
+    throw error;
   }
+
+  const summary = {
+    published: packages.map(item => candidateKey(item.name, item.version)),
+    alreadyPublished: outcomes.packages.filter(item => item.outcome === 'already-published')
+      .map(item => candidateKey(item.name, item.version)),
+  };
   process.stdout.write(`${JSON.stringify(summary)}\n`);
 }
 

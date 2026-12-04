@@ -50,6 +50,9 @@ switch (args[0]) {
   case 'view': {
     const item = state.registry[args[1]];
     if (!item) failure('E404', 'missing package');
+    if (args.includes('dist-tags') && state.unreadableTags === args[1]) {
+      failure('E503', 'simulated tag lookup failure');
+    }
     const tags = state.tags[item.name] ?? {};
     const info = args.includes('dist-tags') ? tags
       : { name: item.name, version: item.version, dist: { integrity: item.integrity }, 'dist-tags': tags };
@@ -84,8 +87,11 @@ switch (args[0]) {
     const item = state.registry[args[2]];
     if (args[1] !== 'add' || !item) failure('E400', 'invalid promotion request');
     state.writes.push({ type: 'promote', spec: args[2], tag: args[3] });
-    state.tags[item.name][args[3]] = item.version;
+    const mode = state.promotionFailure?.spec === args[2] ? state.promotionFailure.mode : undefined;
+    if (mode !== 'rejected' && mode !== 'stale-readback') state.tags[item.name][args[3]] = item.version;
+    if (mode === 'unreadable') state.unreadableTags = args[2];
     save();
+    if (mode === 'rejected' || mode === 'accepted-with-error') failure('E503', 'simulated promotion failure');
     break;
   }
   default:

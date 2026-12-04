@@ -154,6 +154,10 @@ and verifies the archived manifest and tarballs in a separate read-only job.
    the main commit used for dispatch so npm provenance records that SHA.
    An existing tag must resolve to that commit. Older tagged commits can
    still be rehearsed in dry-run mode from a newer main.
+   The root CLI and every package being uploaded require stable versions.
+   Formal preflight rejects prereleases, including beta and RC versions,
+   before tag creation or npm upload. Promotion enforces the same
+   restriction independently before accessing the candidate's dist-tags.
 2. The read-only job runs the candidate's locked install, release gate,
    full CLI test suite, Markdown lint, and pinned workflow schema checks.
    It then assembles the five exact packages. A new package is packed
@@ -172,8 +176,10 @@ and verifies the archived manifest and tarballs in a separate read-only job.
    Its matrix checks the precise registry artifacts against the
    preflight digests. The required-host job tests all five installed
    packages together. Only after both checks pass does the promotion
-   job advance `latest` for the new packages. The final job rechecks
-   the tag and the root package's `latest` before publicly creating
+   job advance `latest` for the new packages. The job rechecks their
+   registry digests and confirms each new `latest` by reading it back.
+   The final job rechecks the Git tag, npm digests, and `latest` for all
+   newly uploaded packages before publicly creating
    the GitHub Release with a short summary, any specific breaking change,
    and a link to that version's changelog.
 
@@ -192,6 +198,23 @@ and verifies the archived manifest and tarballs in a separate read-only job.
   the installation jobs wait for it. If the wait expires or a host
   fails, retry the failed jobs after the dependency recovers. A later
   job can continue only with the same source and matching bytes.
+- If promotion fails partway through, check
+  `release-promotion-<attempt>` and the job log. The report identifies
+  the failing stage, candidate SHA, original preflight digest, and exact
+  packages. When the candidate evidence is valid, a failed registry
+  digest check records the attempt before any tags are changed.
+  A package can be `confirmed` at its target, `pending` at another
+  version or with no tag, or `unknown` when the readback could not be
+  verified. A readback failure can leave the last observed version in
+  the report. Package tags can briefly differ while a release is incomplete.
+- Use **Re-run failed jobs** in the original run to resume promotion
+  with its preflight artifact, outcomes, and host evidence. The retry
+  checks all new packages before writing, rechecks each pending package
+  immediately before changing its tag, and skips packages already at the
+  target. The final check reads every new package again. Digest and tag
+  checks use separate empty npm caches so an unreachable registry stops
+  promotion. GitHub Release stays gated until a successful attempt
+  confirms every package at its target.
 - After promotion, a GitHub Release failure can be retried in the same
   run. An existing public Release for the same tag is accepted once the
   candidate checks pass. A moved tag, changed candidate bytes, or a
@@ -217,10 +240,12 @@ package versions and records a concrete `devices` result for each host.
 The `npm-candidate-publication` lock spans preflight, upload, promotion
 and GitHub Release publication. Promotion also retains its own serial
 group and checks all new versions against their current `latest` before
-the first dist-tag write. Independently published plugin tags are left
-alone. A version uploaded to `next` can be installed explicitly while
-post-upload validation is pending. Repository and registry permissions
-govern writes outside this controlled workflow.
+the first dist-tag write. The Actions lock covers this workflow's writers.
+External writes can still interleave with a registry read and tag update.
+npm applies each package's tag update separately and provides no transaction
+across the batch. Independently published plugin tags are left alone. A
+version uploaded to `next` can be installed explicitly while post-upload
+validation is pending.
 
 ## Repository guardrails
 
@@ -228,8 +253,11 @@ Recommended repository settings: protect `main`, require pull requests, and
 require the always-scheduled Markdown, workflow-schema, and Node test checks.
 Do not require path-filtered credential jobs for every PR: documentation-only
 changes would otherwise wait for checks that are never scheduled.
-Workflow files do not enable branch protection; repository settings must be
-configured separately.
+Repository administrators configure these protections separately. Before
+enabling required checks, verify their exact names and that they run on both
+code and documentation PRs. Before referencing an approval environment in
+the workflow, configure it to accept dispatches from `main` and verify that
+an independent reviewer can approve before the first release write.
 
 ## Invariants
 
@@ -280,8 +308,11 @@ Changes to the release pipeline must preserve these invariants:
 - `scripts/smoke-pack-install.mjs` — the end-to-end install smoke used by
   both the `pre-push` hook and the CI / publish workflows.
 - `tests/build/release-candidate-promotion.test.ts` — real npm against a local
-  registry fixture: first promotion, equal/newer versions, stale multi-package
-  candidates, prerelease ordering, malformed metadata, and registry failures.
+  registry fixture covering first promotion, equal/newer versions, stale
+  multi-package candidates, prerelease rejection, and registry errors.
+- `tests/build/release-publication-workflow.test.ts` — local npm and GitHub
+  fixtures covering sealed artifacts, partial promotion, readback, and
+  same-run recovery with the GitHub Release gate intact.
 - `tests/build/keychain-smoke.test.ts` — isolated command fixtures verify smoke
   cleanup, replacement, and rejection of fallback or corrupt reads.
 - `scripts/smoke-keychain.mjs` — actual native credential lifecycle in the

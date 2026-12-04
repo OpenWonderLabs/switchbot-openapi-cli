@@ -191,10 +191,10 @@ jobs:
           artifact-ids: ${{ inputs.outcomes_artifact }}
           merge-multiple: true
           path: ${{ runner.temp }}/outcomes
-      - name: Verify publication and immutable release source
+      - name: Recheck publication, release source, and registry digests before promotion
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-artifacts.mjs verify-publication "$RUNNER_TEMP/preflight" "$RUNNER_TEMP/outcomes"
+        run: node scripts/release-artifacts.mjs verify-publication "$RUNNER_TEMP/preflight" "$RUNNER_TEMP/outcomes" --verify-registry "$RUNNER_TEMP/release-promotion.json"
       - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@v4
         with:
@@ -208,8 +208,15 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          node scripts/release-candidate.mjs promote --outcomes "$RUNNER_TEMP/outcomes/release-candidate-outcomes.json" --gates "$RUNNER_TEMP/outcomes/gates.json"
+          node scripts/release-candidate.mjs promote --outcomes "$RUNNER_TEMP/outcomes/release-candidate-outcomes.json" --gates "$RUNNER_TEMP/outcomes/gates.json" --report "$RUNNER_TEMP/release-promotion.json"
           echo 'promoted=true' >> "$GITHUB_OUTPUT"
+      - name: Retain registry promotion report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-promotion-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-promotion.json
+          if-no-files-found: ignore
 
   manual_smoke:
     if: github.event_name == 'workflow_dispatch' && !inputs.verified_release
