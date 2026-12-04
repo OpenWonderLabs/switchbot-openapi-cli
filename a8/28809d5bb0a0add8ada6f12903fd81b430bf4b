@@ -1,0 +1,43 @@
+tests/build/release-publication-workflow.test.ts
+  s_3183b13a595c62::t_dbb799167d3b96 148
+  s_3183b13a595c62::t_14354843126bf0 271-322
+  s_3183b13a595c62::t_c79215dd79020e 103-105
+  s_3183b13a595c62::t_0dd7a56890a556 55-60,80-82,84-92,94,98-102,106-108,182-183,195-197,212-247,249-257,337-350,381-385,397,403-415
+  s_3183b13a595c62::t_b9a6314df4e92e 3,83,248
+  s_3183b13a595c62::t_d5ac3ade5a1a2f 258
+scripts/resolve-release-source.mjs
+  s_3183b13a595c62::t_c0fc9ac20974a5 14,28-30
+scripts/release-artifacts.mjs
+  s_3183b13a595c62::t_b9a6314df4e92e 329-337
+  s_3183b13a595c62::t_c0fc9ac20974a5 4-5,62-65,95-97,221-223,235-251,272,284-286,303-328,338-355,363,365,372,379,381-382,392-394,396,411-412,416-420,440-443,457
+  s_3183b13a595c62::t_c79215dd79020e 380,383-390
+.github/workflows/npm-published-smoke.yml
+  s_3183b13a595c62::t_a1ffd3c285409d 242,256,262
+  s_3183b13a595c62::t_084c8d35aed555 73,78,115,120,145,150,187,192,202
+tests/fixtures/release-npm.cjs
+  s_3183b13a595c62::t_14354843126bf0 17-49
+scripts/smoke-release-host.mjs
+  s_3183b13a595c62::t_b1aeca34e52e86 59-85,112,119,164-171
+.github/workflows/publish.yml
+  s_3183b13a595c62::t_a1ffd3c285409d 102,104-124,151
+  s_3183b13a595c62::t_084c8d35aed555 137,168,218,223
+docs/release-pipeline.md
+  s_3183b13a595c62::t_e3fe037000c64e 146-147,153-156,177-178,186-189,201-202
+  s_3183b13a595c62::t_c79215dd79020e 167-168
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a828809d5bb0a0add8ada6f12903fd81b430bf4b",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
