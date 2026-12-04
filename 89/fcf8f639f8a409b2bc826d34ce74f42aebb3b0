@@ -1,0 +1,19 @@
+tests/build/release-publication-workflow.test.ts
+  s_3183b13a595c62::t_1a2fddee39d5e7 179-183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "89fcf8f639f8a409b2bc826d34ce74f42aebb3b0",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
