@@ -176,7 +176,11 @@ async function createFixture() {
     return run(['scripts/release-candidate.mjs', 'promote', ...context]);
   }
   const close = async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    await new Promise<void>(resolve => {
+      server.close(() => resolve());
+      // Node 18 can wait for idle fetch keep-alive sockets during shutdown.
+      server.closeIdleConnections?.();
+    });
     rmSync(directory, { recursive: true, force: true });
   };
   return { directory, revision, candidate, bundle, outcomes, env, writes, updateNpm, command, run, prepare, publish, promote,
