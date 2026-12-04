@@ -18,6 +18,7 @@ try {
   }
   const result = spawnSync(process.execPath, [
     join(root, 'node_modules/vitest/vitest.mjs'), 'run', 'tests/contracts',
+    '--expect.requireAssertions',
     '--reporter=default', '--reporter=json', '--outputFile.json=' + reportFile,
   ], { cwd: root, stdio: 'inherit' });
   if (result.error) throw result.error;

@@ -268,11 +268,12 @@ an independent reviewer can approve before the first release write.
 
 Run `npm run test:interface-contracts` to verify the compiled CLI JSON
 envelopes, OpenAPI device requests and responses, and MCP schemas and
-compatibility. The suite also runs in the full Vitest regression. The case
-list and assertion counts make missing or skipped tests fail the focused
-check. Fixtures cite the project and upstream baselines. For an intentional
-breaking change, update the expected behavior and document the evidence,
-affected version, and migration in the same review.
+compatibility. The suite also runs in the full Vitest regression. The
+focused check fails if a required test is missing or skipped, or if a
+test runs without making an assertion. Per-test counts also catch
+removed assertions. Fixtures cite the project and upstream baselines.
+For an intentional breaking change, update the expected behavior and
+document the evidence, affected version, and migration in the same review.
 
 ## Invariants
 

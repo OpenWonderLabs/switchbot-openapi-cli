@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import axios, { type AxiosAdapter } from 'axios';
@@ -86,6 +86,17 @@ function expectedCommand(id: string, command: string, parameter: string | number
   return { method: 'post', url: `/v1.1/devices/${id}/commands`, body: { command, parameter, commandType: 'command' } };
 }
 
+type ContractSchema = {
+  required?: string[];
+  properties?: Record<string, ContractSchema>;
+  items?: ContractSchema;
+  oneOf?: ContractSchema[];
+};
+
+function expectRequiredFields(schema: { required?: string[] } | undefined, fields: string[]) {
+  expect(schema?.required?.slice().sort()).toEqual([...fields].sort());
+}
+
 describe('OpenAPI device contracts', () => {
   it('separates physical devices and IR remotes and retains lock bindings', async () => {
     expect.assertions(13);
@@ -145,22 +156,25 @@ describe('OpenAPI device contracts', () => {
 
 describe('MCP wire contracts', () => {
   it('discovers inventory and command schemas and retains all cloud states', async () => withMcp(async client => {
-    expect.assertions(9);
+    expect.assertions(12);
     const { tools } = await client.listTools();
-    const inventoryTool = tools.find(tool => tool.name === 'list_devices');
-    expect(inventoryTool?.outputSchema).toMatchObject({
-      oneOf: expect.arrayContaining([expect.objectContaining({
-        required: expect.arrayContaining(['deviceList', 'infraredRemoteList']),
-      })]),
+    const inventorySchema = tools.find(tool => tool.name === 'list_devices')?.outputSchema as ContractSchema | undefined;
+    const success = inventorySchema?.oneOf?.find(branch => branch.properties?.deviceList);
+    expectRequiredFields(success, ['deviceList', 'infraredRemoteList']);
+    expect(inventorySchema?.properties).toMatchObject({ deviceList: { type: 'array' }, infraredRemoteList: { type: 'array' } });
+    const physical = inventorySchema?.properties?.deviceList?.items;
+    expectRequiredFields(physical, ['deviceId', 'deviceName']);
+    expect(physical?.properties).toMatchObject({
+      deviceId: { type: 'string' }, deviceName: { type: 'string' }, enableCloudService: { type: 'boolean' },
     });
-    expect(inventoryTool?.outputSchema).toHaveProperty('properties.infraredRemoteList.type', 'array');
-    expect(inventoryTool?.outputSchema).toHaveProperty('properties.deviceList.items.required', ['deviceId', 'deviceName']);
-    expect(inventoryTool?.outputSchema).toHaveProperty('properties.deviceList.items.properties.enableCloudService.type', 'boolean');
-    const commandTool = tools.find(tool => tool.name === 'send_command');
-    expect(commandTool?.inputSchema).toMatchObject({
-      required: ['deviceId', 'command'],
-      properties: { deviceId: { type: 'string' }, command: { type: 'string' } },
+    const infrared = inventorySchema?.properties?.infraredRemoteList?.items;
+    expectRequiredFields(infrared, ['deviceId', 'deviceName', 'remoteType']);
+    expect(infrared?.properties).toMatchObject({
+      deviceId: { type: 'string' }, deviceName: { type: 'string' }, remoteType: { type: 'string' },
     });
+    const command = tools.find(tool => tool.name === 'send_command')?.inputSchema;
+    expectRequiredFields(command, ['deviceId', 'command']);
+    expect(command?.properties).toMatchObject({ deviceId: { type: 'string' }, command: { type: 'string' } });
 
     const result = await client.callTool({ name: 'list_devices', arguments: {} });
     expect(result.isError).toBeFalsy();
@@ -194,18 +208,33 @@ describe('MCP wire contracts', () => {
 
   // v3.8.0 retained this callable alias for existing clients. See CHANGELOG.md.
   it('keeps get_device_history equivalent to device_history raw mode', async () => withMcp(async client => {
-    expect.assertions(6);
+    expect.assertions(10);
+    const deviceId = 'HISTORY-METER';
+    const history = [
+      { t: '2026-11-20T08:02:00.000Z', topic: 'fixture/meter', deviceType: 'Meter', payload: { temperature: 24 } },
+      { t: '2026-11-20T08:01:00.000Z', topic: 'fixture/meter', deviceType: 'Meter', payload: { temperature: 23 } },
+      { t: '2026-11-20T08:00:00.000Z', topic: 'fixture/meter', deviceType: 'Meter', payload: { temperature: 22 } },
+    ];
+    const latest = history[0];
+    const historyDir = join(home, '.switchbot', 'device-history');
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(join(historyDir, deviceId + '.json'), JSON.stringify({ latest, history }));
+
     const { tools } = await client.listTools();
     expect(tools.find(tool => tool.name === 'get_device_history')?._meta).toMatchObject({
       deprecated: true, replacement: 'device_history',
     });
-    const args = { deviceId: 'NO-SUCH-DEVICE' };
-    const alias = await client.callTool({ name: 'get_device_history', arguments: args });
-    const raw = await client.callTool({ name: 'device_history', arguments: { ...args, mode: 'raw' } });
-    expect(alias.isError).toBeFalsy();
-    expect(raw.isError).toBeFalsy();
-    expect(raw.structuredContent).toMatchObject({ deviceId: 'NO-SUCH-DEVICE', latest: null, history: [] });
-    expect(alias.structuredContent).toEqual(raw.structuredContent);
+    for (const [args, expectedHistory] of [
+      [{ deviceId }, history],
+      [{ deviceId, limit: 2 }, history.slice(0, 2)],
+    ] as const) {
+      const alias = await client.callTool({ name: 'get_device_history', arguments: args });
+      const raw = await client.callTool({ name: 'device_history', arguments: { ...args, mode: 'raw' } });
+      for (const result of [alias, raw]) {
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({ deviceId, latest, history: expectedHistory });
+      }
+    }
     expect(requests).toEqual([]);
   }));
 });

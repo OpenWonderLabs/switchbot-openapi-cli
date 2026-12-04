@@ -75,7 +75,7 @@ describe('compiled CLI JSON', () => {
 // v3.11.1 retains explicit cloud values. CLI projection uses null for an unknown cell.
 describe('devices list --json --fields cloud', () => {
   it('projects physical cloud values as booleans or null', async () => {
-    expect.assertions(6);
+    expect.assertions(9);
     fetchDeviceListMock.mockResolvedValue({
       deviceList: [
         { deviceId: 'DEV1', deviceName: 'Bot', deviceType: 'Bot', enableCloudService: true, hubDeviceId: '' },
@@ -92,8 +92,10 @@ describe('devices list --json --fields cloud', () => {
 
     expect(res.exitCode).toBeNull();
     const parsed = JSON.parse(res.stdout.join('\n')) as Record<string, unknown>;
-    const data = (parsed['data'] ?? parsed) as Record<string, unknown>;
-    const list = data['deviceList'] as Array<{ cloud: unknown }>;
+    expect(parsed).toHaveProperty('schemaVersion', '1.2');
+    expect(parsed).not.toHaveProperty('error');
+    expect(parsed).toHaveProperty('data.deviceList', expect.any(Array));
+    const { deviceList: list } = parsed.data as { deviceList: { cloud: unknown }[] };
     expect(list).toHaveLength(3);
     // cloud must be boolean, not string
     expect(list[0].cloud).toBe(true);
@@ -103,7 +105,7 @@ describe('devices list --json --fields cloud', () => {
   });
 
   it('projects the IR cloud cell as null', async () => {
-    expect.assertions(3);
+    expect.assertions(6);
     fetchDeviceListMock.mockResolvedValue({
       deviceList: [],
       infraredRemoteList: [
@@ -118,8 +120,10 @@ describe('devices list --json --fields cloud', () => {
 
     expect(res.exitCode).toBeNull();
     const parsed = JSON.parse(res.stdout.join('\n')) as Record<string, unknown>;
-    const data = (parsed['data'] ?? parsed) as Record<string, unknown>;
-    const irList = data['infraredRemoteList'] as Array<{ cloud: unknown }>;
+    expect(parsed).toHaveProperty('schemaVersion', '1.2');
+    expect(parsed).not.toHaveProperty('error');
+    expect(parsed).toHaveProperty('data.infraredRemoteList', expect.any(Array));
+    const { infraredRemoteList: irList } = parsed.data as { infraredRemoteList: { cloud: unknown }[] };
     expect(irList).toHaveLength(1);
     // cloud must be null for IR remotes, not '—'
     expect(irList[0].cloud).toBeNull();

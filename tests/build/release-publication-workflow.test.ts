@@ -344,6 +344,7 @@ describe('candidate publication workflow', () => {
     ['cancelled'],
     ['skipped'],
     ['contract failure', "it('required fixture contract', () => expect(false).toBe(true));", 'expected false to be true'],
+    ['required contract makes no assertions', "it('required fixture contract', () => {});", 'expected any number of assertion, but got none'],
     ['contract script missing', undefined, 'Missing script: "test:interface-contracts"'],
     ['contract suite empty', undefined, 'No test files found'],
     ['required contract skipped', "it.skip('required fixture contract', () => expect(true).toBe(true)); it('another', () => expect(true).toBe(true));", 'Required tests did not pass'],
