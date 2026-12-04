@@ -1,0 +1,19 @@
+tests/mcp/output-schema-boundary.test.ts
+  s_3183b13a595c62::t_97a8b621e1fe2e 90-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d06cca0f9da1d2c4fa6ed73347d801646a3a77a3",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
