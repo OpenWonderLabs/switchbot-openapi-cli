@@ -1,0 +1,380 @@
+#!/usr/bin/env node
+import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { githubReleaseRequest, requireBoundReleaseTag, resolveReleaseTag } from './resolve-release-source.mjs';
+
+export const CLI = '@switchbot/openapi-cli';
+export const PACKAGES = [
+  [CLI, ''],
+  ['@switchbot/codex-plugin', 'packages/codex-plugin'],
+  ['@switchbot/openclaw-skill', 'packages/openclaw-skill'],
+  ['@switchbot/claude-code-plugin', 'packages/claude-code-plugin'],
+  ['@switchbot/gemini-extension', 'packages/gemini-extension'],
+];
+const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const revisionPattern = /^[0-9a-f]{40}$/;
+const numberPattern = /^[1-9]\d*$/;
+const digestPattern = /^[0-9a-f]{128}$/;
+const bundleFile = 'preflight.json';
+const outcomesFile = 'release-candidate-outcomes.json';
+const registry = 'https://registry.npmjs.org';
+
+function json(file) {
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+function writeJson(file, value) {
+  const temporary = file + '.tmp';
+  writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n');
+  renameSync(temporary, file);
+}
+
+function requireValue(value, pattern, label) {
+  if (typeof value !== 'string' || !pattern.test(value)) throw new Error('Invalid ' + label);
+  return value;
+}
+
+function sourceInput() {
+  const tag = process.env.RELEASE_TAG;
+  if (typeof tag !== 'string' || tag[0] !== 'v') throw new Error('Invalid RELEASE_TAG');
+  requireValue(tag.slice(1), versionPattern, 'RELEASE_TAG');
+  return { tag, revision: requireValue(process.env.EXPECTED_SHA, revisionPattern, 'EXPECTED_SHA') };
+}
+
+function dryRun() {
+  const value = process.env.DRY_RUN;
+  if (value !== 'true' && value !== 'false') throw new Error('DRY_RUN must be true or false');
+  return value === 'true';
+}
+
+function expectedIdentity() {
+  return {
+    source: sourceInput(),
+    runId: requireValue(process.env.GITHUB_RUN_ID, numberPattern, 'GITHUB_RUN_ID'),
+    preflightAttempt: requireValue(process.env.PREFLIGHT_ATTEMPT ?? process.env.GITHUB_RUN_ATTEMPT, numberPattern, 'preflight attempt'),
+  };
+}
+
+function sha512(file) {
+  if (!lstatSync(file).isFile()) throw new Error('Expected regular artifact file: ' + file);
+  return createHash('sha512').update(readFileSync(file)).digest('hex');
+}
+
+function sri(hex) {
+  return 'sha512-' + Buffer.from(hex, 'hex').toString('base64');
+}
+
+function tarballName(item) {
+  return item.name.replace(/^@/, '').replace('/', '-') + '-' + item.version + '.tgz';
+}
+
+function verifyTarball(file, digest) {
+  if (sha512(file) !== digest) throw new Error('SHA-512 mismatch for ' + file);
+}
+
+function verifyManifestDigest(file, digest, name) {
+  verifyTarball(file, requireValue(digest, digestPattern, name));
+}
+
+export function readBundle(directory, { verifyFiles = true, sealed = true } = {}) {
+  const file = path.join(directory, bundleFile);
+  if (sealed) verifyManifestDigest(file, process.env.PREFLIGHT_SHA512, 'PREFLIGHT_SHA512');
+  const bundle = json(file);
+  const expected = expectedIdentity();
+  if (bundle.schemaVersion !== 1 || bundle.source?.tag !== expected.source.tag ||
+      bundle.source?.revision !== expected.source.revision || bundle.runId !== expected.runId ||
+      bundle.preflightAttempt !== expected.preflightAttempt || bundle.dryRun !== dryRun() ||
+      typeof bundle.breaking !== 'boolean' || !Array.isArray(bundle.packages) ||
+      bundle.packages.length !== PACKAGES.length) {
+    throw new Error('Preflight identity or package set does not match this release');
+  }
+  for (const [index, item] of bundle.packages.entries()) {
+    if (item?.name !== PACKAGES[index][0] || !versionPattern.test(item.version ?? '') ||
+        typeof item.version !== 'string' || item.file !== tarballName(item) ||
+        !digestPattern.test(item.sha512 ?? '') || typeof item.sha512 !== 'string' ||
+        !['upload', 'existing'].includes(item.disposition)) {
+      throw new Error('Invalid package record at index ' + index);
+    }
+    if (verifyFiles) verifyTarball(path.join(directory, item.file), item.sha512);
+  }
+  if (bundle.source.tag !== 'v' + bundle.packages[0].version ||
+      (!bundle.dryRun && bundle.packages[0].disposition !== 'upload')) {
+    throw new Error('Root CLI candidate does not match the release tag or recovery evidence');
+  }
+  return bundle;
+}
+
+function npm(args, cwd = process.cwd()) {
+  const result = spawnSync('npm', [...args, '--registry', registry], {
+    cwd, encoding: 'utf8', timeout: 180_000,
+  });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function checkedNpm(args, cwd) {
+  const result = npm(args, cwd);
+  if (result.status !== 0) {
+    const error = new Error('npm ' + args[0] + ' failed: ' + (result.stderr || result.stdout).trim());
+    error.code = npmErrorCode(result);
+    throw error;
+  }
+  return result.stdout;
+}
+
+function npmErrorCode(result) {
+  return /\bcode (E[A-Z0-9]+)\b/.exec(result.stderr)?.[1];
+}
+
+export function parseNpmView(output) {
+  const value = JSON.parse(output);
+  // npm 12 wraps even an exact-version result in an array.
+  return Array.isArray(value) && value.length === 1 ? value[0] : value;
+}
+
+function registryInfo(item) {
+  const spec = item.name + '@' + item.version;
+  const result = npm(['view', spec, '--json', '--prefer-online', '--fetch-retries=0']);
+  if (result.status !== 0) {
+    if (npmErrorCode(result) === 'E404') return null;
+    throw new Error('Could not check ' + spec + ': ' + result.stderr.trim());
+  }
+  const info = parseNpmView(result.stdout);
+  if (info?.name !== item.name || info.version !== item.version ||
+      typeof info.dist?.integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(info.dist.integrity)) {
+    throw new Error('Invalid registry identity or integrity for ' + spec);
+  }
+  return info;
+}
+
+function assertIntegrity(item, info) {
+  if (info?.dist.integrity !== sri(item.sha512)) {
+    throw new Error('Registry integrity mismatch for ' + item.name + '@' + item.version);
+  }
+}
+
+function pack(specArgs, item, directory, cwd) {
+  const packed = JSON.parse(checkedNpm([
+    'pack', ...specArgs, '--json', '--pack-destination', directory, '--prefer-online', '--fetch-retries=0',
+  ], cwd));
+  const records = Array.isArray(packed) ? packed : Object.values(packed ?? {});
+  const [entry] = records;
+  if (records.length !== 1 || entry?.name !== item.name ||
+      entry.version !== item.version || entry.filename !== tarballName(item)) {
+    throw new Error('npm pack returned an unexpected artifact for ' + item.name + '@' + item.version);
+  }
+  return path.join(directory, entry.filename);
+}
+
+export async function downloadVerified(item, directory, attempts = 24) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const info = registryInfo(item);
+    if (info) {
+      assertIntegrity(item, info);
+      let file;
+      try {
+        file = pack([item.name + '@' + item.version, '--ignore-scripts'], item, directory);
+      } catch (error) {
+        if (error.code !== 'E404' || attempt === attempts) throw error;
+        console.error('Waiting for tarball ' + item.name + '@' + item.version + ' (' + attempt + '/' + attempts + ')');
+      }
+      if (file) {
+        verifyTarball(file, item.sha512);
+        return file;
+      }
+    }
+    if (attempt < attempts) await new Promise(resolve => setTimeout(resolve, 10_000));
+  }
+  throw new Error('Exact verified package is unavailable: ' + item.name + '@' + item.version);
+}
+
+function readVersions(candidate) {
+  const lock = json(path.join(candidate, 'package-lock.json'));
+  return PACKAGES.map(([name, relative]) => {
+    const manifest = json(path.join(candidate, relative, 'package.json'));
+    const version = requireValue(manifest.version, versionPattern, name + ' version');
+    const locked = lock.packages?.[relative];
+    if (manifest.name !== name || locked?.name !== name || locked.version !== version ||
+        (!relative && (lock.name !== name || lock.version !== version))) {
+      throw new Error('Package manifest and lockfile disagree for ' + name);
+    }
+    return { name, version };
+  });
+}
+
+async function checkSource(candidate) {
+  const source = sourceInput();
+  const workflowSha = requireValue(process.env.GITHUB_WORKFLOW_SHA, revisionPattern, 'GITHUB_WORKFLOW_SHA');
+  if (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.GITHUB_SHA !== workflowSha) {
+    throw new Error('Release dispatch must use the trusted workflow on main');
+  }
+  const command = args => execFileSync('git', args, { cwd: candidate, encoding: 'utf8' }).trim();
+  if (command(['rev-parse', 'HEAD']) !== source.revision) throw new Error('Checkout does not match expected SHA');
+  command(['merge-base', '--is-ancestor', source.revision, workflowSha]);
+  const revision = await resolveReleaseTag(source.tag, { allowMissing: true });
+  if (revision ? revision !== source.revision : source.revision !== workflowSha) {
+    throw new Error('Candidate SHA does not match the existing tag or dispatch commit on main');
+  }
+  const versions = readVersions(candidate);
+  if (source.tag !== 'v' + versions[0].version) throw new Error('Release tag does not match the root CLI manifest');
+}
+
+async function prepare(candidate, directory) {
+  const identity = expectedIdentity();
+  const isDryRun = dryRun();
+  mkdirSync(directory);
+  const packages = [];
+  for (const [index, item] of readVersions(candidate).entries()) {
+    const info = registryInfo(item);
+    if (index === 0 && info && !isDryRun) {
+      throw new Error('Root CLI version is already published; rerun failed jobs in the original release run with its preflight artifact');
+    }
+    const disposition = info ? 'existing' : 'upload';
+    const args = info ? [item.name + '@' + item.version, '--ignore-scripts']
+      : index === 0 ? ['--workspaces=false'] : ['--workspace', item.name];
+    const file = pack(args, item, directory, candidate);
+    const record = { ...item, disposition, file: tarballName(item), sha512: sha512(file) };
+    if (info) assertIntegrity(record, info);
+    packages.push(record);
+  }
+  const heading = '[' + identity.source.tag.slice(1) + ']';
+  const section = readFileSync(path.join(candidate, 'CHANGELOG.md'), 'utf8')
+    .split(/^## /m).find(text => text.startsWith(heading));
+  if (!section) throw new Error('CHANGELOG.md is missing the candidate version heading ' + heading);
+  writeJson(path.join(directory, bundleFile), {
+    schemaVersion: 1, ...identity, dryRun: isDryRun,
+    breaking: /^### Changed \(BREAKING\)\s*$/m.test(section), packages,
+  });
+}
+
+function seal(directory) {
+  const manifest = readBundle(directory, { sealed: false });
+  console.log('attempt=' + manifest.preflightAttempt);
+  console.log('sha512=' + sha512(path.join(directory, bundleFile)));
+}
+
+function requireWritable(manifest) {
+  if (manifest.dryRun) throw new Error('Public writes require a formal preflight');
+}
+
+async function bindTag(directory) {
+  const bundle = readBundle(directory);
+  requireWritable(bundle);
+  const { tag, revision } = bundle.source;
+  const existing = await resolveReleaseTag(tag, { allowMissing: true });
+  if (existing === revision) return;
+  if (existing) throw new Error('Existing release tag points to a different commit');
+  const result = await githubReleaseRequest('git/refs', {
+    method: 'POST', body: { ref: 'refs/tags/' + tag, sha: revision }, expected: [422],
+  });
+  if (result.status !== 201 && result.status !== 422) throw new Error('Could not create release tag');
+  await requireBoundReleaseTag(bundle.source);
+}
+
+async function publish(directory, output) {
+  const bundle = readBundle(directory);
+  requireWritable(bundle);
+  if (!process.env.NODE_AUTH_TOKEN) throw new Error('NPM authentication is required to publish');
+  await requireBoundReleaseTag(bundle.source);
+  mkdirSync(output, { recursive: true });
+  const file = path.join(output, outcomesFile);
+  const outcomes = {
+    schemaVersion: 1, source: bundle.source, preflight: process.env.PREFLIGHT_SHA512,
+    expected: bundle.packages.map(item => item.name + '@' + item.version),
+    packages: bundle.packages.map(({ name, version }) => ({
+      name, version, outcome: 'failed', reason: 'not attempted',
+    })),
+  };
+  writeJson(file, outcomes);
+  for (const [index, item] of bundle.packages.entries()) {
+    const { name, version, disposition } = item;
+    let outcome = 'failed';
+    try {
+      const info = registryInfo(item);
+      if (info) assertIntegrity(item, info);
+      if (!info && disposition === 'existing') throw new Error('Previously published dependency disappeared: ' + name);
+      if (!info) {
+        const tarball = path.join(directory, item.file);
+        verifyTarball(tarball, item.sha512);
+        checkedNpm(['publish', tarball, '--ignore-scripts', '--provenance', '--access', 'public', '--tag', 'next']);
+      }
+      outcome = disposition === 'upload' ? 'published' : 'already-published';
+    } catch (error) {
+      outcomes.packages[index] = { name, version, outcome, reason: error.message };
+      writeJson(file, outcomes);
+      throw error;
+    }
+    outcomes.packages[index] = { name, version, outcome };
+    writeJson(file, outcomes);
+  }
+  console.log('sha512=' + sha512(file));
+}
+
+export function checkOutcomes(bundle, directory) {
+  const file = path.join(directory, outcomesFile);
+  verifyManifestDigest(file, process.env.OUTCOMES_SHA512, 'OUTCOMES_SHA512');
+  const outcomes = json(file);
+  if (outcomes.schemaVersion !== 1 || outcomes.source?.tag !== bundle.source.tag ||
+      outcomes.source?.revision !== bundle.source.revision || outcomes.preflight !== process.env.PREFLIGHT_SHA512 ||
+      !Array.isArray(outcomes.packages) || outcomes.packages.length !== bundle.packages.length ||
+      !bundle.packages.every((item, index) => {
+        const record = outcomes.packages[index];
+        return record?.name === item.name && record.version === item.version &&
+          record.outcome === (item.disposition === 'upload' ? 'published' : 'already-published');
+      })) throw new Error('Publication outcomes do not match the preflight manifest');
+  return outcomes;
+}
+
+async function publishRelease(directory, outcomesDirectory) {
+  const bundle = readBundle(directory, { verifyFiles: false });
+  requireWritable(bundle);
+  checkOutcomes(bundle, outcomesDirectory);
+  await requireBoundReleaseTag(bundle.source);
+  const cli = bundle.packages[0];
+  const info = registryInfo(cli);
+  assertIntegrity(cli, info);
+  if (info['dist-tags']?.latest !== cli.version) throw new Error('npm latest does not match the release candidate');
+  const { tag, revision } = bundle.source;
+  const existing = await githubReleaseRequest('releases/tags/' + encodeURIComponent(tag), { expected: [404] });
+  if (existing.status === 200 && existing.data?.tag_name === tag && existing.data.draft === false &&
+      existing.data.prerelease === cli.version.includes('-')) return;
+  if (existing.status !== 404) throw new Error('GitHub Release state conflicts with the verified candidate');
+  const changelog = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/blob/' + revision
+    + '/CHANGELOG.md#' + cli.version.replaceAll('.', '').toLowerCase();
+  const body = 'See the [changelog](' + changelog + ') for updates.'
+    + (bundle.breaking ? '\n\n**Breaking:** Review the migration notes before upgrading.' : '');
+  const result = await githubReleaseRequest('releases', {
+    method: 'POST',
+    body: { tag_name: tag, target_commitish: revision, name: tag, body, draft: false, prerelease: cli.version.includes('-') },
+  });
+  if (result.status !== 201) throw new Error('Could not publish the verified GitHub Release');
+}
+
+async function main() {
+  const [command, first, second] = process.argv.slice(2);
+  if (!first) throw new Error('Missing release directory');
+  if (command === 'source') await checkSource(path.resolve(first));
+  else if (command === 'pack' && second) await prepare(path.resolve(first), path.resolve(second));
+  else if (command === 'seal') seal(path.resolve(first));
+  else if (command === 'bind-tag') await bindTag(path.resolve(first));
+  else if (command === 'publish' && second) await publish(path.resolve(first), path.resolve(second));
+  else if (command === 'verify-publication' && second) {
+    const bundle = readBundle(path.resolve(first), { verifyFiles: false });
+    requireWritable(bundle);
+    checkOutcomes(bundle, path.resolve(second));
+    await requireBoundReleaseTag(bundle.source);
+  } else if (command === 'github-release' && second) await publishRelease(path.resolve(first), path.resolve(second));
+  else throw new Error('Invalid release command or missing directory');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  try {
+    await main();
+  } catch (error) {
+    console.error('release-artifacts: ' + error.message);
+    process.exitCode = 1;
+  }
+}

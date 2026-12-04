@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { parseNpmView } from './release-artifacts.mjs';
 
 const OUTCOMES = new Set(['published', 'already-published', 'failed', 'dry-run']);
 const GATES = ['artifact', 'exact-candidate', 'required-host'];
@@ -267,7 +268,7 @@ async function promote(args) {
     if (item.outcome !== 'published') continue;
     const result = runNpm(['view', candidateKey(item.name, item.version), 'dist-tags', '--json']);
     if (result.status !== 0) fail(`Could not read current dist-tags for ${item.name}`);
-    const tags = JSON.parse(result.stdout);
+    const tags = parseNpmView(result.stdout);
     if (!tags || typeof tags !== 'object' || Array.isArray(tags) ||
         !semver.valid(item.version) || (tags.latest !== undefined && !semver.valid(tags.latest))) {
       fail(`Invalid version metadata for ${item.name}`);

@@ -61,10 +61,14 @@ flowchart TD
   Lint --> Bootstrap["Native OpenClaw bootstrap"]
   PR --> Artifacts["Bundle / offline / pack-install smoke"]
   PR --> Keychain["Native credential checks<br/>Relevant source/test/config changes"]
-  Release["Release / tag-bound dispatch"] --> Gate["verify:release-gate"]
+  Release["Confirmed tag and full SHA dispatch"] --> Gate["verify:release-gate"]
   Gate --> Regression["Full npm test on exact release source"]
   Regression --> Validate["verify:release + root version/tag"]
-  Validate --> Next["Record exact outcomes<br/>Publish new versions to next"]
+  Validate --> Pack["Install exact tarballs and verify all hosts"]
+  Pack --> Next["Bind release tag and publish verified files to next"]
+  Next --> Registry["Reverify registry artifacts and all hosts"]
+  Registry --> Latest["Advance npm latest"]
+  Latest --> Published["Publish GitHub Release"]
 ```
 
 `verify:pre-commit` builds and runs version/Codex regressions plus workspace
@@ -118,120 +122,100 @@ isolated host home when Codex is available; `--require-host` makes absence fatal
 
 ## Candidate publication, verification, and promotion
 
-`publish.yml` is a candidate-producing workflow. It does not advance `latest`.
-For a release tag whose root CLI version is `3.9.0`, it independently resolves
-all five exact package versions: `@switchbot/openapi-cli@3.9.0` and
-`@switchbot/{codex-plugin,openclaw-skill,claude-code-plugin,gemini-extension}@0.2.0`.
-Plugin versions are independent of the root tag and are read from each package
-manifest.
+The release manager dispatches [Publish to npm](../.github/workflows/publish.yml)
+from main with the confirmed release tag and the full candidate commit SHA.
+The workflow starts from a dispatch on main and defaults to a read-only dry
+run. A separate manual dispatch of
+[the published smoke workflow](../.github/workflows/npm-published-smoke.yml)
+only installs and verifies an exact version.
 
-To recover an existing immutable release after a workflow-only failure, dispatch
-the fixed workflow definition from `main` while selecting the original tag:
+### Read-only rehearsal
 
-```bash
-gh workflow run publish.yml --ref main -f release_tag=v3.9.0 -f dry_run=false
+Use an existing release tag and its commit for a rehearsal. This dispatch
+rehearses v3.11.1.
+
+```sh
+gh workflow run publish.yml --ref main \
+  -f release_tag=v3.11.1 \
+  -f expected_sha=3e495db5e2c647708af501838922d38f9631f1da \
+  -f dry_run=true
 ```
 
-Non-dry dispatch requires a tag exactly matching `v<root package version>`.
-The checkout and all five package versions come from that tag, not the workflow
-dispatcher commit. The outcome artifact records `source.tag` and
-`source.revision`; the downstream source job verifies the exact GitHub ref,
-dereferences annotated tags, and rejects missing metadata or a changed target.
-Artifact and required-host jobs check out that verified candidate revision.
-Promotion instead checks out `github.workflow_sha`, the commit containing its
-workflow definition, so its tooling and dependencies enforce the current
-promotion policy even for a historical candidate. This does not change the
-candidate source or exact-version evidence binding.
-The npm provenance workflow reference identifies the fixed dispatcher workflow;
-the explicit source binding records the separately checked-out release code.
+To verify rejection, repeat the dispatch with a different full SHA.
+Inspect the preflight result and the skipped write jobs in the run. The
+positive rehearsal also produces the tested tarballs and manifest.
 
-Successful release events and tag-bound publisher dispatches enter the same
-candidate gates. A direct manual dispatch of `npm-published-smoke.yml` remains
-smoke-only and cannot invoke required-host promotion.
+### Confirmed release
 
-For every exact package version, the workflow records one authoritative outcome
-in the `release-candidate-outcomes` artifact:
+1. Prepare the version and changelog commit on main and get confirmation
+   for the tag and full SHA. Dispatch with those exact values and
+   `dry_run=false`. A new tag must point to the main commit used for that
+   dispatch. An existing tag must resolve to the confirmed commit in main
+   history.
+2. The read-only job runs the candidate's locked install, release gate,
+   full CLI test suite, Markdown lint, and pinned workflow schema checks.
+   It then assembles the five exact packages. A new package is packed
+   once for upload. A previously published plugin is fetched at the
+   candidate's manifest version and checked against npm's SHA-512.
+3. The job installs those exact tarballs together in an isolated project,
+   verifies their versions and entry points, and requires all four hosts
+   to load their plugin and execute the local read-only MCP call. The
+   artifact records the tag, commit, run, preflight attempt, package
+   versions, files and digests.
+4. After the preflight succeeds, the workflow binds the Git tag and
+   uploads the tested files to npm `next`. Both jobs download the
+   preflight artifact by ID and check the manifest and file hashes
+   before any write. The publish job uses the accepted tarballs directly.
+5. The reusable smoke workflow verifies the uploaded candidate again.
+   Its matrix checks the precise registry artifacts against the
+   preflight digests. The required-host job tests all five installed
+   packages together. Only after both checks pass does the promotion
+   job advance `latest` for the new packages. The final job rechecks
+   the tag and the root package's `latest` before publicly creating
+   the GitHub Release with a short changelog link.
 
-- `published` — the version was newly published with `npm publish --tag next`;
-- `already-published` — the exact version was already in the registry and was
-  deliberately not published again;
-- `failed` — authentication, registry probing, or publication failed; or
-- `dry-run` — a dispatch dry run recorded no publication.
+### Interrupted release
 
-Unexpected registry responses fail closed; only an npm not-found response may
-lead to a new publication. Missing `NPM_TOKEN` is an explicit failure. A
-failed or dry-run outcome prevents the publication workflow from succeeding,
-so it cannot start promotion.
+- Preflight failure or cancellation leaves public release state unchanged.
+  Inspect the failing job and its log. Retry after resolving the failure.
+- After upload begins, use **Re-run failed jobs** in the original workflow
+  run. This keeps the tested artifact and confirmed commit. The publisher
+  checks each registry version against the original digest, treats
+  versions uploaded by this candidate as promotion candidates, and
+  uploads only the missing versions. Failed runs retain the outcome
+  artifact when upload preparation reached that step.
+- If the registry lists a version before its tarball can be downloaded,
+  the installation jobs wait for it. If the wait expires or a host
+  fails, retry the failed jobs after the dependency recovers. A later
+  job can continue only with the same source and matching bytes.
+- After promotion, a GitHub Release failure can be retried in the same
+  run. An existing public Release for the same tag is accepted once the
+  candidate checks pass. A moved tag, changed candidate bytes, or a
+  newer `latest` blocks progression. If the original evidence expired
+  or is otherwise unavailable, stop and investigate the affected package
+  versions. Recovery after root upload requires the original run and its
+  evidence.
 
-`npm-published-smoke.yml` consumes that artifact rather than treating registry
-existence as evidence of this run. It waits for and installs the **exact
-version** for every newly published candidate; an exact version found after
-this run is never converted into a smoke skip. Independently
-already-published packages remain distinct in the outcome artifact and are
-not promoted again.
+Both the preflight and the registry verification require these host versions:
 
-Recovery limitation: after a partially successful publication, a rerun can
-classify a version stranded on `next` as `already-published`, so it will not
-automatically advance to `latest`. A GitHub Actions rerun retains the original
-release event, but does not change that outcome rule. Inspect the original
-outcomes and exact-version evidence before recovery; never relabel outcomes or
-bypass host gates merely to advance a tag.
+| Host | Pinned version | Required evidence |
+| --- | --- | --- |
+| Codex | 0.162.1 | Plugin load and local read-only MCP result |
+| Claude Code | 2.1.238 | Plugin load and local read-only MCP result |
+| Gemini CLI | 0.44.1 | Extension load and local read-only MCP result |
+| OpenClaw | 2026.10.2 | Claude-bundle load and local read-only MCP result |
 
-The candidate smoke gates verify the exact installed tarball. CLI candidates
-run offline checks; plugins run tarball/peer-dependency checks. Required hosts
-then execute a local readonly MCP call. No gate uses real SwitchBot credentials,
-calls the cloud API, or sends a device-control command.
+Runtime checks use dummy credentials and isolated state for the local
+`device_history(mode="raw")` call. Host evidence identifies all five
+package versions and records a concrete `devices` result for each host.
 
-After those gates, `required-hosts` uses Node 24 and installs these pinned host
-CLIs in an isolated environment:
-
-| Host | Pinned version | Release-gate status |
-| --- | ---: | --- |
-| Codex | 0.162.1 | required exact-candidate load/readonly MCP invocation gate |
-| Claude Code | 2.1.238 | required exact-candidate load/readonly MCP invocation gate |
-| Gemini CLI | 0.44.1 | required exact-candidate load/readonly MCP invocation gate |
-| OpenClaw | 2026.10.2 | required Claude-bundle load/readonly MCP invocation gate |
-
-The gate installs the exact published CLI and all four exact plugin tarballs,
-including a plugin already published before the root CLI candidate. It passes
-the isolated candidate to `smoke-host-runtime.mjs`; it does not validate an
-unbuilt checkout or an npm `latest` dependency. Host evidence records the
-package, CLI, host, OS, and result versions. Unsupported hosts, missing hosts,
-missing npm authentication, or unsuccessful installation/load/MCP-tool
-results are release-gate failures, not optional skips. Each host must execute
-`device_history(mode="raw")` and return the concrete `devices` result shape;
-catalog-only evidence cannot create promotion gates. Evidence CLI/plugin
-versions must match every exact publication outcome.
-
-Runtime gates always strip user SwitchBot credentials and inject explicitly
-dummy values into isolated state. The concrete readonly call is
-`device_history(mode="raw")`; it reads local storage, not cloud private data.
-This is plugin/protocol evidence, not an account-authentication claim.
-The required-host job is Linux/Ubuntu only. A separate native bootstrap CI
-matrix covers Ubuntu, Windows and macOS; configuration alone is not proof
-those Windows/macOS jobs ran.
-
-A single promotion job runs only after candidate smoke, all required hosts,
-and validated host evidence have succeeded. It re-reads the authoritative
-outcomes and applies `npm dist-tag add <exact-package-version> latest` only to
-entries marked `published`. The job refuses to promote when artifact,
-exact-candidate, or required-host readonly evidence is absent or failed.
-
-Publication runs share the `npm-candidate-publication` concurrency group;
-promotion jobs share `npm-latest-promotion`. Both use `cancel-in-progress: false`
-and [`queue: max`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency#example-queueing-multiple-pending-runs),
-preserving up to 100 pending runs instead of replacing the previous pending
-release. Ordinary PR CI cancels superseded runs.
-
-Before any tag write, promotion reads every newly published candidate's tags
-with `npm view <package>@<exact-version> dist-tags --json`. Registry errors,
-invalid SemVer metadata, or any candidate older than its current `latest`
-block the whole promotion before writes begin. A missing `latest` or an equal
-version is valid; independently `already-published` entries remain untouched.
-This also prevents a slower, older candidate from undoing a newer promotion.
-Npm tag writes across packages are not atomic, and these concurrency groups
-do not lock external publishers; a registry write failure can still require
-the recovery procedure above.
+The `npm-candidate-publication` lock spans preflight, upload, promotion
+and GitHub Release publication. Promotion also retains its own serial
+group and checks all new versions against their current `latest` before
+the first dist-tag write. Independently published plugin tags are left
+alone. A version uploaded to `next` can be installed explicitly while
+post-upload validation is pending. Repository and registry permissions
+govern writes outside this controlled workflow.
 
 ## Repository guardrails
 
