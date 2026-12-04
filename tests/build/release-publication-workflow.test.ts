@@ -21,39 +21,49 @@ const fixturePackages = [
 ];
 const rootSpec = '@switchbot/openapi-cli@3.12.0';
 const newPlugin = '@switchbot/codex-plugin@0.2.1';
+const release = parse(readFileSync('.github/workflows/publish.yml', 'utf8'));
+const smoke = parse(readFileSync('.github/workflows/npm-published-smoke.yml', 'utf8'));
 
-async function withRelease(test: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>) {
-  const fixture = await createFixture();
+async function withRelease(
+  test: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
+  versions?: Record<string, string>,
+) {
+  const fixture = await createFixture(versions);
   try { await test(fixture); }
   finally { await fixture.close(); }
 }
 
-async function createFixture() {
+async function createFixture(versions: Record<string, string> = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'switchbot release fixture-'));
   const candidate = join(directory, 'candidate');
-  const bundle = join(directory, 'bundle');
+  const bundle = join(directory, 'preflight');
   const outcomes = join(directory, 'outcomes');
   const npmState = join(directory, 'registry.json');
-  const gates = join(directory, 'gates.json');
+  const gates = join(outcomes, 'gates.json');
   const evidence = join(directory, 'hosts.json');
+  const output = join(directory, 'github-output');
+  const report = join(directory, 'release-promotion.json');
   const writes = () => readJson(npmState).writes;
   const updateNpm = (update: (state: ReturnType<typeof readJson>) => void) => {
     const state = readJson(npmState);
     update(state);
     writeFileSync(npmState, JSON.stringify(state));
   };
-  const packageRecords = fixturePackages.map(([name, relative, version]) => {
+  const packageRecords = fixturePackages.map(([name, relative, stableVersion]) => {
+    const version = versions[name] ?? stableVersion;
     const file = join(candidate, relative, 'package.json');
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ name, version }));
     const bytes = JSON.stringify({ name, version, fixture: true });
     return [relative, { name, version, bytes, integrity: sri(bytes) }] as const;
   });
+  const rootVersion = packageRecords[0][1].version;
+  const releaseTag = 'v' + rootVersion;
   writeFileSync(join(candidate, 'package-lock.json'), JSON.stringify({
-    name: '@switchbot/openapi-cli', version: '3.12.0', packages: Object.fromEntries(packageRecords),
+    name: '@switchbot/openapi-cli', version: rootVersion, packages: Object.fromEntries(packageRecords),
   }));
   writeFileSync(join(candidate, 'CHANGELOG.md'), [
-    '# Changelog', '', '## [3.12.0] - 2026-12-04', '', '### Changed (BREAKING)', '',
+    '# Changelog', '', `## [${rootVersion}] - 2026-12-04`, '', '### Changed (BREAKING)', '',
     '- MCP inventory now omits unset cloud-service flags.', '  Clients must accept an absent flag.',
     '', '### Fixed', '', '- Relay Switch 1 sends a single mode parameter.',
     '', '## [3.11.1]', '', '### Fixed', '', '- Older change.', '',
@@ -76,7 +86,7 @@ async function createFixture() {
     writes: [],
   }));
   let tagged: string | null = null;
-  let release: { tag_name: string; prerelease: boolean; draft: boolean } | null = null;
+  let githubReleaseState: { tag_name: string; prerelease: boolean; draft: boolean } | null = null;
   const artifacts: { metadata: Record<string, unknown>; bytes: Buffer }[] = [];
   function archive(id: number, name: string, directoryToZip: string, revisionForArtifact = revision) {
     const file = join(directory, id + '.zip');
@@ -105,18 +115,18 @@ async function createFixture() {
       }).end();
     } else if (artifact) {
       res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': artifact.bytes.length }).end(artifact.bytes);
-    } else if (route === 'git/ref/tags/v3.12.0' && tagged) {
-      res.end(JSON.stringify({ ref: 'refs/tags/v3.12.0', object: { type: 'commit', sha: tagged } }));
+    } else if (route === 'git/ref/tags/' + releaseTag && tagged) {
+      res.end(JSON.stringify({ ref: 'refs/tags/' + releaseTag, object: { type: 'commit', sha: tagged } }));
     } else if (route === 'git/refs' && req.method === 'POST') {
       const data = JSON.parse(body);
       updateNpm(state => state.writes.push({ type: 'tag', ...data }));
       tagged = data.sha;
       res.writeHead(201).end('{}');
-    } else if (route === 'releases/tags/v3.12.0' && release) {
-      res.end(JSON.stringify(release));
+    } else if (route === 'releases/tags/' + releaseTag && githubReleaseState) {
+      res.end(JSON.stringify(githubReleaseState));
     } else if (route === 'releases' && req.method === 'POST') {
-      release = JSON.parse(body);
-      updateNpm(state => state.writes.push({ type: 'release', ...release }));
+      githubReleaseState = JSON.parse(body);
+      updateNpm(state => state.writes.push({ type: 'release', ...githubReleaseState }));
       res.writeHead(201).end(body);
     } else {
       res.writeHead(404).end('{}');
@@ -129,13 +139,13 @@ async function createFixture() {
     ...process.env, PATH: directory + ':' + process.env.PATH, FIXTURE_NPM: npmState,
     HOME: directory, USERPROFILE: directory, GITHUB_REPOSITORY: 'example/switchbot',
     GITHUB_API_URL: 'http://127.0.0.1:' + address.port, GH_TOKEN: 'fixture',
-    NODE_AUTH_TOKEN: 'fixture', DRY_RUN: 'false', RELEASE_TAG: 'v3.12.0', EXPECTED_SHA: revision,
+    NODE_AUTH_TOKEN: 'fixture', DRY_RUN: 'false', RELEASE_TAG: releaseTag, EXPECTED_SHA: revision,
     GITHUB_SHA: revision, GITHUB_WORKFLOW_SHA: revision, GITHUB_REF: 'refs/heads/main',
     GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '1',
   };
-  async function run(args: string[], overrides: NodeJS.ProcessEnv = {}) {
+  async function run(args: string[], overrides: NodeJS.ProcessEnv = {}, bin = process.execPath) {
     try {
-      const result = await exec(process.execPath, args, { env: { ...env, ...overrides }, timeout: 10_000 });
+      const result = await exec(bin, args, { env: { ...env, ...overrides }, timeout: 10_000 });
       return { ...result, status: 0 };
     } catch (error) {
       const failure = error as { code: number; stdout: string; stderr: string };
@@ -162,6 +172,12 @@ async function createFixture() {
     env.OUTCOMES_SHA512 = uploaded.stdout.trim().slice(7);
   }
   async function promote({ failedHost = false } = {}) {
+    writeFileSync(output, '');
+    rmSync(report, { force: true });
+    const verify = smoke.jobs.promote.steps.find((step: { run?: string }) => step.run?.includes('--verify-registry'));
+    const runStep = (script: string) => run(['-ec', script], { RUNNER_TEMP: directory, GITHUB_OUTPUT: output }, 'bash');
+    const verified = await runStep(verify.run);
+    if (verified.status !== 0) return verified;
     writeFileSync(evidence, JSON.stringify({
       status: 'passed',
       candidate: { cliVersion: '3.12.0', packages: { codex: '0.2.1', openclaw: '0.3.0', claude: '0.4.0', gemini: '0.5.0' } },
@@ -173,7 +189,15 @@ async function createFixture() {
     const context = ['--outcomes', join(outcomes, 'release-candidate-outcomes.json'), '--gates', gates];
     const gate = await run(['scripts/release-candidate.mjs', 'create-gates', ...context, '--host-evidence', evidence]);
     if (gate.status !== 0) return gate;
-    return run(['scripts/release-candidate.mjs', 'promote', ...context]);
+    return runStep(smoke.jobs.promote.steps.find((step: { id?: string }) => step.id === 'promote').run);
+  }
+  const promotionOutput = () => readFileSync(output, 'utf8');
+  async function releaseAfterPromotion(promotion: Awaited<ReturnType<typeof promote>>) {
+    // Model Actions' implicit success() and the explicit job condition.
+    expect(release.jobs.github_release.if).toBe("inputs.dry_run == false && needs.published_smoke.outputs.promoted == 'true'");
+    if (env.DRY_RUN !== 'false' || promotion.status !== 0 || promotionOutput() !== 'promoted=true\n') return 'skipped';
+    await expectPass(command(['github-release', bundle, outcomes]));
+    return 'success';
   }
   const close = async () => {
     await new Promise<void>(resolve => {
@@ -184,12 +208,11 @@ async function createFixture() {
     rmSync(directory, { recursive: true, force: true });
   };
   return { directory, revision, candidate, bundle, outcomes, env, writes, updateNpm, command, run, prepare, publish, promote,
-    archive, git, close, expectPass, setTag: (sha: string) => { tagged = sha; } };
+    archive, git, close, expectPass, readReport: () => readJson(report), promotionOutput, releaseAfterPromotion,
+    setTag: (sha: string) => { tagged = sha; } };
 }
 
 describe('candidate publication workflow', () => {
-  const release = parse(readFileSync('.github/workflows/publish.yml', 'utf8'));
-  const smoke = parse(readFileSync('.github/workflows/npm-published-smoke.yml', 'utf8'));
 
   it('gates writes on successful main preflight, exact npm checks and an explicit promotion result', () => {
     expect(Object.keys(release.on)).toEqual(['workflow_dispatch']);
@@ -352,6 +375,33 @@ describe('candidate publication workflow', () => {
     expect(f.writes()).toEqual([]);
   }));
 
+  it.each([
+    ['@switchbot/openapi-cli', '3.12.0-beta.1', 'source'],
+    ['@switchbot/openapi-cli', '3.11.1-beta.1', 'source'],
+    ['@switchbot/openapi-cli', '3.12.0-rc.1', 'source'],
+    ['@switchbot/codex-plugin', '0.2.1-beta.1', 'pack'],
+    ['@switchbot/codex-plugin', '0.2.1-rc.1', 'pack'],
+  ] as const)('blocks formal preflight of %s@%s at %s and rejects its sealed upload record', (name, version, stage) => withRelease(async f => {
+    const source = () => f.command(['source', f.candidate]);
+    const pack = () => f.command(['pack', f.candidate, f.bundle + '-formal']);
+    if (stage === 'pack') await f.expectPass(source());
+    const rejected = await (stage === 'source' ? source() : pack());
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toContain(`Formal preflight requires a stable version: ${name}@${version}`);
+    const manifest = await f.prepare(true);
+    const path = join(f.bundle, 'preflight.json');
+    const formalBundle = JSON.stringify({ ...manifest, dryRun: false });
+    writeFileSync(path, formalBundle);
+    f.env.DRY_RUN = 'false';
+    f.env.PREFLIGHT_SHA512 = digest(formalBundle);
+    for (const command of ['verify-preflight', 'bind-tag', 'publish', 'github-release']) {
+      const result = await f.command([command, f.bundle, f.outcomes]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`Formal publication requires a stable version: ${name}@${version}`);
+    }
+    expect(f.writes()).toEqual([]);
+  }, { [name]: version }));
+
   it('rejects missing or modified preflight evidence and keeps dry-run read-only', async () => withRelease(async f => {
     expect((await f.command(['bind-tag', f.bundle])).status).not.toBe(0);
     const manifest = await f.prepare(true);
@@ -379,6 +429,7 @@ describe('candidate publication workflow', () => {
     await f.expectPass(f.command(['verify-publication', f.bundle, f.outcomes]));
     expect((await f.command(['github-release', f.bundle, f.outcomes])).stderr).toContain('latest');
     await f.expectPass(f.promote());
+    expect(f.promotionOutput()).toBe('promoted=true\n');
     await f.expectPass(f.command(['github-release', f.bundle, f.outcomes]));
     await f.expectPass(f.command(['github-release', f.bundle, f.outcomes]));
     expect(f.writes().map((write: { type: string }) => write.type)).toEqual(['tag', 'publish', 'publish', 'promote', 'promote', 'release']);
@@ -386,6 +437,87 @@ describe('candidate publication workflow', () => {
       name: 'v3.12.0',
       body: 'Relay Switch 1 sends a single mode parameter.\n\n**Breaking:** MCP inventory now omits unset cloud-service flags.\n\n'
         + 'Full notes: [CHANGELOG.md](https://github.com/example/switchbot/blob/' + f.revision + '/CHANGELOG.md#3120---2026-12-04)',
+    });
+  }));
+
+  it.each([
+    ['rejected', 'pending', '0.2.0', 'simulated promotion failure', 1],
+    ['accepted-with-error', 'confirmed', '0.2.1', 'simulated promotion failure', 0],
+    ['unreadable', 'unknown', '0.2.0', 'Could not read current dist-tags', 0],
+    ['stale-readback', 'pending', '0.2.0', 'npm latest did not reach', 1],
+  ] as const)('reports %s promotion and only completes the original run after confirmation', (mode, status, observedLatest, message, retryWrites) => withRelease(async f => {
+    const manifest = await f.prepare();
+    await f.expectPass(f.command(['bind-tag', f.bundle]));
+    await f.publish();
+    const candidate = { source: manifest.source, runId: manifest.runId, preflight: f.env.PREFLIGHT_SHA512 };
+    const outcomeDigest = f.env.OUTCOMES_SHA512;
+    f.updateNpm(state => {
+      state.tags['@switchbot/codex-plugin'].latest = '0.2.0';
+      state.promotionFailure = { spec: newPlugin, mode };
+    });
+    const failed = await f.promote();
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain(message);
+    expect(failed.stderr).toContain('Promotion report:');
+    expect(f.promotionOutput()).toBe('');
+    expect(await f.releaseAfterPromotion(failed)).toBe('skipped');
+    expect(f.readReport()).toMatchObject({
+      ...candidate, attempt: '1', status: 'failed', reason: expect.stringContaining(message),
+      packages: [
+        { name: '@switchbot/openapi-cli', version: '3.12.0', status: 'confirmed', observedLatest: '3.12.0', sha512: manifest.packages[0].sha512 },
+        { name: '@switchbot/codex-plugin', version: '0.2.1', status, observedLatest, sha512: manifest.packages[1].sha512 },
+      ],
+    });
+    const beforeRetry = f.writes();
+    expect(beforeRetry.map((write: { type: string }) => write.type)).toEqual(['tag', 'publish', 'publish', 'promote', 'promote']);
+    if (status === 'pending') {
+      expect((await f.command(['github-release', f.bundle, f.outcomes])).stderr)
+        .toContain(`npm latest does not match the release candidate ${newPlugin}`);
+      expect(f.writes()).toEqual(beforeRetry);
+    }
+
+    f.updateNpm(state => { delete state.promotionFailure; delete state.unreadableTags; });
+    f.env.GITHUB_RUN_ATTEMPT = '2';
+    const recovered = await f.expectPass(f.promote());
+    expect(f.promotionOutput()).toBe('promoted=true\n');
+    expect(f.env.OUTCOMES_SHA512).toBe(outcomeDigest);
+    expect(f.readReport()).toMatchObject({
+      ...candidate, attempt: '2', status: 'complete',
+      packages: [{ status: 'confirmed', sha512: manifest.packages[0].sha512 },
+        { status: 'confirmed', sha512: manifest.packages[1].sha512 }],
+    });
+    expect(f.writes().slice(beforeRetry.length)).toEqual(
+      retryWrites ? [{ type: 'promote', spec: newPlugin, tag: 'latest' }] : [],
+    );
+    expect(await f.releaseAfterPromotion(recovered)).toBe('success');
+    expect(f.writes().at(-1)).toMatchObject({ type: 'release' });
+  }));
+
+  it('blocks a promotion retry on conflicting registry bytes or a newer plugin latest', async () => withRelease(async f => {
+    const manifest = await f.prepare();
+    await f.expectPass(f.command(['bind-tag', f.bundle]));
+    await f.publish();
+    f.updateNpm(state => { state.promotionFailure = { spec: newPlugin, mode: 'rejected' }; });
+    expect((await f.promote()).status).toBe(1);
+    const writes = f.writes();
+    f.env.GITHUB_RUN_ATTEMPT = '2';
+    f.updateNpm(state => {
+      delete state.promotionFailure;
+      state.registry[newPlugin].integrity = sri('unrelated bytes');
+    });
+    expect((await f.promote()).stderr).toContain(`Registry integrity mismatch for ${newPlugin}`);
+    expect(f.promotionOutput()).toBe('');
+    expect(f.writes()).toEqual(writes);
+    f.updateNpm(state => {
+      state.registry[newPlugin].integrity = 'sha512-' + Buffer.from(manifest.packages[1].sha512, 'hex').toString('base64');
+      state.tags['@switchbot/codex-plugin'].latest = '0.3.0';
+    });
+    expect((await f.promote()).stderr).toContain('latest backward from 0.3.0 to 0.2.1');
+    expect(f.promotionOutput()).toBe('');
+    expect(f.writes()).toEqual(writes);
+    expect(f.readReport()).toMatchObject({
+      status: 'failed',
+      packages: [{ status: 'confirmed' }, { status: 'pending', observedLatest: '0.3.0' }],
     });
   }));
 
@@ -435,6 +567,7 @@ describe('candidate publication workflow', () => {
       state.registry[rootSpec].integrity = sri('replacement');
     });
     expect((await download()).stderr).toContain('Registry integrity mismatch');
+    f.updateNpm(state => { state.registry[rootSpec].integrity = sri(state.registry[rootSpec].bytes); });
     expect((await f.promote({ failedHost: true })).stderr).toContain('passed gemini host');
     expect(f.writes().map((write: { type: string }) => write.type)).toEqual(['tag', 'publish', 'publish']);
   }));

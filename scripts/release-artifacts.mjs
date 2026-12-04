@@ -38,6 +38,11 @@ function requireValue(value, pattern, label) {
   return value;
 }
 
+function requireStableVersion({ name, version }, stage) {
+  // Versions here have already passed versionPattern, which excludes build metadata.
+  if (version.includes('-')) throw new Error(`${stage} requires a stable version: ${name}@${version}`);
+}
+
 function sourceInput() {
   const tag = process.env.RELEASE_TAG;
   if (typeof tag !== 'string' || tag[0] !== 'v') throw new Error('Invalid RELEASE_TAG');
@@ -105,6 +110,7 @@ export function readBundle(directory, { verifyFiles = true, sealed = true } = {}
         !['upload', 'existing'].includes(item.disposition)) {
       throw new Error('Invalid package record at index ' + index);
     }
+    if (!bundle.dryRun && (index === 0 || item.disposition === 'upload')) requireStableVersion(item, 'Formal publication');
     if (verifyFiles) verifyTarball(path.join(directory, item.file), item.sha512);
   }
   if (bundle.source.tag !== 'v' + bundle.packages[0].version ||
@@ -230,6 +236,7 @@ async function checkSource(candidate) {
   }
   const versions = readVersions(candidate);
   if (source.tag !== 'v' + versions[0].version) throw new Error('Release tag does not match the root CLI manifest');
+  if (!dryRun()) requireStableVersion(versions[0], 'Formal preflight');
 }
 
 function releaseNotes(candidate, version) {
@@ -255,11 +262,13 @@ async function prepare(candidate, directory) {
   mkdirSync(directory);
   const packages = [];
   for (const [index, item] of readVersions(candidate).entries()) {
+    if (index === 0 && !isDryRun) requireStableVersion(item, 'Formal preflight');
     const info = registryInfo(item);
     if (index === 0 && info && !isDryRun) {
       throw new Error('Root CLI version is already published; rerun failed jobs in the original release run with its preflight artifact');
     }
     const disposition = info ? 'existing' : 'upload';
+    if (index > 0 && disposition === 'upload' && !isDryRun) requireStableVersion(item, 'Formal preflight');
     const args = info ? [item.name + '@' + item.version, '--ignore-scripts']
       : index === 0 ? ['--workspaces=false'] : ['--workspace', item.name];
     const file = pack(args, item, directory, candidate);
@@ -422,19 +431,27 @@ export function checkOutcomes(bundle, directory) {
   return outcomes;
 }
 
+function verifyRegistryUploads(bundle, { requireLatest = false } = {}) {
+  for (const item of bundle.packages) {
+    if (item.disposition !== 'upload') continue;
+    const info = registryInfo(item);
+    assertIntegrity(item, info);
+    if (requireLatest && info['dist-tags']?.latest !== item.version) {
+      throw new Error(`npm latest does not match the release candidate ${item.name}@${item.version}`);
+    }
+  }
+}
+
 async function publishRelease(directory, outcomesDirectory) {
   const bundle = readBundle(directory, { verifyFiles: false });
   requireWritable(bundle);
   checkOutcomes(bundle, outcomesDirectory);
   await requireBoundReleaseTag(bundle.source);
-  const cli = bundle.packages[0];
-  const info = registryInfo(cli);
-  assertIntegrity(cli, info);
-  if (info['dist-tags']?.latest !== cli.version) throw new Error('npm latest does not match the release candidate');
+  verifyRegistryUploads(bundle, { requireLatest: true });
   const { tag, revision } = bundle.source;
   const existing = await githubReleaseRequest('releases/tags/' + encodeURIComponent(tag), { expected: [404] });
   if (existing.status === 200 && existing.data?.tag_name === tag && existing.data.draft === false &&
-      existing.data.prerelease === cli.version.includes('-')) return;
+      existing.data.prerelease === false) return;
   if (existing.status !== 404) throw new Error('GitHub Release state conflicts with the verified candidate');
   const changelog = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/blob/' + revision
     + '/CHANGELOG.md#' + bundle.notes.anchor;
@@ -443,13 +460,13 @@ async function publishRelease(directory, outcomesDirectory) {
     .filter(Boolean).join('\n\n');
   const result = await githubReleaseRequest('releases', {
     method: 'POST',
-    body: { tag_name: tag, target_commitish: revision, name: tag, body, draft: false, prerelease: cli.version.includes('-') },
+    body: { tag_name: tag, target_commitish: revision, name: tag, body, draft: false, prerelease: false },
   });
   if (result.status !== 201) throw new Error('Could not publish the verified GitHub Release');
 }
 
 async function main() {
-  const [command, first, second] = process.argv.slice(2);
+  const [command, first, second, flag] = process.argv.slice(2);
   if (!first) throw new Error('Missing release directory');
   if (command === 'source') await checkSource(path.resolve(first));
   else if (command === 'pack' && second) await prepare(path.resolve(first), path.resolve(second));
@@ -462,6 +479,7 @@ async function main() {
     requireWritable(bundle);
     checkOutcomes(bundle, path.resolve(second));
     await requireBoundReleaseTag(bundle.source);
+    if (flag === '--verify-registry') verifyRegistryUploads(bundle);
   } else if (command === 'github-release' && second) await publishRelease(path.resolve(first), path.resolve(second));
   else throw new Error('Invalid release command or missing directory');
 }

@@ -29,6 +29,7 @@ async function promoteWithRegistry(
   tempDirs.push(directory);
   const outcomes = path.join(directory, 'outcomes.json');
   const gates = path.join(directory, 'gates.json');
+  const requests: { method?: string; url: string }[] = [];
   const state = structuredClone(registry);
   writeFileSync(outcomes, JSON.stringify({ schemaVersion: 1, packages }));
   writeFileSync(gates, JSON.stringify({ candidates: Object.fromEntries(packages.map(item => [
@@ -37,6 +38,7 @@ async function promoteWithRegistry(
   const server = createServer((request, response) => {
     response.setHeader('Content-Type', 'application/json');
     const url = decodeURIComponent(request.url ?? '/');
+    requests.push({ method: request.method, url });
     if (request.method === 'GET') {
       if (registryError === 'unavailable') { response.writeHead(503); response.end('{}'); return; }
       if (registryError === 'malformed') { response.end('invalid-json'); return; }
@@ -79,7 +81,7 @@ async function promoteWithRegistry(
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const [status] = await once(child, 'close');
-    return { result: { status, stdout, stderr }, registry: state };
+    return { result: { status, stdout, stderr }, registry: state, requests };
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -97,6 +99,7 @@ describe('release candidate promotion', () => {
     const promotion = await promoteWithRegistry(candidate, registry);
     expect(promotion.result.status).toBe(1);
     expect(promotion.registry).toEqual(registry);
+    expect(promotion.requests.every(request => request.method === 'GET')).toBe(true);
   });
 
   it.each([
@@ -113,6 +116,23 @@ describe('release candidate promotion', () => {
     const promotion = await promoteWithRegistry(packages, registry);
     expect(promotion.result.status, promotion.result.stderr).toBe(allowed ? 0 : 1);
     expect(promotion.registry).toEqual(allowed ? { '@switchbot/openapi-cli': { latest: version } } : registry);
+    expect(promotion.requests.filter(request => request.method === 'PUT')).toHaveLength(allowed && latest !== version ? 1 : 0);
+  });
+
+  it.each([
+    ['@switchbot/openapi-cli', '3.10.0-beta.1', '3.9.0'],
+    ['@switchbot/openapi-cli', '3.9.0-rc.1', '3.9.0'],
+    ['@switchbot/openapi-cli', '3.10.0-rc.1', undefined],
+    ['@switchbot/codex-plugin', '0.3.0-beta.1', '0.2.0'],
+    ['@switchbot/codex-plugin', '0.3.0-rc.1', undefined],
+  ] as const)('blocks all registry access for prerelease %s@%s with latest=%s', async (name, version, latest) => {
+    const packages = PACKAGE_OUTCOMES.map(item => item.name === name ? { ...item, version, outcome: 'published' } : item);
+    const registry = { '@switchbot/openapi-cli': { latest: '3.8.1' }, [name]: { latest } };
+    const promotion = await promoteWithRegistry(packages, registry);
+    expect(promotion.result.status).toBe(1);
+    expect(promotion.result.stderr).toContain(`Stable latest promotion requires a stable version: ${name}@${version}`);
+    expect(promotion.requests).toEqual([]);
+    expect(promotion.registry).toEqual(registry);
   });
 
   it('promotes a newer CLI while leaving already-published plugin tags unchanged', async () => {
@@ -125,6 +145,9 @@ describe('release candidate promotion', () => {
       '@switchbot/openapi-cli': { latest: '3.9.0' },
       '@switchbot/codex-plugin': { latest: '0.3.0' },
     });
+    const put = promotion.requests.findIndex(request => request.method === 'PUT');
+    expect(put).toBeGreaterThanOrEqual(0);
+    expect(promotion.requests.slice(put + 1)).toContainEqual({ method: 'GET', url: '/@switchbot/openapi-cli' });
     expect(JSON.parse(promotion.result.stdout)).toEqual({
       published: ['@switchbot/openapi-cli@3.9.0'],
       alreadyPublished: [
