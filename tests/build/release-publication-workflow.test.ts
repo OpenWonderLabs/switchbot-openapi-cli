@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -23,6 +23,8 @@ const rootSpec = '@switchbot/openapi-cli@3.12.0';
 const newPlugin = '@switchbot/codex-plugin@0.2.1';
 const release = parse(readFileSync('.github/workflows/publish.yml', 'utf8'));
 const smoke = parse(readFileSync('.github/workflows/npm-published-smoke.yml', 'utf8'));
+const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+const contractStep = release.jobs.preflight.steps.find((step: { name?: string }) => step.name === 'Run candidate interface contracts');
 
 async function withRelease(
   test: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
@@ -153,6 +155,10 @@ async function createFixture(versions: Record<string, string> = {}) {
     }
   }
   const command = (args: string[], overrides?: NodeJS.ProcessEnv) => run(['scripts/release-artifacts.mjs', ...args], overrides);
+  const runContracts = (overrides?: NodeJS.ProcessEnv) => exec('bash', ['-e', '-o', 'pipefail', '-c', contractStep.run], {
+    cwd: candidate,
+    env: { ...env, PATH: process.env.PATH, ...overrides },
+  });
   const expectPass = async (operation: ReturnType<typeof run>) => {
     const result = await operation;
     expect(result.status, result.stdout + '\n' + result.stderr).toBe(0);
@@ -207,12 +213,50 @@ async function createFixture(versions: Record<string, string> = {}) {
     });
     rmSync(directory, { recursive: true, force: true });
   };
-  return { directory, revision, candidate, bundle, outcomes, env, writes, updateNpm, command, run, prepare, publish, promote,
+  return { directory, revision, candidate, bundle, outcomes, env, writes, updateNpm, command, run, runContracts, prepare, publish, promote,
     archive, git, close, expectPass, readReport: () => readJson(report), promotionOutput, releaseAfterPromotion,
     setTag: (sha: string) => { tagged = sha; } };
 }
 
+function installContractFixture(candidate: string, testCode?: string) {
+  const manifest = join(candidate, 'package.json');
+  writeFileSync(manifest, JSON.stringify({
+    ...readJson(manifest),
+    scripts: { 'test:interface-contracts': 'node scripts/test-interface-contracts.mjs' },
+  }));
+  mkdirSync(join(candidate, 'scripts'));
+  copyFileSync('scripts/test-interface-contracts.mjs', join(candidate, 'scripts/test-interface-contracts.mjs'));
+  symlinkSync(resolve('node_modules'), join(candidate, 'node_modules'), 'junction');
+  writeFileSync(join(candidate, 'vitest.config.mjs'), 'export default { test: { minWorkers: 1, maxWorkers: 1 } };');
+  mkdirSync(join(candidate, 'tests/contracts'), { recursive: true });
+  writeFileSync(join(candidate, 'tests/contracts/required-cases.json'), JSON.stringify({
+    'tests/contracts/fixture.test.ts': ['required fixture contract'],
+  }));
+  if (testCode) {
+    writeFileSync(join(candidate, 'tests/contracts/fixture.test.ts'), "import { expect, it } from 'vitest';\n" + testCode + '\n');
+  }
+}
+
 describe('candidate publication workflow', () => {
+  it('schedules the read-only Interface contracts check for all main pushes and pull requests', () => {
+    expect(ci.on.push).toEqual({ branches: ['main'] });
+    expect(ci.on.pull_request).toEqual({ branches: ['main'] });
+    expect(ci.jobs['interface-contracts']).toMatchObject({
+      name: 'Interface contracts',
+      permissions: { contents: 'read' },
+      steps: [
+        { uses: 'actions/checkout@v4', with: { 'persist-credentials': false } },
+        { uses: 'actions/setup-node@v4', with: { 'node-version': '20.x' } },
+        { run: 'npm ci' },
+        { run: 'npm run test:interface-contracts' },
+      ],
+    });
+    const order = release.jobs.preflight.steps.map((step: { name?: string }) => step.name);
+    expect(order.indexOf('Run candidate interface contracts')).toBeGreaterThan(order.indexOf('Verify dispatch and immutable candidate identity'));
+    expect(contractStep['working-directory']).toBe('candidate');
+    expect(contractStep.if).toBeUndefined();
+    expect(contractStep['continue-on-error']).toBeUndefined();
+  });
 
   it('gates writes on successful main preflight, exact npm checks and an explicit promotion result', () => {
     expect(Object.keys(release.on)).toEqual(['workflow_dispatch']);
@@ -284,7 +328,7 @@ describe('candidate publication workflow', () => {
   }));
 
   it.each([
-    'npm ci', 'npm run lint:md', 'npm run verify:release-gate', 'npm test', 'smoke-release-host.mjs',
+    'npm ci', 'npm run lint:md', 'npm run test:interface-contracts', 'npm run verify:release-gate', 'npm test', 'smoke-release-host.mjs',
   ])('requires %s to pass before an artifact can be sealed', command => {
     const steps: { run?: string; if?: string; 'continue-on-error'?: boolean; id?: string }[] = release.jobs.preflight.steps;
     const step = steps.find(item => item.run?.includes(command));
@@ -295,7 +339,16 @@ describe('candidate publication workflow', () => {
     expect(steps.find(item => item.id === 'bundle')?.if).toBeUndefined();
   });
 
-  it.each(['failure', 'cancelled', 'skipped'] as const)('observes zero public writes when preflight is %s', async outcome => withRelease(async f => {
+  it.each([
+    ['failure'],
+    ['cancelled'],
+    ['skipped'],
+    ['contract failure', "it('required fixture contract', () => expect(false).toBe(true));", 'expected false to be true'],
+    ['required contract makes no assertions', "it('required fixture contract', () => {});", 'expected any number of assertion, but got none'],
+    ['contract script missing', undefined, 'Missing script: "test:interface-contracts"'],
+    ['contract suite empty', undefined, 'No test files found'],
+    ['required contract skipped', "it.skip('required fixture contract', () => expect(true).toBe(true)); it('another', () => expect(true).toBe(true));", 'Required tests did not pass'],
+  ] as const)('observes zero public writes when preflight is %s', async (outcome, testCode, failure) => withRelease(async f => {
     // A valid artifact is present so an accidentally scheduled write is observable.
     await f.prepare();
     if (outcome === 'failure') {
@@ -305,7 +358,11 @@ describe('candidate publication workflow', () => {
         stderr: expect.stringContaining('simulated preflight test failure'),
       });
     }
-    const results = new Map<string, string>([['preflight', outcome]]);
+    if (failure) {
+      if (outcome !== 'contract script missing') installContractFixture(f.candidate, testCode);
+      await expect(f.runContracts()).rejects.toMatchObject({ stderr: expect.stringContaining(failure) });
+    }
+    const results = new Map<string, string>([['preflight', failure ? 'failure' : outcome]]);
     const runJob = async (name: string, job: { needs: string[]; if?: string }, run: () => Promise<unknown>) => {
       // Actions applies success() to jobs without an overriding status function.
       expect(job.if ?? '').not.toMatch(/\b(?:always|failure|cancelled)\s*\(/);
@@ -324,6 +381,14 @@ describe('candidate publication workflow', () => {
       () => f.expectPass(f.command(['github-release', f.bundle, f.outcomes])));
     expect(['bind_tag', 'publish', 'published_smoke', 'github_release'].map(name => results.get(name)))
       .toEqual(['skipped', 'skipped', 'skipped', 'skipped']);
+    expect(f.writes()).toEqual([]);
+  }));
+
+  it('runs the candidate contract suite in formal preflight', async () => withRelease(async f => {
+    await f.expectPass(f.command(['source', f.candidate]));
+    installContractFixture(f.candidate, "it('required fixture contract', () => expect(true).toBe(true));");
+    const result = await f.runContracts();
+    expect(result.stdout).toContain('Verified all 1 required interface contracts.');
     expect(f.writes()).toEqual([]);
   }));
 
@@ -372,6 +437,12 @@ describe('candidate publication workflow', () => {
     expect((await f.command(['bind-tag', f.bundle], env)).stderr).toContain('dispatch commit for npm provenance');
     expect((await f.command(['publish', f.bundle, f.outcomes], env)).stderr).toContain('dispatch commit for npm provenance');
     await f.expectPass(f.command(['source', f.candidate], { ...env, DRY_RUN: 'true' }));
+    const historical = await f.runContracts({ ...env, DRY_RUN: 'true' });
+    expect(historical.stdout).toContain('Historical tag rehearsal');
+    expect(historical.stdout).toContain('Full candidate tests still run');
+    await expect(f.runContracts({ DRY_RUN: 'true' })).rejects.toMatchObject({
+      stderr: expect.stringContaining('Missing script: "test:interface-contracts"'),
+    });
     expect(f.writes()).toEqual([]);
   }));
 

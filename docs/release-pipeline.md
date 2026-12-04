@@ -145,6 +145,9 @@ To verify rejection, repeat the dispatch with a different full SHA.
 Inspect the preflight result and the skipped write jobs in the run. The
 positive rehearsal downloads the archive by its immutable artifact ID
 and verifies the archived manifest and tarballs in a separate read-only job.
+When a historical tag predates the interface contract suite, the workflow
+logs the narrower coverage and still runs that candidate's full tests
+and artifact checks.
 
 ### Confirmed release
 
@@ -158,8 +161,9 @@ and verifies the archived manifest and tarballs in a separate read-only job.
    Formal preflight rejects prereleases, including beta and RC versions,
    before tag creation or npm upload. Promotion enforces the same
    restriction independently before accessing the candidate's dist-tags.
-2. The read-only job runs the candidate's locked install, release gate,
-   full CLI test suite, Markdown lint, and pinned workflow schema checks.
+2. The read-only job runs the candidate's locked install and interface
+   contract suite, followed by the pinned workflow schema checks,
+   Markdown lint, release gate, and full CLI test suite.
    It then assembles the five exact packages. A new package is packed
    once for upload. A previously published plugin is fetched at the
    candidate's manifest version and checked against npm's SHA-512.
@@ -250,7 +254,8 @@ validation is pending.
 ## Repository guardrails
 
 Recommended repository settings: protect `main`, require pull requests, and
-require the always-scheduled Markdown, workflow-schema, and Node test checks.
+require the always-scheduled `Interface contracts`, Markdown, workflow-schema,
+and Node test checks.
 Do not require path-filtered credential jobs for every PR: documentation-only
 changes would otherwise wait for checks that are never scheduled.
 Repository administrators configure these protections separately. Before
@@ -258,6 +263,17 @@ enabling required checks, verify their exact names and that they run on both
 code and documentation PRs. Before referencing an approval environment in
 the workflow, configure it to accept dispatches from `main` and verify that
 an independent reviewer can approve before the first release write.
+
+### Interface contracts
+
+Run `npm run test:interface-contracts` to verify the compiled CLI JSON
+envelopes, OpenAPI device requests and responses, and MCP schemas and
+compatibility. The suite also runs in the full Vitest regression. The
+focused check fails if a required test is missing or skipped, or if a
+test runs without making an assertion. Per-test counts also catch
+removed assertions. Fixtures cite the project and upstream baselines.
+For an intentional breaking change, update the expected behavior and
+document the evidence, affected version, and migration in the same review.
 
 ## Invariants
 

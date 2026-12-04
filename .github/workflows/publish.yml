@@ -68,6 +68,18 @@ jobs:
       - name: Install candidate's locked dependencies
         working-directory: candidate
         run: npm ci
+      - name: Run candidate interface contracts
+        working-directory: candidate
+        shell: bash
+        env:
+          GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          has_contracts=$(node -p 'typeof require("./package.json").scripts?.["test:interface-contracts"] === "string"')
+          if [[ "$DRY_RUN" == true && "$EXPECTED_SHA" != "$GITHUB_WORKFLOW_SHA" && "$has_contracts" == false ]]; then
+            echo 'Historical tag rehearsal: candidate predates the interface contract suite. Full candidate tests still run.'
+          else
+            npm run test:interface-contracts
+          fi
       - name: Validate workflow schemas
         run: |
           python -m pip install --disable-pip-version-check check-jsonschema==0.39.0
