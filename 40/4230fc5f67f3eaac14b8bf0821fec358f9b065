@@ -1,0 +1,29 @@
+scripts/test-interface-contracts.mjs
+  s_3183b13a595c62::t_c14a4706e6be25 21
+tests/build/release-publication-workflow.test.ts
+  s_3183b13a595c62::t_c14a4706e6be25 347
+tests/contracts/device-mcp.test.ts
+  s_3183b13a595c62::t_2b159db6058673 1,89-95,97-99,159,161-168,170-173,175-177,211-222,227-237
+  s_3183b13a595c62::t_49c08644312d3a 96
+tests/contracts/cli-json.test.ts
+  s_3183b13a595c62::t_c14a4706e6be25 78,95-98,108,123-126
+docs/release-pipeline.md
+  s_3183b13a595c62::t_49c08644312d3a 271-273
+  s_3183b13a595c62::t_5f4750bec8219a 274-276
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "404230fc5f67f3eaac14b8bf0821fec358f9b065",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
