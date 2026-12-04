@@ -1,0 +1,40 @@
+tests/fixtures/release-npm.cjs
+  s_3183b13a595c62::t_952a86dc2c7d52 53-55,90-92,94
+.github/workflows/npm-published-smoke.yml
+  s_3183b13a595c62::t_414e63f76b3d0a 211,213-219
+  s_3183b13a595c62::t_d622aa4f05484d 194,197
+tests/build/release-publication-workflow.test.ts
+  s_3183b13a595c62::t_75fa81e0b79304 24-25,27-31,36,39,42,44-45,52-53,60-61,63,66,118-119,142,146,148,175-180,192,212
+  s_3183b13a595c62::t_4e1c5686b17805 194-196,198-200,211,463,481,492
+  s_3183b13a595c62::t_952a86dc2c7d52 378-404,432,443-462,464-480,482-491,493-523,570
+  s_3183b13a595c62::t_05f694871ee10c 89,125-126,128-129,197
+  s_3183b13a595c62::t_e36ee900d4b480 193
+scripts/release-candidate.mjs
+  s_3183b13a595c62::t_414e63f76b3d0a 265-268,273-279,287-288,290-292,296-303,305-332,334-339
+  s_3183b13a595c62::t_523509775aa7ab 269-272,280-285
+docs/release-pipeline.md
+  s_3183b13a595c62::t_369613c3113cda 157-160,179-182,201-213,250-254,305-309
+scripts/release-artifacts.mjs
+  s_3183b13a595c62::t_e958efee58faab 41-45,113,239,265,271,435-438,440-442,454,463
+  s_3183b13a595c62::t_d622aa4f05484d 434,439,443-444,450,469,482
+tests/build/release-candidate-promotion.test.ts
+  s_3183b13a595c62::t_75fa81e0b79304 128
+  s_3183b13a595c62::t_523509775aa7ab 32,41,84,102,119-127,129-135
+  s_3183b13a595c62::t_05f694871ee10c 148-150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bb5b1191bafa4e4a49bdf0724ffd28e05f66674a",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
