@@ -1,241 +1,231 @@
 name: Publish to npm
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Existing release tag; no automatic new tag'
+        description: 'Confirmed release tag (v<version>)'
         type: string
-        required: false
+        required: true
+      expected_sha:
+        description: 'Full SHA of the confirmed release candidate'
+        type: string
+        required: true
       dry_run:
-        description: 'Dry run — record candidate outcomes without publishing'
+        description: 'Run read-only preflight and exact-artifact installation'
         type: boolean
-        default: false
+        default: true
 
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  EXPECTED_SHA: ${{ inputs.expected_sha }}
+  DRY_RUN: ${{ inputs.dry_run }}
+
+# Hold the lock until the npm latest and GitHub Release writes finish.
 concurrency:
   group: npm-candidate-publication
   cancel-in-progress: false
   queue: max
 
 jobs:
-  publish:
+  preflight:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      artifact: ${{ steps.bundle.outputs.artifact-id }}
+      attempt: ${{ steps.seal.outputs.attempt }}
+      sha512: ${{ steps.seal.outputs.sha512 }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.expected_sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20.x
+          node-version: 24.x
           registry-url: https://registry.npmjs.org
-          cache: npm
-      - run: npm ci
-      - run: npm run verify:release-gate
-      - name: Full CLI regression gate for the exact release source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify dispatch and immutable candidate identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: node workflow/scripts/release-artifacts.mjs source candidate
+      - name: Install candidate's locked dependencies
+        working-directory: candidate
+        run: npm ci
+      - name: Validate workflow schemas
+        run: |
+          python -m pip install --disable-pip-version-check check-jsonschema==0.39.0
+          check-jsonschema --builtin-schema vendor.github-workflows workflow/.github/workflows/*.yml candidate/.github/workflows/*.yml
+      - name: Check candidate Markdown
+        working-directory: candidate
+        run: npm run lint:md
+      - name: Run candidate release gate
+        working-directory: candidate
+        run: npm run verify:release-gate
+      - name: Run full candidate CLI regression
+        working-directory: candidate
         run: npm test
-      - run: npm run verify:release
+      - name: Install pinned release hosts
+        run: npm install --global @openai/codex@0.162.1 @anthropic-ai/claude-code@2.1.238 @google/gemini-cli@0.44.1 openclaw@2026.10.2
+      - name: Prepare exact release tarballs
+        run: node workflow/scripts/release-artifacts.mjs pack candidate "$RUNNER_TEMP/preflight"
+      - name: Verify and install the exact release tarballs in required hosts
+        run: node workflow/scripts/smoke-release-host.mjs --bundle "$RUNNER_TEMP/preflight" --require-host --evidence "$RUNNER_TEMP/preflight/host-evidence.json"
+      - name: Seal the tested artifact
+        id: seal
+        run: node workflow/scripts/release-artifacts.mjs seal "$RUNNER_TEMP/preflight" >> "$GITHUB_OUTPUT"
+      - name: Upload tested tarballs and preflight evidence
+        id: bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-preflight-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preflight
+          if-no-files-found: error
+          compression-level: 0
 
-      - name: Verify tag matches root CLI package.json version
+  verify_preflight:
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/preflight
+      - name: Read and verify the uploaded preflight artifact
         env:
-          RELEASE_TAG: ${{ github.event_name == 'release' && github.ref_name || inputs.release_tag }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          PKG_VERSION=$(node -p 'require("./package.json").version')
-          if [ -z "$RELEASE_TAG" ]; then
-            if [ "$DRY_RUN" = true ]; then
-              exit 0
-            fi
-            echo "A release tag is required unless dry_run is true"
-            exit 1
-          fi
-          if [ "$RELEASE_TAG" != "v$PKG_VERSION" ]; then
-            echo "Tag $RELEASE_TAG does not match root package.json version v$PKG_VERSION"
-            exit 1
-          fi
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.attempt }}
+          PREFLIGHT_SHA512: ${{ needs.preflight.outputs.sha512 }}
+        run: node scripts/release-artifacts.mjs verify-preflight "$RUNNER_TEMP/preflight"
 
-      - name: Resolve release versions
-        id: versions
-        run: |
-          {
-            echo "cli=$(node -p 'require("./package.json").version')"
-            echo "codex=$(node -p 'require("./packages/codex-plugin/package.json").version')"
-            echo "openclaw=$(node -p 'require("./packages/openclaw-skill/package.json").version')"
-            echo "claude=$(node -p 'require("./packages/claude-code-plugin/package.json").version')"
-            echo "gemini=$(node -p 'require("./packages/gemini-extension/package.json").version')"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Initialize release candidate outcomes
-        run: node scripts/release-candidate.mjs init --outcomes "$RUNNER_TEMP/release-candidate-outcomes.json" --expected "@switchbot/openapi-cli@${{ steps.versions.outputs.cli }},@switchbot/codex-plugin@${{ steps.versions.outputs.codex }},@switchbot/openclaw-skill@${{ steps.versions.outputs.openclaw }},@switchbot/claude-code-plugin@${{ steps.versions.outputs.claude }},@switchbot/gemini-extension@${{ steps.versions.outputs.gemini }}"
-
-      - name: Stamp release candidate source
+  bind_tag:
+    needs: [preflight, verify_preflight]
+    if: needs.preflight.result == 'success' && inputs.dry_run == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/preflight
+      - name: Bind the tested commit to the release tag
         env:
-          RELEASE_TAG: ${{ github.event_name == 'release' && github.ref_name || inputs.release_tag }}
-        run: |
-          RELEASE_REVISION=$(git rev-parse HEAD)
-          export RELEASE_REVISION
-          node <<'NODE'
-          const fs = require('node:fs');
-          const path = `${process.env.RUNNER_TEMP}/release-candidate-outcomes.json`;
-          const outcomes = JSON.parse(fs.readFileSync(path, 'utf8'));
-          outcomes.source = {
-            tag: process.env.RELEASE_TAG || '',
-            revision: process.env.RELEASE_REVISION,
-          };
-          fs.writeFileSync(path, `${JSON.stringify(outcomes)}\n`);
-          NODE
+          GH_TOKEN: ${{ github.token }}
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.attempt }}
+          PREFLIGHT_SHA512: ${{ needs.preflight.outputs.sha512 }}
+        run: node scripts/release-artifacts.mjs bind-tag "$RUNNER_TEMP/preflight"
 
-      - name: Detect root CLI candidate
-        id: detect_root
+  publish:
+    needs: [preflight, bind_tag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      artifact: ${{ steps.outcomes.outputs.artifact-id }}
+      sha512: ${{ steps.upload.outputs.sha512 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/preflight
+      - name: Upload only the verified tarballs to npm next
+        id: upload
         env:
+          GH_TOKEN: ${{ github.token }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.versions.outputs.cli }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          args=()
-          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
-          node scripts/release-candidate.mjs probe --outcomes "$RUNNER_TEMP/release-candidate-outcomes.json" --package @switchbot/openapi-cli --version "$VERSION" "${args[@]}" >> "$GITHUB_OUTPUT"
-
-      - name: Detect Codex plugin candidate
-        id: detect_codex
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.versions.outputs.codex }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          args=()
-          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
-          node scripts/release-candidate.mjs probe --outcomes "$RUNNER_TEMP/release-candidate-outcomes.json" --package @switchbot/codex-plugin --version "$VERSION" "${args[@]}" >> "$GITHUB_OUTPUT"
-
-      - name: Detect OpenClaw plugin candidate
-        id: detect_openclaw
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.versions.outputs.openclaw }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          args=()
-          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
-          node scripts/release-candidate.mjs probe --outcomes "$RUNNER_TEMP/release-candidate-outcomes.json" --package @switchbot/openclaw-skill --version "$VERSION" "${args[@]}" >> "$GITHUB_OUTPUT"
-
-      - name: Detect Claude Code plugin candidate
-        id: detect_claude
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.versions.outputs.claude }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          args=()
-          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
-          node scripts/release-candidate.mjs probe --outcomes "$RUNNER_TEMP/release-candidate-outcomes.json" --package @switchbot/claude-code-plugin --version "$VERSION" "${args[@]}" >> "$GITHUB_OUTPUT"
-
-      - name: Detect Gemini extension candidate
-        id: detect_gemini
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.versions.outputs.gemini }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          args=()
-          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
-          node scripts/release-candidate.mjs probe --outcomes "$RUNNER_TEMP/release-candidate-outcomes.json" --package @switchbot/gemini-extension --version "$VERSION" "${args[@]}" >> "$GITHUB_OUTPUT"
-
-      - name: Verify plugin tarball peer dependencies
-        run: |
-          for package in @switchbot/codex-plugin @switchbot/openclaw-skill @switchbot/claude-code-plugin @switchbot/gemini-extension; do
-            tarball=$(npm pack -w "$package" --pack-destination "$RUNNER_TEMP" 2>&1 | tail -1)
-            peer=$(tar -xOzf "$RUNNER_TEMP/$tarball" package/package.json | node -e "const p = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(p.peerDependencies?.['@switchbot/openapi-cli'] || '');")
-            rm -f "$RUNNER_TEMP/$tarball"
-            if [ -z "$peer" ] || echo "$peer" | grep -q 'workspace:'; then
-              echo "FAIL: $package peerDependency is missing or contains workspace:*: $peer"
-              exit 1
-            fi
-          done
-
-      - name: Publish root CLI to npm
-        id: publish_root
-        if: steps.detect_root.outputs.publish == 'true' && inputs.dry_run != true
-        continue-on-error: true
-        run: npm publish --provenance --access public --tag next
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish Codex plugin to npm
-        id: publish_codex
-        if: steps.detect_codex.outputs.publish == 'true' && inputs.dry_run != true
-        continue-on-error: true
-        run: npm publish -w @switchbot/codex-plugin --provenance --access public --tag next
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish OpenClaw plugin to npm
-        id: publish_openclaw
-        if: steps.detect_openclaw.outputs.publish == 'true' && inputs.dry_run != true
-        continue-on-error: true
-        run: npm publish -w @switchbot/openclaw-skill --provenance --access public --tag next
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish Claude Code plugin to npm
-        id: publish_claude
-        if: steps.detect_claude.outputs.publish == 'true' && inputs.dry_run != true
-        continue-on-error: true
-        run: npm publish -w @switchbot/claude-code-plugin --provenance --access public --tag next
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish Gemini extension to npm
-        id: publish_gemini
-        if: steps.detect_gemini.outputs.publish == 'true' && inputs.dry_run != true
-        continue-on-error: true
-        run: npm publish -w @switchbot/gemini-extension --provenance --access public --tag next
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.attempt }}
+          PREFLIGHT_SHA512: ${{ needs.preflight.outputs.sha512 }}
+        run: node scripts/release-artifacts.mjs publish "$RUNNER_TEMP/preflight" "$RUNNER_TEMP/outcomes" >> "$GITHUB_OUTPUT"
       - name: Record publication outcomes
-        if: always() && inputs.dry_run != true
-        env:
-          ROOT_PUBLISH: ${{ steps.detect_root.outputs.publish }}
-          ROOT_OUTCOME: ${{ steps.publish_root.outcome }}
-          CODEX_PUBLISH: ${{ steps.detect_codex.outputs.publish }}
-          CODEX_OUTCOME: ${{ steps.publish_codex.outcome }}
-          OPENCLAW_PUBLISH: ${{ steps.detect_openclaw.outputs.publish }}
-          OPENCLAW_OUTCOME: ${{ steps.publish_openclaw.outcome }}
-          CLAUDE_PUBLISH: ${{ steps.detect_claude.outputs.publish }}
-          CLAUDE_OUTCOME: ${{ steps.publish_claude.outcome }}
-          GEMINI_PUBLISH: ${{ steps.detect_gemini.outputs.publish }}
-          GEMINI_OUTCOME: ${{ steps.publish_gemini.outcome }}
-          CLI_VERSION: ${{ steps.versions.outputs.cli }}
-          CODEX_VERSION: ${{ steps.versions.outputs.codex }}
-          OPENCLAW_VERSION: ${{ steps.versions.outputs.openclaw }}
-          CLAUDE_VERSION: ${{ steps.versions.outputs.claude }}
-          GEMINI_VERSION: ${{ steps.versions.outputs.gemini }}
-        run: |
-          record() {
-            if [ "$1" = true ]; then
-              outcome=failed
-              if [ "$2" = success ]; then outcome=published; fi
-              node scripts/release-candidate.mjs record --outcomes "$RUNNER_TEMP/release-candidate-outcomes.json" --package "$3" --version "$4" --outcome "$outcome"
-            fi
-          }
-          record "$ROOT_PUBLISH" "$ROOT_OUTCOME" @switchbot/openapi-cli "$CLI_VERSION"
-          record "$CODEX_PUBLISH" "$CODEX_OUTCOME" @switchbot/codex-plugin "$CODEX_VERSION"
-          record "$OPENCLAW_PUBLISH" "$OPENCLAW_OUTCOME" @switchbot/openclaw-skill "$OPENCLAW_VERSION"
-          record "$CLAUDE_PUBLISH" "$CLAUDE_OUTCOME" @switchbot/claude-code-plugin "$CLAUDE_VERSION"
-          record "$GEMINI_PUBLISH" "$GEMINI_OUTCOME" @switchbot/gemini-extension "$GEMINI_VERSION"
-
-      - name: Upload release candidate outcomes
+        id: outcomes
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-candidate-outcomes
-          path: ${{ runner.temp }}/release-candidate-outcomes.json
-          if-no-files-found: error
+          name: release-candidate-outcomes-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/outcomes/release-candidate-outcomes.json
+          if-no-files-found: warn
 
-      - name: Require a complete publishable candidate
-        if: always()
-        run: node scripts/release-candidate.mjs assert-outcomes --outcomes "$RUNNER_TEMP/release-candidate-outcomes.json"
+  published_smoke:
+    needs: [preflight, publish]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/npm-published-smoke.yml
+    with:
+      verified_release: true
+      release_tag: ${{ inputs.release_tag }}
+      expected_sha: ${{ inputs.expected_sha }}
+      preflight_artifact: ${{ needs.preflight.outputs.artifact }}
+      preflight_attempt: ${{ needs.preflight.outputs.attempt }}
+      preflight_sha512: ${{ needs.preflight.outputs.sha512 }}
+      outcomes_artifact: ${{ needs.publish.outputs.artifact }}
+      outcomes_sha512: ${{ needs.publish.outputs.sha512 }}
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  github_release:
+    needs: [preflight, publish, published_smoke]
+    if: inputs.dry_run == false && needs.published_smoke.outputs.promoted == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/preflight
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.publish.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/outcomes
+      - name: Publish verified GitHub Release after npm promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.attempt }}
+          PREFLIGHT_SHA512: ${{ needs.preflight.outputs.sha512 }}
+          OUTCOMES_SHA512: ${{ needs.publish.outputs.sha512 }}
+        run: node scripts/release-artifacts.mjs github-release "$RUNNER_TEMP/preflight" "$RUNNER_TEMP/outcomes"
