@@ -1,0 +1,40 @@
+.github/workflows/ci.yml
+  s_3183b13a595c62::t_e810eddfa17099 41-56
+.github/workflows/publish.yml
+  s_3183b13a595c62::t_e810eddfa17099 71-82
+package.json
+  s_3183b13a595c62::t_e810eddfa17099 64
+tests/contracts/cli-json.test.ts
+  s_3183b13a595c62::t_9609cd207dfd6f 5,43-53,55-63,65-75,77,105
+  s_3183b13a595c62::t_8d36938430ca30 54,64,78,106
+scripts/test-interface-contracts.mjs
+  s_3183b13a595c62::t_0ad8e52ca2b075 1-42
+tests/contracts/device-mcp.test.ts
+  s_3183b13a595c62::t_8d36938430ca30 91,108,121,148,174,197
+  s_3183b13a595c62::t_0ad8e52ca2b075 49,151-155,207
+  s_3183b13a595c62::t_dc50f7ecd4fcfb 1-48,50-90,92-107,109-120,122-147,149-150,156-173,175-196,198-206,208-211
+tests/build/release-publication-workflow.test.ts
+  s_3183b13a595c62::t_e13d8e42427cc6 3,26-27,158-161,216,221-239,241-259,331,342-350,360-364,386-393,439-444
+docs/release-pipeline.md
+  s_3183b13a595c62::t_8d36938430ca30 148-150,164,257-258,267-275
+  s_3183b13a595c62::t_26dac472c9af23 165-166
+  s_3183b13a595c62::t_6c2205514500a9 276
+tests/contracts/required-cases.json
+  s_3183b13a595c62::t_0ad8e52ca2b075 1-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6c4ebdb74813de7e268cd585cd69a33c603f859e",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
