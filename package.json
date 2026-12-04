@@ -61,6 +61,7 @@
     "smoke:openclaw-bootstrap": "node scripts/smoke-openclaw-bootstrap.mjs",
     "smoke:keychain": "node --import tsx scripts/smoke-keychain.mjs",
     "test": "vitest run",
+    "test:interface-contracts": "node scripts/test-interface-contracts.mjs",
     "test:account-lifecycle": "vitest run tests/credentials tests/install tests/devices/cache-scoping.test.ts tests/devices/account-cache-lifecycle.test.ts tests/lib/idempotency.test.ts tests/lib/request-context.test.ts tests/commands/auth.test.ts tests/commands/config.test.ts tests/commands/mcp-profile-http.test.ts tests/commands/mcp-safety-lifecycle.test.ts",
     "test:workspaces": "npm test --workspaces --if-present",
     "test:all": "npm test && npm run test:workspaces",

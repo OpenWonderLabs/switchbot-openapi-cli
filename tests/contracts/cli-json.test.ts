@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { registerDevicesCommand } from '../../src/commands/devices.js';
 import { runCli } from '../helpers/cli.js';
 
@@ -39,8 +40,42 @@ afterEach(() => {
   try { fs.rmSync(tmpHome, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
+// Frozen at e1ad414. See docs/json-contract.md and docs/schema-versioning.md.
+describe('compiled CLI JSON', () => {
+  function run(...args: string[]) {
+    return spawnSync(process.execPath, ['dist/index.js', '--json', ...args], {
+      encoding: 'utf8',
+      timeout: 4000,
+      env: { HOME: tmpHome, USERPROFILE: tmpHome, XDG_CONFIG_HOME: tmpHome },
+    });
+  }
+
+  it('keeps the successful S30 schema export versions', () => {
+    expect.assertions(4);
+    const result = run('schema', 'export', '--type', 'S30');
+    expect(result.status, result.stderr).toBe(0);
+    const document = JSON.parse(result.stdout);
+    expect(document).toMatchObject({ schemaVersion: '1.2', data: { version: '2.0', resources: { version: '2.0' } } });
+    expect(document).not.toHaveProperty('error');
+    expect(document.data.types).toMatchObject([{ type: 'Robot Vacuum Cleaner S30' }]);
+  });
+
+  it('returns a single usage envelope when devices status lacks an ID', () => {
+    expect.assertions(3);
+    const result = run('devices', 'status');
+    expect(result.status, result.stderr).toBe(2);
+    const document = JSON.parse(result.stdout);
+    expect(document).toMatchObject({
+      schemaVersion: '1.2', error: { kind: 'usage', code: 2, message: expect.any(String) },
+    });
+    expect(document).not.toHaveProperty('data');
+  });
+});
+
+// v3.11.1 retains explicit cloud values. CLI projection uses null for an unknown cell.
 describe('devices list --json --fields cloud', () => {
-  it('emits cloud as a boolean for physical devices (not a string)', async () => {
+  it('projects physical cloud values as booleans or null', async () => {
+    expect.assertions(6);
     fetchDeviceListMock.mockResolvedValue({
       deviceList: [
         { deviceId: 'DEV1', deviceName: 'Bot', deviceType: 'Bot', enableCloudService: true, hubDeviceId: '' },
@@ -67,7 +102,8 @@ describe('devices list --json --fields cloud', () => {
     expect(typeof list[0].cloud).toBe('boolean');
   });
 
-  it('emits cloud as null for IR remotes (not the dash string "—")', async () => {
+  it('projects the IR cloud cell as null', async () => {
+    expect.assertions(3);
     fetchDeviceListMock.mockResolvedValue({
       deviceList: [],
       infraredRemoteList: [

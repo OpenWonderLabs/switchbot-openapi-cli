@@ -38,6 +38,22 @@ jobs:
       - run: npm ci
       - run: npm run lint:md
 
+  interface-contracts:
+    name: Interface contracts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+          cache: npm
+      - run: npm ci
+      - run: npm run test:interface-contracts
+
   test:
     runs-on: ubuntu-latest
     needs: [docs-lint, workflow-lint]

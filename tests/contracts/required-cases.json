@@ -1,0 +1,16 @@
+{
+  "tests/contracts/cli-json.test.ts": [
+    "compiled CLI JSON keeps the successful S30 schema export versions",
+    "compiled CLI JSON returns a single usage envelope when devices status lacks an ID",
+    "devices list --json --fields cloud projects physical cloud values as booleans or null",
+    "devices list --json --fields cloud projects the IR cloud cell as null"
+  ],
+  "tests/contracts/device-mcp.test.ts": [
+    "OpenAPI device contracts separates physical devices and IR remotes and retains lock bindings",
+    "OpenAPI device contracts preserves Hub 4 status through cold reads and conflicting inventory",
+    "OpenAPI device contracts preserves Relay setMode and S-series selfClean wire types",
+    "MCP wire contracts discovers inventory and command schemas and retains all cloud states",
+    "MCP wire contracts keeps WeatherStation default text and rejects native values before POST",
+    "MCP wire contracts keeps get_device_history equivalent to device_history raw mode"
+  ]
+}
