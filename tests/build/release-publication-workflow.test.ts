@@ -508,8 +508,21 @@ describe('candidate publication workflow', () => {
     expect((await f.promote()).stderr).toContain(`Registry integrity mismatch for ${newPlugin}`);
     expect(f.promotionOutput()).toBe('');
     expect(f.writes()).toEqual(writes);
+    const report = {
+      status: 'failed', stage: 'registry-verification', attempt: '2',
+      source: manifest.source, runId: manifest.runId, preflight: f.env.PREFLIGHT_SHA512,
+      packages: manifest.packages.slice(0, 2).map(({ name, version, sha512 }: Record<string, string>) => ({
+        name, version, sha512, status: 'unknown',
+      })),
+    };
+    expect(f.readReport()).toMatchObject({ ...report, reason: `Registry integrity mismatch for ${newPlugin}` });
+    f.updateNpm(state => { delete state.registry[newPlugin]; });
+    expect((await f.promote()).stderr).toContain(`Registry metadata unavailable for ${newPlugin}`);
+    expect(f.promotionOutput()).toBe('');
+    expect(f.writes()).toEqual(writes);
+    expect(f.readReport()).toMatchObject({ ...report, reason: `Registry metadata unavailable for ${newPlugin}` });
     f.updateNpm(state => {
-      state.registry[newPlugin].integrity = 'sha512-' + Buffer.from(manifest.packages[1].sha512, 'hex').toString('base64');
+      state.registry[newPlugin] = state.source['@switchbot/codex-plugin'];
       state.tags['@switchbot/codex-plugin'].latest = '0.3.0';
     });
     expect((await f.promote()).stderr).toContain('latest backward from 0.3.0 to 0.2.1');

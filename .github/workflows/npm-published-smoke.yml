@@ -194,7 +194,7 @@ jobs:
       - name: Recheck publication, release source, and registry digests before promotion
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-artifacts.mjs verify-publication "$RUNNER_TEMP/preflight" "$RUNNER_TEMP/outcomes" --verify-registry
+        run: node scripts/release-artifacts.mjs verify-publication "$RUNNER_TEMP/preflight" "$RUNNER_TEMP/outcomes" --verify-registry "$RUNNER_TEMP/release-promotion.json"
       - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@v4
         with:

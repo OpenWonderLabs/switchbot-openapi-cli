@@ -120,12 +120,16 @@ export function readBundle(directory, { verifyFiles = true, sealed = true } = {}
   return bundle;
 }
 
-function npm(args, cwd = process.cwd()) {
-  const result = spawnSync('npm', [...args, '--registry', registry], {
+function executeNpm(args, cwd = process.cwd()) {
+  const result = spawnSync('npm', args, {
     cwd, encoding: 'utf8', timeout: 180_000,
   });
   if (result.error) throw result.error;
   return result;
+}
+
+function npm(args, cwd) {
+  return executeNpm([...args, '--registry', registry], cwd);
 }
 
 function checkedNpm(args, cwd) {
@@ -148,9 +152,20 @@ export function parseNpmView(output) {
   return Array.isArray(value) && value.length === 1 ? value[0] : value;
 }
 
+export function readRegistryView(spec, ...args) {
+  // npm can serve cached packuments after a failed request even with --prefer-online.
+  const cache = mkdtempSync(path.join(tmpdir(), 'switchbot-npm-view-'));
+  try {
+    return executeNpm(['view', spec, ...args, '--json', '--cache', cache, '--no-update-notifier',
+      '--prefer-online', '--prefer-offline=false', '--offline=false', '--fetch-retries=0']);
+  } finally {
+    rmSync(cache, { recursive: true, force: true });
+  }
+}
+
 function registryInfo(item) {
   const spec = item.name + '@' + item.version;
-  const result = npm(['view', spec, '--json', '--prefer-online', '--fetch-retries=0']);
+  const result = readRegistryView(spec, '--registry', registry);
   if (result.status !== 0) {
     if (npmErrorCode(result) === 'E404') return null;
     throw new Error('Could not check ' + spec + ': ' + result.stderr.trim());
@@ -431,14 +446,44 @@ export function checkOutcomes(bundle, directory) {
   return outcomes;
 }
 
+export function createPromotionReport(outcomes, stage) {
+  const { source, runId, preflight } = outcomes;
+  const packages = outcomes.packages.filter(item => item.outcome === 'published').map(({ name, version, sha512 }) => ({
+    name, version, sha512, status: 'unknown',
+  }));
+  return {
+    schemaVersion: 1, source, runId, preflight, attempt: process.env.GITHUB_RUN_ATTEMPT,
+    stage, status: 'in-progress', packages,
+  };
+}
+
 function verifyRegistryUploads(bundle, { requireLatest = false } = {}) {
   for (const item of bundle.packages) {
     if (item.disposition !== 'upload') continue;
     const info = registryInfo(item);
+    if (!info) throw new Error(`Registry metadata unavailable for ${item.name}@${item.version}`);
     assertIntegrity(item, info);
     if (requireLatest && info['dist-tags']?.latest !== item.version) {
       throw new Error(`npm latest does not match the release candidate ${item.name}@${item.version}`);
     }
+  }
+}
+
+async function verifyPublication(directory, outcomesDirectory, registryReport) {
+  const bundle = readBundle(directory, { verifyFiles: false });
+  requireWritable(bundle);
+  const outcomes = checkOutcomes(bundle, outcomesDirectory);
+  await requireBoundReleaseTag(bundle.source);
+  if (!registryReport) return;
+  try {
+    verifyRegistryUploads(bundle);
+  } catch (error) {
+    const report = createPromotionReport(outcomes, 'registry-verification');
+    report.status = 'failed';
+    report.reason = error.message;
+    writeJson(registryReport, report);
+    console.error(`Promotion report: ${JSON.stringify(report)}`);
+    throw error;
   }
 }
 
@@ -466,7 +511,7 @@ async function publishRelease(directory, outcomesDirectory) {
 }
 
 async function main() {
-  const [command, first, second, flag] = process.argv.slice(2);
+  const [command, first, second, flag, report] = process.argv.slice(2);
   if (!first) throw new Error('Missing release directory');
   if (command === 'source') await checkSource(path.resolve(first));
   else if (command === 'pack' && second) await prepare(path.resolve(first), path.resolve(second));
@@ -475,11 +520,8 @@ async function main() {
   else if (command === 'bind-tag') await bindTag(path.resolve(first));
   else if (command === 'publish' && second) await publish(path.resolve(first), path.resolve(second));
   else if (command === 'verify-publication' && second) {
-    const bundle = readBundle(path.resolve(first), { verifyFiles: false });
-    requireWritable(bundle);
-    checkOutcomes(bundle, path.resolve(second));
-    await requireBoundReleaseTag(bundle.source);
-    if (flag === '--verify-registry') verifyRegistryUploads(bundle);
+    if (flag && (flag !== '--verify-registry' || !report)) throw new Error('Expected --verify-registry <promotion-report>');
+    await verifyPublication(path.resolve(first), path.resolve(second), report && path.resolve(report));
   } else if (command === 'github-release' && second) await publishRelease(path.resolve(first), path.resolve(second));
   else throw new Error('Invalid release command or missing directory');
 }

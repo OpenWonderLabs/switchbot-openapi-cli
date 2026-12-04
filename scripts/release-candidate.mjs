@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { parseNpmView } from './release-artifacts.mjs';
+import { createPromotionReport, parseNpmView, readRegistryView } from './release-artifacts.mjs';
 
 const OUTCOMES = new Set(['published', 'already-published', 'failed', 'dry-run']);
 const GATES = ['artifact', 'exact-candidate', 'required-host'];
@@ -262,20 +262,15 @@ async function promote(args) {
   if (blocked.length > 0) fail(`Promotion blocked: ${blocked.join(', ')}`);
   // Other outcome commands stay dependency-free; only promotion needs SemVer.
   const { default: semver } = await import('semver');
-  const packages = outcomes.packages.filter(item => item.outcome === 'published').map(({ name, version, sha512 }) => ({
-    name, version, sha512, status: 'unknown',
-  }));
-  const { source, runId, preflight } = outcomes;
-  const report = {
-    schemaVersion: 1, source, runId, preflight, attempt: process.env.GITHUB_RUN_ATTEMPT,
-    status: 'in-progress', packages,
-  };
+  const report = createPromotionReport(outcomes, 'latest-preflight');
+  const { packages } = report;
   const saveReport = () => {
     if (args.has('report')) writeJson(args.get('report'), report);
   };
   const observe = item => {
     const candidate = candidateKey(item.name, item.version);
-    const result = runNpm(['view', candidate, 'dist-tags', '--json', '--prefer-online', '--fetch-retries=0']);
+    item.status = 'unknown';
+    const result = readRegistryView(candidate, 'dist-tags');
     if (result.status !== 0) fail(`Could not read current dist-tags for ${candidate}`);
     let tags;
     try {
@@ -290,8 +285,11 @@ async function promote(args) {
     item.observedLatest = tags.latest ?? null;
     item.status = tags.latest === item.version ? 'confirmed' : 'pending';
     saveReport();
-    if (tags.latest !== undefined && semver.lt(item.version, tags.latest)) {
-      fail(`Refusing to move ${item.name} latest backward from ${tags.latest} to ${item.version}`);
+  };
+  const checkLatestForWrite = item => {
+    observe(item);
+    if (item.observedLatest !== null && semver.lt(item.version, item.observedLatest)) {
+      fail(`Refusing to move ${item.name} latest backward from ${item.observedLatest} to ${item.version}`);
     }
   };
 
@@ -303,8 +301,12 @@ async function promote(args) {
       }
     }
     // Preflight the entire batch before the first write. The workflow serializes promotion jobs.
-    for (const item of packages) observe(item);
+    for (const item of packages) checkLatestForWrite(item);
+    report.stage = 'latest-update';
     for (const item of packages) {
+      if (item.status === 'confirmed') continue;
+      // An external writer can move a later package while we are updating an earlier one.
+      checkLatestForWrite(item);
       if (item.status === 'confirmed') continue;
       const candidate = candidateKey(item.name, item.version);
       item.status = 'unknown';
@@ -321,6 +323,14 @@ async function promote(args) {
       }
       if (writeError) fail(writeError);
       if (item.status !== 'confirmed') fail(`npm latest did not reach ${candidate} after promotion`);
+    }
+    report.stage = 'latest-final-verification';
+    for (const item of packages) item.status = 'unknown';
+    saveReport();
+    for (const item of packages) observe(item);
+    const changed = packages.find(item => item.status !== 'confirmed');
+    if (changed) {
+      fail(`npm latest changed before promotion completed for ${candidateKey(changed.name, changed.version)}`);
     }
     report.status = 'complete';
     saveReport();

@@ -200,17 +200,21 @@ and verifies the archived manifest and tarballs in a separate read-only job.
   job can continue only with the same source and matching bytes.
 - If promotion fails partway through, check
   `release-promotion-<attempt>` and the job log. The report identifies
-  the candidate SHA, original preflight digest, and exact packages.
+  the failing stage, candidate SHA, original preflight digest, and exact
+  packages. When the candidate evidence is valid, a failed registry
+  digest check records the attempt before any tags are changed.
   A package can be `confirmed` at its target, `pending` at another
   version or with no tag, or `unknown` when the readback could not be
   verified. A readback failure can leave the last observed version in
   the report. Package tags can briefly differ while a release is incomplete.
 - Use **Re-run failed jobs** in the original run to resume promotion
   with its preflight artifact, outcomes, and host evidence. The retry
-  checks all new packages before writing, skips packages already at
-  the target, and verifies each remaining update. A higher `latest`,
-  mismatched digest, or missing evidence blocks promotion. GitHub
-  Release stays gated until a successful attempt confirms every package.
+  checks all new packages before writing, rechecks each pending package
+  immediately before changing its tag, and skips packages already at the
+  target. The final check reads every new package again. Digest and tag
+  checks use separate empty npm caches so an unreachable registry stops
+  promotion. GitHub Release stays gated until a successful attempt
+  confirms every package at its target.
 - After promotion, a GitHub Release failure can be retried in the same
   run. An existing public Release for the same tag is accepted once the
   candidate checks pass. A moved tag, changed candidate bytes, or a
@@ -236,10 +240,12 @@ package versions and records a concrete `devices` result for each host.
 The `npm-candidate-publication` lock spans preflight, upload, promotion
 and GitHub Release publication. Promotion also retains its own serial
 group and checks all new versions against their current `latest` before
-the first dist-tag write. Independently published plugin tags are left
-alone. A version uploaded to `next` can be installed explicitly while
-post-upload validation is pending. Repository and registry permissions
-govern writes outside this controlled workflow.
+the first dist-tag write. The Actions lock covers this workflow's writers.
+External writes can still interleave with a registry read and tag update.
+npm applies each package's tag update separately and provides no transaction
+across the batch. Independently published plugin tags are left alone. A
+version uploaded to `next` can be installed explicitly while post-upload
+validation is pending.
 
 ## Repository guardrails
 
