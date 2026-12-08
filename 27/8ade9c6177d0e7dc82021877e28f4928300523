@@ -1,0 +1,32 @@
+tests/auth/browser-login.test.ts
+  s_3183b13a595c62::t_b24ffae5d13677 44,119
+src/commands/auth.ts
+  s_3183b13a595c62::t_94b808d662c822 18,126-127,136,138-145,148,151-155,158,422-425,428-432
+src/auth/browser-login.ts
+  s_3183b13a595c62::t_b24ffae5d13677 16,50
+src/mcp/local-authorization.ts
+  s_3183b13a595c62::t_94b808d662c822 18,98-99
+  s_3183b13a595c62::t_b24ffae5d13677 100,132
+tests/mcp/local-authorization.test.ts
+  s_3183b13a595c62::t_b24ffae5d13677 2,209-235,327
+  s_3183b13a595c62::t_aec5dac87ce232 243,258-300,314-326,328
+  s_3183b13a595c62::t_98df33a153a548 329-330
+src/auth/oauth-callback.ts
+  s_3183b13a595c62::t_b24ffae5d13677 27-28,101,171,203-209
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "278ade9c6177d0e7dc82021877e28f4928300523",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
