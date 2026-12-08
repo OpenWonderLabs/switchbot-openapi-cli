@@ -1,0 +1,59 @@
+src/credentials/backends/macos.ts
+  s_3183b13a595c62::t_55dd7d77942d89 18-19,63,72-77,109-114,126,128-129
+tests/credentials/write.test.ts
+  s_3183b13a595c62::t_d02b871f9d00c8 93-97
+  s_3183b13a595c62::t_c8ea8308845203 91-92,98-112
+  s_3183b13a595c62::t_4db7782925e547 6,90
+src/credentials/keychain.ts
+  s_3183b13a595c62::t_5ebfe4249483be 59,65-70
+  s_3183b13a595c62::t_d9d1d66d78a51e 71-72
+src/credentials/write.ts
+  s_3183b13a595c62::t_39fce3f0c2d6d6 7,9-10,107-135
+  s_3183b13a595c62::t_4ebc6bef401f1e 22-23,29,36-37,44,51,67-68,74
+  s_3183b13a595c62::t_d02b871f9d00c8 32
+  s_3183b13a595c62::t_32bcc53749bb65 18-21,24-28,30-31,33-35,38-43,45-50,52-61,66,75-76
+  s_3183b13a595c62::t_d53d1ef89f9887 136
+src/credentials/backends/windows.ts
+  s_3183b13a595c62::t_55dd7d77942d89 23-24,70-74,172,177-182,211-216,228,230-231
+src/auth/save-login.ts
+  s_3183b13a595c62::t_39fce3f0c2d6d6 3,6-8,14,17,21,23,25,33,55,57,63,69-70
+docs/host-compatibility.md
+  s_3183b13a595c62::t_4ebc6bef401f1e 96-116
+src/commands/auth.ts
+  s_3183b13a595c62::t_39fce3f0c2d6d6 32,235,273,325,353
+src/credentials/backends/linux.ts
+  s_3183b13a595c62::t_55dd7d77942d89 16-17,67,75-80,113-118,130,132-133
+tests/mcp/local-authorization.test.ts
+  s_3183b13a595c62::t_c8ea8308845203 15,211-274
+  s_3183b13a595c62::t_97ee5afece0ae0 275
+src/install/default-steps.ts
+  s_3183b13a595c62::t_32bcc53749bb65 26-27,29,52-53,115,117-120,128-129,133-136,140-141
+src/commands/uninstall.ts
+  s_3183b13a595c62::t_39fce3f0c2d6d6 27,168
+tests/commands/config.test.ts
+  s_3183b13a595c62::t_c8ea8308845203 26,54-72
+tests/commands/auth.test.ts
+  s_3183b13a595c62::t_4db7782925e547 449-451,655-689
+  s_3183b13a595c62::t_064852345b5871 690-691
+src/credentials/backends/native-mutation.ts
+  s_3183b13a595c62::t_5ebfe4249483be 1-45
+src/commands/config.ts
+  s_3183b13a595c62::t_39fce3f0c2d6d6 11,261-262,271-273
+  s_3183b13a595c62::t_4ebc6bef401f1e 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9ba59d5891e2de54bbbee2ce31aa8e7324a4475d",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
