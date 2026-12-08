@@ -1,0 +1,49 @@
+src/auth/oauth-callback.ts
+  s_3183b13a595c62::t_fd71051e20794d 13-14,68-69,75
+docs/host-compatibility.md
+  s_3183b13a595c62::t_fd71051e20794d 90-94
+tests/fixtures/qr-authorization/page.mjs
+  s_3183b13a595c62::t_fd71051e20794d 21
+src/auth/constants.ts
+  s_3183b13a595c62::t_e576838387d910 45-47
+README.md
+  s_3183b13a595c62::t_515b3e5a217d9a 262
+  s_3183b13a595c62::t_fd71051e20794d 263-265
+tests/auth/qr-simulation.test.ts
+  s_3183b13a595c62::t_fd71051e20794d 52
+tests/fixtures/qr-authorization/browser.mjs
+  s_3183b13a595c62::t_fd71051e20794d 29
+src/commands/auth.ts
+  s_3183b13a595c62::t_fd71051e20794d 132-133
+  s_3183b13a595c62::t_e576838387d910 23,30,126-131,134-153,409,413-414,417,470
+tests/mcp/local-authorization.test.ts
+  s_3183b13a595c62::t_83e28e84d66341 12-14,19,86,89-94,96-97,102,117-125,127-192,194-207,223-229
+  s_3183b13a595c62::t_515b3e5a217d9a 5-6,116,126,193,208-222,230-262
+  s_3183b13a595c62::t_058d12d7937e15 263
+src/utils/help-json.ts
+  s_3183b13a595c62::t_e576838387d910 86-90,92,95,111,116
+src/auth/browser-login.ts
+  s_3183b13a595c62::t_fd71051e20794d 87,96-99,157,163
+src/mcp/local-authorization.ts
+  s_3183b13a595c62::t_fd71051e20794d 16-17,19-20,87,97-98,121-123
+docs/local-qr-simulation.md
+  s_3183b13a595c62::t_fd71051e20794d 20-23
+tests/fixtures/qr-authorization/provider.mjs
+  s_3183b13a595c62::t_fd71051e20794d 172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a1fa3ca278c000a33dd37313f1ebd13674352a2a",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
