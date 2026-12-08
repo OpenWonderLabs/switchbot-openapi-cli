@@ -1,0 +1,91 @@
+src/credentials/backends/windows.ts
+  s_3183b13a595c62::t_b034ac0f6b39dd 120-121,129-130,150,152,154,162-163,166,169-170,215-217
+  s_3183b13a595c62::t_5aee12a6481b0e 153
+src/commands/auth.ts
+  s_3183b13a595c62::t_3e6676faa7115e 21,32-33,134,311,316-330,332,335,340,343-348,367-368
+  s_3183b13a595c62::t_fe92887b59614a 369-370
+src/lib/request-context.ts
+  s_3183b13a595c62::t_10785f9ea7e9bf 10-13,15
+docs/host-compatibility.md
+  s_3183b13a595c62::t_5aee12a6481b0e 84,92-97
+  s_3183b13a595c62::t_447043e68c5734 85-86
+src/credentials/backends/file.ts
+  s_3183b13a595c62::t_5aee12a6481b0e 21,67
+  s_3183b13a595c62::t_6dad1af2cac97d 44,53
+packages/openclaw-skill/tests/start.test.js
+  s_3183b13a595c62::t_1d97c6c4afd875 116-126
+src/config.ts
+  s_3183b13a595c62::t_6dad1af2cac97d 6,10-12,53
+src/credentials/scope.ts
+  s_3183b13a595c62::t_eb47b9656bfab5 68-69
+  s_3183b13a595c62::t_10785f9ea7e9bf 6,19,39-43,45-50,53,79-81,83
+  s_3183b13a595c62::t_4ff1571bd36df3 75,82,84,86,91
+  s_3183b13a595c62::t_6dad1af2cac97d 7,12-13,21-27,44,51-52,54,65-67,76-78,87
+  s_3183b13a595c62::t_8f9bfcc9e2651d 20
+tests/credentials/write.test.ts
+  s_3183b13a595c62::t_055a9e19a41742 1-47,52-70
+  s_3183b13a595c62::t_b2c9ba38fd2569 48-51,71-88
+src/index.ts
+  s_3183b13a595c62::t_6e6f8b293b76e8 19-21
+src/credentials/backends/macos.ts
+  s_3183b13a595c62::t_b034ac0f6b39dd 33-34,36,54,56-57,61,68-69,117-119
+src/credentials/keychain.ts
+  s_3183b13a595c62::t_181097f9b33448 58,96-98,107,110,113,117
+tests/config.test.ts
+  s_3183b13a595c62::t_1d97c6c4afd875 29
+tests/mcp/local-authorization.test.ts
+  s_3183b13a595c62::t_1d97c6c4afd875 147-209,378-385,390
+  s_3183b13a595c62::t_b2c9ba38fd2569 14,273-300,393-400,402-426
+  s_3183b13a595c62::t_eb47b9656bfab5 401
+src/credentials/write.ts
+  s_3183b13a595c62::t_5aee12a6481b0e 51-54,56-66
+  s_3183b13a595c62::t_6dad1af2cac97d 8,12,16,18-22,24-37,40,82
+  s_3183b13a595c62::t_4ff1571bd36df3 44,48,67-69,73-78
+  s_3183b13a595c62::t_14fcf7d0e36213 79-81
+packages/openclaw-skill/bin/start.js
+  s_3183b13a595c62::t_6e6f8b293b76e8 22-28
+  s_3183b13a595c62::t_5aee12a6481b0e 29-32
+tests/commands/auth.test.ts
+  s_3183b13a595c62::t_4be2c71792c755 16-19,275,291,305,318,338,344,354,378,398,409,417,439-446,450-472,474,580,592-593,607
+  s_3183b13a595c62::t_055a9e19a41742 39,447-449
+  s_3183b13a595c62::t_10785f9ea7e9bf 473
+  s_3183b13a595c62::t_a39f4a1c29064b 475
+src/auth/save-login.ts
+  s_3183b13a595c62::t_181097f9b33448 4,12-16,23,27,30-34,52-55
+  s_3183b13a595c62::t_5aee12a6481b0e 6,67-72,74
+  s_3183b13a595c62::t_4ff1571bd36df3 21-22
+src/credentials/read.ts
+  s_3183b13a595c62::t_181097f9b33448 1-25
+tests/lib/devices.test.ts
+  s_3183b13a595c62::t_f95be1fcc50d68 90-91
+src/credentials/paths.ts
+  s_3183b13a595c62::t_5aee12a6481b0e 20-28
+  s_3183b13a595c62::t_6dad1af2cac97d 1-19,29-31
+src/mcp/local-authorization.ts
+  s_3183b13a595c62::t_181097f9b33448 101,167
+tests/install/default-steps.test.ts
+  s_3183b13a595c62::t_1d97c6c4afd875 17-19,26,38,143-180
+src/commands/mcp.ts
+  s_3183b13a595c62::t_6e6f8b293b76e8 2740,2743-2749
+src/install/default-steps.ts
+  s_3183b13a595c62::t_4ff1571bd36df3 27,52,114-116,123-124,135-137,144
+  s_3183b13a595c62::t_5aee12a6481b0e 28,118-122
+src/credentials/backends/linux.ts
+  s_3183b13a595c62::t_b034ac0f6b39dd 31-32,34,52,54-55,60-61,65,71-72,121-123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0c1768e97794a8433ae66f6cedb64abb96f20905",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
