@@ -1,0 +1,62 @@
+tests/fixtures/qr-authorization/provider.mjs
+  s_3183b13a595c62::t_f215341c660598 30,33-35,39,71,85-91
+  s_3183b13a595c62::t_36ef70739e60a4 136-143
+  s_3183b13a595c62::t_fc1fec3308f6a9 160-161
+  s_3183b13a595c62::t_04dab1092f8a29 1-29,31-32,36-38,40-70,72-84,92-135,144-159,162-203
+src/commands/auth.ts
+  s_3183b13a595c62::t_074de59dd06ecb 28,138,412
+  s_3183b13a595c62::t_2a7e8ac2c03c58 393-395
+src/auth/save-login.ts
+  s_3183b13a595c62::t_074de59dd06ecb 42,46
+tests/auth/qr-simulation.test.ts
+  s_3183b13a595c62::t_5e0f3061cce389 1-3,6-112,117,119-132,150
+  s_3183b13a595c62::t_36ef70739e60a4 4-5,133-149
+  s_3183b13a595c62::t_fc1fec3308f6a9 113-116,118
+tests/fixtures/qr-authorization/browser.mjs
+  s_3183b13a595c62::t_2a7e8ac2c03c58 1-54
+src/mcp/local-authorization.ts
+  s_3183b13a595c62::t_fc1fec3308f6a9 25,70-71,112
+  s_3183b13a595c62::t_074de59dd06ecb 4,12,14,35,92,95,106,114,118,126-129,136,149
+  s_3183b13a595c62::t_c3193eb737c345 72-73
+src/commands/mcp.ts
+  s_3183b13a595c62::t_074de59dd06ecb 11,2644,2752
+src/program-builder.ts
+  s_3183b13a595c62::t_074de59dd06ecb 27,72,120,133
+tests/fixtures/qr-authorization/page.mjs
+  s_3183b13a595c62::t_f215341c660598 54
+  s_3183b13a595c62::t_04dab1092f8a29 1-53,55-71
+src/auth/browser-login.ts
+  s_3183b13a595c62::t_074de59dd06ecb 7,9-12,15-26,35,77-79,82,95,151,156
+  s_3183b13a595c62::t_fc1fec3308f6a9 13-14,83,93,96
+  s_3183b13a595c62::t_04dab1092f8a29 106
+tests/fixtures/qr-authorization/client.mjs
+  s_3183b13a595c62::t_5e0f3061cce389 1-2,6-22,28-34,36-46,51,59-78
+  s_3183b13a595c62::t_2a7e8ac2c03c58 3-5,23-27,35,47-50,52-58
+tests/fixtures/qr-authorization/launch.mjs
+  s_3183b13a595c62::t_2a7e8ac2c03c58 19
+  s_3183b13a595c62::t_36ef70739e60a4 20,27,30-37,64
+  s_3183b13a595c62::t_f215341c660598 1-18,21-26,28-29,38-63,65-72
+docs/local-qr-simulation.md
+  s_3183b13a595c62::t_218a9d21d9805e 1-34,41-52
+  s_3183b13a595c62::t_b8f9249df300f6 35-40
+package-lock.json
+  s_3183b13a595c62::t_bec1e85eef43a6 11,39,41-43,1717-1726,1816-1858,2050-2059,2177-2183,2581-2594,2692-2701,3261-3267,3305-3317,4286-4324,4362-4371,4494-4516,4610-4627,4701-4710,4721-4727,4957-4963,6587-6593,6808-6814,6830-6866
+package.json
+  s_3183b13a595c62::t_c99f9c03bc2c9b 97,99-101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1bf660bd94221965a7e0045db5a0baf3391cf5d2",
+  "prompts": {},
+  "sessions": {
+    "s_3183b13a595c62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a230cb-bb16-7dd2-a0e5-011a2a37fded",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
