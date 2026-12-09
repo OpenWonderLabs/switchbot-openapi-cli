@@ -1,0 +1,58 @@
+tests/auth/app-qr-page.test.ts
+  s_cd5d0320e21c1a::t_cc9aba185b632c 116-117
+  s_cd5d0320e21c1a::t_f5e6c563f329bf 33,49-59,83-84,86,118-120,123,126
+  s_cd5d0320e21c1a::t_73c928502dd6e0 127-153
+  s_cd5d0320e21c1a::t_8ba851f5d6c339 82
+  s_cd5d0320e21c1a::t_37210c2907bfe1 1-32,34-48,60-81,85,87-115,121-122,124-125
+docs/direct-app-qr-verification.md
+  s_cd5d0320e21c1a::t_429c6f613c864b 11-13
+README.md
+  s_cd5d0320e21c1a::t_041d57eacdf487 8,537
+tests/mcp/local-authorization.test.ts
+  s_cd5d0320e21c1a::t_5cb0f30218ce51 173,211,274,432,448,504,535,542,557,564,587,611,625,640,654,669
+src/auth/app-qr.ts
+  s_cd5d0320e21c1a::t_c1a092f77447f4 116,159
+tests/fixtures/qr-authorization/direct-launch.mjs
+  s_cd5d0320e21c1a::t_c1a092f77447f4 17-18,64
+  s_cd5d0320e21c1a::t_37210c2907bfe1 43,52-55
+docs/direct-app-qr-qa-retest.md
+  s_cd5d0320e21c1a::t_041d57eacdf487 65-67
+  s_cd5d0320e21c1a::t_429c6f613c864b 1-64,70-86,91-95,101-117
+  s_cd5d0320e21c1a::t_83521ba8c7b9b5 68-69,87-90,96-100
+src/mcp/local-authorization.ts
+  s_cd5d0320e21c1a::t_f5e6c563f329bf 72-73
+  s_cd5d0320e21c1a::t_1e140cb0bee0eb 11,13,16,49-50,54,56-57,59-70,74-78,93,100,105,257
+tests/auth/app-qr-wire.test.ts
+  s_cd5d0320e21c1a::t_c1a092f77447f4 15,47
+  s_cd5d0320e21c1a::t_f5e6c563f329bf 116-118,120-160
+  s_cd5d0320e21c1a::t_37210c2907bfe1 103-115,119,161-164
+tests/fixtures/qr-authorization/direct-browser.mjs
+  s_cd5d0320e21c1a::t_a702fa2cb210e1 68
+tests/fixtures/qr-authorization/direct-client.mjs
+  s_cd5d0320e21c1a::t_c1a092f77447f4 21-31,33,69,83
+src/auth/app-qr-local.ts
+  s_cd5d0320e21c1a::t_c1a092f77447f4 171,176-178,192,211-212,216,236
+  s_cd5d0320e21c1a::t_00ce60aaf3331e 106
+  s_cd5d0320e21c1a::t_1e140cb0bee0eb 8,93-105,107,111
+  s_cd5d0320e21c1a::t_cc9aba185b632c 174
+tests/auth/app-qr.test.ts
+  s_cd5d0320e21c1a::t_a702fa2cb210e1 67-80
+docs/direct-app-qr.md
+  s_cd5d0320e21c1a::t_429c6f613c864b 43-49,84-92,151,166-171
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7fe3891ebb2c4594725acdaceeca124154c92272",
+  "prompts": {},
+  "sessions": {
+    "s_cd5d0320e21c1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2598d-f0e5-79b1-a3fe-ffb958a18386",
+        "model": "gpt-6-astra"
+      },
+      "human_author": null
+    }
+  }
+}
