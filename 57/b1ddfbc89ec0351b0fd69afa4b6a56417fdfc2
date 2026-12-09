@@ -1,0 +1,97 @@
+src/commands/auth.ts
+  s_cd5d0320e21c1a::t_c780ebfc7c6468 437
+  s_cd5d0320e21c1a::t_cdfb06dcd94322 21,37-38,424-427,433,435-436,438-465,477-482,484-487
+  s_cd5d0320e21c1a::t_a9737fe7b65d9a 466-476,483
+packages/codex-plugin/README.md
+  s_cd5d0320e21c1a::t_668e158516ed8e 74-84
+tests/fixtures/qr-authorization/direct-client.mjs
+  s_cd5d0320e21c1a::t_4666375e506864 1-88
+src/auth/qrcode.d.ts
+  s_cd5d0320e21c1a::t_d5009d7eb867fc 1-7
+tests/auth/app-qr.test.ts
+  s_cd5d0320e21c1a::t_25fd40f4e42ba9 1-5,7-179
+  s_cd5d0320e21c1a::t_d38208255d4f9d 6,189-202
+  s_cd5d0320e21c1a::t_61daf91034b2a5 180-188,203-204
+tests/fixtures/qr-authorization/direct-browser.mjs
+  s_cd5d0320e21c1a::t_c3db97e234ba8f 1-76
+src/auth/app-qr-provider.ts
+  s_cd5d0320e21c1a::t_d5009d7eb867fc 1-49
+packages/codex-plugin/skills/switchbot/SKILL.md
+  s_cd5d0320e21c1a::t_36c578e0074797 3,116-151
+tests/fixtures/qr-authorization/provider.mjs
+  s_cd5d0320e21c1a::t_f1147765b91755 92,121,125-128,137-155,159-193,209-210
+  s_cd5d0320e21c1a::t_61daf91034b2a5 68
+packages/claude-code-plugin/README.md
+  s_cd5d0320e21c1a::t_668e158516ed8e 64-74
+src/mcp/local-authorization.ts
+  s_cd5d0320e21c1a::t_f1147765b91755 13-15,47,84,240
+  s_cd5d0320e21c1a::t_a9737fe7b65d9a 27-28,109
+  s_cd5d0320e21c1a::t_92f14e5da8b763 11-12,46,53,76-77,85-108,110-112,221,225-232,235-239,241,243,246,250
+  s_cd5d0320e21c1a::t_c3db97e234ba8f 245
+tests/fixtures/qr-authorization/direct-launch.mjs
+  s_cd5d0320e21c1a::t_fda6183aa05a9c 51
+  s_cd5d0320e21c1a::t_f1147765b91755 1-50,52-61
+tests/auth/app-qr-provider.test.ts
+  s_cd5d0320e21c1a::t_c780ebfc7c6468 1-59
+docs/host-compatibility.md
+  s_cd5d0320e21c1a::t_8b34d1ff6a8cdc 140-151
+packages/codex-plugin/plugins/switchbot/skills/switchbot/SKILL.md
+  s_cd5d0320e21c1a::t_36c578e0074797 3,116-151
+src/commands/mcp.ts
+  s_cd5d0320e21c1a::t_92f14e5da8b763 2728,2742,2744-2746,2761
+tests/fixtures/qr-authorization/direct-hosts.mjs
+  s_cd5d0320e21c1a::t_6de2ce6c5aa030 1-41,43-90
+  s_cd5d0320e21c1a::t_b6174a9c08f419 42
+src/auth/app-qr-local.ts
+  s_cd5d0320e21c1a::t_cdfb06dcd94322 199,242
+  s_cd5d0320e21c1a::t_fda6183aa05a9c 225-226
+  s_cd5d0320e21c1a::t_4851b07e8055d1 1-180,188-198,200-224,227-241,243-256
+  s_cd5d0320e21c1a::t_a9737fe7b65d9a 181-187
+tests/auth/app-qr-wire.test.ts
+  s_cd5d0320e21c1a::t_8b34d1ff6a8cdc 2-3,7,135-153
+  s_cd5d0320e21c1a::t_5ecaf1c860b119 6,9-11
+  s_cd5d0320e21c1a::t_4666375e506864 1,4-5,8,12-33,35-109,111-119
+  s_cd5d0320e21c1a::t_fda6183aa05a9c 155-172
+  s_cd5d0320e21c1a::t_c780ebfc7c6468 110
+  s_cd5d0320e21c1a::t_61daf91034b2a5 34,120-134,154
+tests/contracts/required-cases.json
+  s_cd5d0320e21c1a::t_c3db97e234ba8f 2-5
+README.md
+  s_cd5d0320e21c1a::t_668e158516ed8e 266-273
+  s_cd5d0320e21c1a::t_f4fb948d096b71 8,537
+src/auth/browser-login.ts
+  s_cd5d0320e21c1a::t_d5009d7eb867fc 8,24-25
+src/auth/app-qr.ts
+  s_cd5d0320e21c1a::t_fda6183aa05a9c 47,101-104,123
+  s_cd5d0320e21c1a::t_7c0e0f7f1ef36e 46,54-58,203,205,212-213
+  s_cd5d0320e21c1a::t_d5009d7eb867fc 1-45,48-53,59-75,77-81,86-87,91-100,105-120,129-197,199-201,204,206-211,214-237
+  s_cd5d0320e21c1a::t_cdfb06dcd94322 76,121-122
+  s_cd5d0320e21c1a::t_d38208255d4f9d 82-85,124-128
+  s_cd5d0320e21c1a::t_c780ebfc7c6468 88-90,198,202
+tests/contracts/qr-authorization.test.ts
+  s_cd5d0320e21c1a::t_c3db97e234ba8f 1-37
+packages/claude-code-plugin/plugins/switchbot/skills/switchbot/SKILL.md
+  s_cd5d0320e21c1a::t_36c578e0074797 3,122-157
+docs/direct-app-qr.md
+  s_cd5d0320e21c1a::t_8b34d1ff6a8cdc 138,147-149
+  s_cd5d0320e21c1a::t_fda6183aa05a9c 61-65
+  s_cd5d0320e21c1a::t_668e158516ed8e 1-60,66-137,139-146,150
+docs/direct-app-qr-verification.md
+  s_cd5d0320e21c1a::t_f4fb948d096b71 1-104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "57b1ddfbc89ec0351b0fd69afa4b6a56417fdfc2",
+  "prompts": {},
+  "sessions": {
+    "s_cd5d0320e21c1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2598d-f0e5-79b1-a3fe-ffb958a18386",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
