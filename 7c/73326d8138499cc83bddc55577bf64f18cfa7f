@@ -1,0 +1,42 @@
+tests/fixtures/install/packed-rollback.mjs
+  s_1a215a8516e2b5::t_3a83b61cd6892b 1-87,89-113,115-116,122,124,127-136
+  s_1a215a8516e2b5::t_fe28efae847a7f 88
+  s_1a215a8516e2b5::t_4e7d829d836b11 114,117-121,123,125-126
+tests/fixtures/install/host-stub.mjs
+  s_1a215a8516e2b5::t_3a83b61cd6892b 1-61
+tests/install/codex-checks.test.ts
+  s_1a215a8516e2b5::t_2a399e336bb858 1252,1351-1353,1355,1362
+src/install/default-steps.ts
+  s_1a215a8516e2b5::t_6d250d43c08bfa 18,57,60-61,69-100,196,209,275-277,282-283,291,295-296,311-318,321,325-327,329,404,408-409,413-428
+README.md
+  s_1a215a8516e2b5::t_82cd8df326fc6c 8,545
+src/install/codex-checks.ts
+  s_1a215a8516e2b5::t_6d250d43c08bfa 23-24,694
+tests/fixtures/qr-authorization/packed-terminal.mjs
+  s_1a215a8516e2b5::t_d7eacf91fa9cc4 70-121,123
+tests/install/rollback.test.ts
+  s_1a215a8516e2b5::t_9eccfb31e9eedb 1-32,34-46,48-52,54-58,60-90,100-157
+  s_1a215a8516e2b5::t_fe28efae847a7f 33
+  s_1a215a8516e2b5::t_2a399e336bb858 47,53,59,91-99
+src/commands/install.ts
+  s_1a215a8516e2b5::t_d7eacf91fa9cc4 309
+docs/terminal-qr-install-rollback-retest.md
+  s_1a215a8516e2b5::t_7770b05ae847d6 1-63,65-82,85-143
+  s_1a215a8516e2b5::t_eced91d8e27dca 64,83-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7c73326d8138499cc83bddc55577bf64f18cfa7f",
+  "prompts": {},
+  "sessions": {
+    "s_1a215a8516e2b5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a2c-517c-7162-8a19-5a9f2b1808f5",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
