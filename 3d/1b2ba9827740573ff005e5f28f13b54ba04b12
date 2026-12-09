@@ -1,0 +1,106 @@
+src/commands/claude-code.ts
+  s_1a215a8516e2b5::t_cb28bf61433f42 2-3,146-151,155-165,209,246,256,262,317
+src/program-builder.ts
+  s_1a215a8516e2b5::t_cb28bf61433f42 134,141-142
+docs/host-compatibility.md
+  s_1a215a8516e2b5::t_f6ac6efb0137f1 143-147
+src/auth/app-qr-login.ts
+  s_1a215a8516e2b5::t_f7c3823df3ac41 103-109,111,120
+  s_1a215a8516e2b5::t_e4e3b5d8e0c4b6 20-21,32,37,39-48,53,72-82,114
+  s_1a215a8516e2b5::t_ce8b4d24ff2d2b 1-19,22-31,33-36,38,49-52,54-71,83-102,110,112-113,115-119,121-122
+tests/fixtures/qr-authorization/direct-browser.mjs
+  s_1a215a8516e2b5::t_53174ad9ee0b1b 41-43,73-75
+tests/auth/app-qr-wire.test.ts
+  s_1a215a8516e2b5::t_53174ad9ee0b1b 80,87-90,222,228-229,235-236
+src/commands/auth.ts
+  s_1a215a8516e2b5::t_ce8b4d24ff2d2b 36-37,423,442-444,447,449-452
+  s_1a215a8516e2b5::t_2d826a5254cb5a 421,448
+README.md
+  s_1a215a8516e2b5::t_83a51bf94bb862 545
+  s_1a215a8516e2b5::t_f6ac6efb0137f1 274-281
+docs/direct-app-qr.md
+  s_1a215a8516e2b5::t_83a51bf94bb862 197,212-220
+  s_1a215a8516e2b5::t_ad0ac0b0c7b8b6 15,30-35,61,67-68,76-113,192,203-204
+  s_1a215a8516e2b5::t_cab428ba9ba22e 227-228
+  s_1a215a8516e2b5::t_f6ac6efb0137f1 36-37
+  s_1a215a8516e2b5::t_7b49eea037e862 221
+packages/codex-plugin/plugins/switchbot/skills/switchbot/SKILL.md
+  s_1a215a8516e2b5::t_31939f15fa8f2b 132-134,143-148,152-164
+  s_1a215a8516e2b5::t_fe97223bba9f02 165
+tests/install/qr-install.test.ts
+  s_1a215a8516e2b5::t_f04526b51dce6b 1-98
+  s_1a215a8516e2b5::t_e0d9a89a8474a2 99-123
+packages/claude-code-plugin/README.md
+  s_1a215a8516e2b5::t_f6ac6efb0137f1 66-68,75-83
+  s_1a215a8516e2b5::t_7304a70739b5ba 84
+src/commands/mcp.ts
+  s_1a215a8516e2b5::t_53174ad9ee0b1b 2728
+tests/fixtures/qr-authorization/packed-terminal.mjs
+  s_1a215a8516e2b5::t_c747ae9cd7c379 1-75
+src/commands/install.ts
+  s_1a215a8516e2b5::t_47846f312235d6 278
+  s_1a215a8516e2b5::t_cb28bf61433f42 39-41,52,137,144,182-184,218-229,231,234
+  s_1a215a8516e2b5::t_2d826a5254cb5a 36,145
+packages/codex-plugin/README.md
+  s_1a215a8516e2b5::t_f6ac6efb0137f1 77-78,81,85-93
+  s_1a215a8516e2b5::t_dfe4e3f42678e3 94
+packages/claude-code-plugin/plugins/switchbot/skills/switchbot/SKILL.md
+  s_1a215a8516e2b5::t_31939f15fa8f2b 138-140,149-154,158-170
+  s_1a215a8516e2b5::t_dd66f967d70e81 171
+src/install/qr-auth.ts
+  s_1a215a8516e2b5::t_ce8b4d24ff2d2b 1-17
+scripts/smoke-pack-install.mjs
+  s_1a215a8516e2b5::t_f6ac6efb0137f1 2,50,56,62,73-103
+  s_1a215a8516e2b5::t_a820e9c3cb22ca 104
+docs/terminal-qr-install-verification.md
+  s_1a215a8516e2b5::t_cab428ba9ba22e 58,119
+  s_1a215a8516e2b5::t_0ed9279a68fe9f 120
+  s_1a215a8516e2b5::t_83a51bf94bb862 1-30,32-57,59-62,64-118,121-136
+  s_1a215a8516e2b5::t_f7c3823df3ac41 31,63
+src/commands/codex.ts
+  s_1a215a8516e2b5::t_cb28bf61433f42 20-21,445-446,588-598,679,686,696,742-743,796,802
+tests/fixtures/qr-authorization/terminal-pty.py
+  s_1a215a8516e2b5::t_e4e3b5d8e0c4b6 14
+  s_1a215a8516e2b5::t_17c6b93fc0b841 1-13,15-44
+tests/fixtures/qr-authorization/terminal.mjs
+  s_1a215a8516e2b5::t_a222bf56a03526 1-7,9-26,28,30,47-54,56-63
+  s_1a215a8516e2b5::t_29ddb0bd2245b0 27,29,31-46,55
+  s_1a215a8516e2b5::t_e4e3b5d8e0c4b6 8
+packages/codex-plugin/skills/switchbot/SKILL.md
+  s_1a215a8516e2b5::t_31939f15fa8f2b 132-134,143-148,152-164
+  s_1a215a8516e2b5::t_1c1e27d73e0b2c 165
+tests/fixtures/qr-authorization/direct-launch.mjs
+  s_1a215a8516e2b5::t_5224c63cdaf76d 8-9,40-49
+  s_1a215a8516e2b5::t_f7c3823df3ac41 73-83
+  s_1a215a8516e2b5::t_c747ae9cd7c379 6,71,113-123
+  s_1a215a8516e2b5::t_e0d9a89a8474a2 50-70,98
+  s_1a215a8516e2b5::t_53174ad9ee0b1b 102
+  s_1a215a8516e2b5::t_fe05c9aab40b10 20,91-92
+tests/auth/app-qr-terminal.test.ts
+  s_1a215a8516e2b5::t_fe05c9aab40b10 39,58
+  s_1a215a8516e2b5::t_e4e3b5d8e0c4b6 43-57,59-61
+  s_1a215a8516e2b5::t_f7c3823df3ac41 98,102
+  s_1a215a8516e2b5::t_f04526b51dce6b 106
+  s_1a215a8516e2b5::t_a222bf56a03526 1-38,40-42,62-97,99-101,103-105,107-118
+  s_1a215a8516e2b5::t_e0d9a89a8474a2 119-150
+tests/auth/app-qr-page.test.ts
+  s_1a215a8516e2b5::t_53174ad9ee0b1b 99-100
+src/mcp/local-authorization.ts
+  s_1a215a8516e2b5::t_53174ad9ee0b1b 25,28,111-113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3d1b2ba9827740573ff005e5f28f13b54ba04b12",
+  "prompts": {},
+  "sessions": {
+    "s_1a215a8516e2b5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a2c-517c-7162-8a19-5a9f2b1808f5",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
