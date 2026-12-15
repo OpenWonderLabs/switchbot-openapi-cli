@@ -1,0 +1,21 @@
+tests/credentials/keychain.test.ts
+  s_bf8799a98bc1f4::t_87e76e5e47e55d 1-5,14-49,93,96-97,99-141,144-146,148-151,154-177
+  s_bf8799a98bc1f4::t_c9634f05e8e497 142-143,152-153
+  s_bf8799a98bc1f4::t_71e84263dd8025 147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1565a883dd22cbc7950ab7eb892a621eb7a7da68",
+  "prompts": {},
+  "sessions": {
+    "s_bf8799a98bc1f4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27966-b88b-7f13-9834-114acc1c303f",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
