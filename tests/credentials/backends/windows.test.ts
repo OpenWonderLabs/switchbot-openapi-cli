@@ -122,7 +122,6 @@ describe('Windows backend — set', () => {
     const [, tokenArgs, tokenOpts] = spawnMock.mock.calls[2] as [string, string[], { env: NodeJS.ProcessEnv }];
     expect(tokenOpts.env.SWITCHBOT_CRED_VALUE).toBe('tok123');
     expect(tokenOpts.env.SWITCHBOT_CRED_TARGET).toBe('com.openclaw.switchbot:prod:token');
-    expect(tokenOpts.env.SWITCHBOT_CRED_USER).toBe('prod:token');
     // ensure no credential value was leaked to argv
     expect(tokenArgs.some((a) => a.includes('tok123'))).toBe(false);
 

@@ -80,9 +80,28 @@ $password = [System.Text.Encoding]::Unicode.GetString($bytes)
 [Console]::Out.Write([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($password)))
 `;
 
-const PS_SET = `${PS_HEADER}
-$target = $env:SWITCHBOT_CRED_TARGET
-$user = $env:SWITCHBOT_CRED_USER
+// CredRead accepts case aliases, but writing a different spelling can leave
+// the old entry readable. Reuse the stored target (including legacy casing)
+// in the same helper invocation for updates, rollback and deletion.
+const PS_MUTATION = `${PS_HEADER}
+$requested = $env:SWITCHBOT_CRED_TARGET
+$target = $requested
+$ptr = [System.IntPtr]::Zero
+if ([Win32.CredApi]::CredReadW($requested, 1, 0, [ref]$ptr)) {
+  try {
+    $existing = [System.Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][Win32.CredApi+CREDENTIAL])
+    $target = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($existing.TargetName)
+    if (-not [string]::Equals($requested, $target, [StringComparison]::OrdinalIgnoreCase)) { exit 5 }
+  } finally {
+    [Win32.CredApi]::CredFree($ptr)
+  }
+} elseif ([System.Runtime.InteropServices.Marshal]::GetLastWin32Error() -ne 1168) {
+  exit 5
+}
+`;
+
+const PS_SET = `${PS_MUTATION}
+$user = $target.Substring($target.IndexOf(':') + 1)
 $value = $env:SWITCHBOT_CRED_VALUE
 $bytes = [System.Text.Encoding]::Unicode.GetBytes($value)
 $blob = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($bytes.Length)
@@ -103,8 +122,7 @@ $ok = [Win32.CredApi]::CredWriteW([ref]$cred, 0)
 if (-not $ok) { exit 3 }
 `;
 
-const PS_DELETE = `${PS_HEADER}
-$target = $env:SWITCHBOT_CRED_TARGET
+const PS_DELETE = `${PS_MUTATION}
 $ok = [Win32.CredApi]::CredDeleteW($target, 1, 0)
 if (-not $ok) {
   $errno = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
@@ -178,7 +196,6 @@ async function readField(profile: string, field: 'token' | 'secret'): Promise<st
 async function writeField(profile: string, field: 'token' | 'secret', value: string): Promise<void> {
   const res = await runPowerShell(PS_SET, {
     SWITCHBOT_CRED_TARGET: targetFor(profile, field),
-    SWITCHBOT_CRED_USER: accountFor(profile, field),
     SWITCHBOT_CRED_VALUE: value,
   });
   if (res.code !== 0) {
