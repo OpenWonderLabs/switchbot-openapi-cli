@@ -21,11 +21,37 @@ independent temporary sentinel must reject a write and retain its original bytes
 HOME, user profile, XDG and app-data locations use a temporary directory;
 inherited SwitchBot credentials are removed. Never fall back to an unisolated
 invocation if this check fails.
+TMPDIR/TMP/TEMP use that same disposable root. Its explicit CommonJS package
+scope keeps extensionless fixture executables independent of the enclosing ESM
+worktree when scratch storage is placed under `tmp/`.
+Inside the namespace that backing directory uses a short `/tmp/switchbot-home`
+mount alias so Unix sockets do not inherit a long worktree pathname. This alias
+does not write to the host `/tmp` or expose the host home.
 
 Vitest also provides a disposable outer home per file. The install regression
 creates its own fixture and rejects filesystem mutations outside that fixture;
 its negative control must fail before an outside path is written. This protects
 the regression independently of the launcher's environment.
+
+The fixture guard accepts string, Buffer and file-URL paths, resolves parent
+links, and distinguishes unlinking a local link from modifying its target.
+Independent outside sentinels are removed only after filesystem mocks restore:
+Node 18–22 recursive removal re-enters public fs methods, unlike newer runtimes.
+Migration fault injection matches the actual canonical source and asserts two
+injected reads; temporary-path aliases must not silently disable the regression.
+
+For a worktree-only local matrix, put downloaded, checksum-verified Node runtimes
+and scratch directories in ignored `tmp/`. Select each runtime on PATH *inside*
+the isolation launcher, for example:
+
+```sh
+mkdir -p tmp/check-home
+TMPDIR="$PWD/tmp/check-home" node scripts/test-isolated.mjs env PATH="$PWD/tmp/node-runtime/bin:$PATH" npm run test:account-lifecycle
+```
+
+Run directed regressions, lifecycle, the full suite and the offline release gate
+on each available supported Node major, recording its exact version. Keep build
+invocations sequential because they share `dist`.
 
 ## Short regression rerun
 
@@ -81,10 +107,25 @@ login, cache synchronization failure, private browser confirmation, and MCP logi
 and invalidation. The child fixture asserts its real platform equals the parent's;
 only HTTP, browser and OS helper boundaries are replaced with fictional data.
 
+QR fixture failures report a redacted command phase, PID, elapsed time and live
+fixture worker PIDs; command arguments, paths and grants are excluded. Each CLI
+command has an 8-second deadline. The eleven-process replacement scenario has a
+30-second overall budget, and cleanup terminates and waits for tracked workers
+before removing the fixture home. A stalled-command control verifies the deadline.
+Lost confirm/cancel filesystem notifications are injected separately: the real
+background worker must check the private control files and finish without an
+extra event or duplicate authorization. Polling is a fallback to filesystem events.
+Fixture deadlines use a monotonic clock so host wall-clock corrections cannot
+make the fictional service countdown run backwards; actual timers and all
+countdown assertions remain active.
+
 Linux PTY tests explicitly require Linux and `/usr/bin/script`. POSIX mode-bit
 assertions and symlink cases have explicit Windows exclusions. Record their skips
 separately. The existing `smoke:keychain` step uses actual native storage with
 disposable dummy credentials; it is independent of the mocked lifecycle suite.
+On Windows it still runs after a lifecycle failure when build and native-platform
+checks succeeded; that failure continues to fail the job. Record the actual smoke
+result rather than treating skipped steps as native-store evidence.
 Do not run native smoke on a user's real keychain during local development.
 
 ## Remaining formal App acceptance

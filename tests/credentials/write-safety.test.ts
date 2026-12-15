@@ -16,6 +16,7 @@ import { runInstall } from '../../src/install/steps.js';
 import { withRequestContext } from '../../src/lib/request-context.js';
 import { runCli } from '../helpers/cli.js';
 import { createClient } from '../../src/api/client.js';
+import { localFixturePath } from '../helpers/fixture-path.js';
 
 const boundary = vi.hoisted(() => ({ select: vi.fn(), browser: vi.fn(), verify: vi.fn() }));
 vi.mock('../../src/credentials/keychain.js', async importOriginal => ({
@@ -315,16 +316,46 @@ describe('credential write ownership regressions', () => {
   it('rejects inconsistent source reads instead of migrating one version and deleting another', async () => {
     const file = profileFilePath('default');
     write(file, next);
+    const source = fs.realpathSync.native(file);
+    const before = readCredentialScope();
     const read = fs.readFileSync;
     let reads = 0;
     vi.spyOn(fs, 'readFileSync').mockImplementation((name, options) => {
       // Emulate rapid in-place content changes with unchanged file identity.
-      if (String(name) === file) return JSON.stringify(++reads % 2 ? old : next);
+      // Windows short temp names and macOS /var aliases differ from the
+      // canonical pathname used by migration. Assert that injection really ran.
+      if (typeof name !== 'number' && fs.realpathSync.native(localFixturePath(name)) === source) return JSON.stringify(++reads % 2 ? old : next);
       return read(name, options);
     });
     await expect(migrateCredentials('default', store, true)).rejects.toThrow(/changed/);
+    expect(reads).toBe(2);
     expect(store.set).not.toHaveBeenCalled();
     expect(fs.existsSync(file)).toBe(true);
+    expect(read(file, 'utf8')).toBe(JSON.stringify(next));
+    expect(readCredentialScope()).toEqual(before);
+  });
+
+  it.each(['before-write', 'before-cleanup'])('protects actual in-place source edits %s without replacing the inode', async phase => {
+    const file = profileFilePath('default');
+    write(file, old);
+    const identity = fs.statSync(file);
+    const change = () => {
+      fs.writeFileSync(file, JSON.stringify(next));
+      expect(fs.statSync(file).ino).toBe(identity.ino);
+    };
+    if (phase === 'before-write') {
+      store.read.mockImplementationOnce(async () => ({ ...fields }))
+        .mockImplementationOnce(async () => { change(); return { ...fields }; });
+      await expect(migrateCredentials('default', store, true)).rejects.toThrow(/changed/);
+      expect(store.set).not.toHaveBeenCalled();
+      expect(readCredentialScope().revision).toBe('');
+    } else {
+      store.set.mockImplementation(async (_profile, value) => { fields = { ...value }; change(); });
+      expect(await migrateCredentials('default', store, true)).toMatchObject({ cleanup: 'kept', cleanupFailed: true });
+      expect(fields).toEqual(old);
+      expect(readCredentialScope().requireKeychain).toBe(true);
+    }
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(next);
   });
 
   it.skipIf(process.platform === 'win32')('copy-only linked migration publishes only the changed native scope', async () => {

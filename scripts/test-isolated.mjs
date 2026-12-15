@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 
-const names = ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_RUNTIME_DIR'];
+const names = ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_RUNTIME_DIR', 'TMPDIR', 'TMP', 'TEMP'];
 const [command, ...args] = process.argv.slice(2);
 if (command === '--inside') {
   const [root, sentinel, originalHome, executable, ...parameters] = args;
@@ -27,23 +27,30 @@ if (command === '--inside') {
   const runtime = path.dirname(path.dirname(process.execPath));
   const gitDir = fs.realpathSync(execFileSync('git', ['rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim());
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'switchbot-check-'));
+  // A short namespace-only alias keeps Unix socket paths below OS limits. The
+  // backing directory still lives in the caller's selected worktree scratch area.
+  const insideRoot = '/tmp/switchbot-home';
+  // A worktree-local temp directory must not inherit the repository's ESM
+  // package scope: existing extensionless CLI fixtures intentionally use require.
+  fs.writeFileSync(path.join(root, 'package.json'), '{"type":"commonjs"}\n');
   const sentinel = path.join(root, 'protected-sentinel');
   fs.writeFileSync(sentinel, 'isolation-sentinel');
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (/^SWITCHBOT_|^DBUS_|^GNOME_KEYRING_|^SSH_AUTH_SOCK$/.test(key)) delete env[key];
   }
-  for (const key of names) env[key] = root;
+  for (const key of names) env[key] = insideRoot;
   env.SWITCHBOT_TOKEN = '';
   env.SWITCHBOT_SECRET = '';
-  env.npm_config_cache = path.join(root, 'npm-cache');
+  env.npm_config_cache = path.join(insideRoot, 'npm-cache');
   const sandbox = [
     '--die-with-parent', '--new-session', '--unshare-all', '--ro-bind', '/', '/',
     '--tmpfs', originalHome, '--ro-bind', runtime, runtime, '--bind', workspace, workspace,
     '--ro-bind', gitDir, gitDir, '--remount-ro', originalHome,
-    '--tmpfs', '/tmp', '--tmpfs', '/run', '--bind', root, root, '--ro-bind', sentinel, sentinel,
+    '--tmpfs', '/tmp', '--tmpfs', '/run', '--bind', root, insideRoot,
+    '--ro-bind', sentinel, path.join(insideRoot, 'protected-sentinel'),
     '--proc', '/proc', '--dev', '/dev', '--chdir', workspace,
-    process.execPath, path.join(workspace, 'scripts/test-isolated.mjs'), '--inside', root, sentinel, originalHome, command, ...args,
+    process.execPath, path.join(workspace, 'scripts/test-isolated.mjs'), '--inside', insideRoot, path.join(insideRoot, 'protected-sentinel'), originalHome, command, ...args,
   ];
   try {
     const result = spawnSync('bwrap', sandbox, { env, stdio: 'inherit' });

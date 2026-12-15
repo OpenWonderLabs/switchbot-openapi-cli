@@ -77,6 +77,7 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
   let active: AgentScanLogin | undefined;
   let revision: string | undefined;
   let watcher: fs.FSWatcher | undefined;
+  let controlPoll: NodeJS.Timeout | undefined;
   let cleanup: (() => void) | undefined;
   const stop = () => active?.close();
   const unlock = lockSession(dir, stop);
@@ -99,15 +100,23 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
     process.once('SIGINT', stop);
     const cancel = `${session.sessionId}.cancel`;
     const confirm = `${session.sessionId}.confirm`;
+    const checkControl = () => {
+      try {
+        if (fs.existsSync(path.join(dir, cancel))) stop();
+        else if (fs.existsSync(path.join(dir, confirm)) && session.status().state === 'awaiting_confirmation') {
+          void session.confirm().catch(stop);
+          update();
+        }
+      } catch { stop(); }
+    };
     watcher = fs.watch(dir, (_, name) => {
-      if (name && name !== cancel && name !== confirm) return;
-      if (fs.existsSync(path.join(dir, cancel))) stop();
-      else if (fs.existsSync(path.join(dir, confirm)) && session.status().state === 'awaiting_confirmation') {
-        void session.confirm().catch(stop);
-        update();
-      }
+      if (!name || name === cancel || name === confirm) checkControl();
     });
     watcher.once('error', stop);
+    // Filesystem events can be coalesced or lost on supported platforms. The
+    // private control files are authoritative; the watcher only accelerates them.
+    controlPoll = setInterval(checkControl, 100);
+    controlPoll.unref();
     const data = session.takePresentation(output ? image => { cleanup = saveImage(output, image); } : undefined);
     publish(dir, { status: session.status() });
     process.send!({ data }, (error: Error | null) => { if (error) stop(); });
@@ -121,6 +130,7 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
     publish(dir, { status, revision });
     for (const file of [confirm, cancel]) fs.rmSync(path.join(dir, file), { force: true });
   } finally {
+    clearInterval(controlPoll);
     watcher?.close();
     stop();
     process.off('SIGTERM', stop);

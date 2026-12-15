@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -19,6 +19,28 @@ const boundaries = `
   import fs, { writeFileSync } from 'node:fs';
   import { syncBuiltinESMExports } from 'node:module';
   const mode = process.env.QR_TEST_MODE;
+  // Keep the fictional service clock monotonic across host wall-clock corrections.
+  // Real timers and countdown assertions still run; production clocks are untouched.
+  const clockEpoch = Date.now() - performance.now();
+  Date.now = () => Math.floor(clockEpoch + performance.now());
+  const event = (kind, pid = process.pid) => {
+    try { fs.appendFileSync(process.env.HOME + '/fixture-processes.jsonl', JSON.stringify({ kind, pid }) + '\\n'); } catch {}
+  };
+  event('start');
+  process.once('exit', () => event('exit'));
+  const fork = cp.fork;
+  cp.fork = (...args) => {
+    const child = fork(...args);
+    event('start', child.pid);
+    child.once('exit', () => event('exit', child.pid));
+    return child;
+  };
+  if (mode === 'drop-control-events') {
+    const watch = fs.watch;
+    fs.watch = (file, listener) => watch(file, (type, name) => {
+      if (!/\\.(confirm|cancel)$/.test(String(name))) listener(type, name);
+    });
+  }
   writeFileSync(process.env.HOME + '/fixture-platform', process.platform);
   if (mode === 'legacy-service') process.env.SWITCHBOT_SCAN_SERVICE_ID = 'ifttt';
   else delete process.env.SWITCHBOT_SCAN_SERVICE_ID;
@@ -53,10 +75,15 @@ const boundaries = `
   delete process.env.WSL_DISTRO_NAME;
   const spawn = cp.spawn;
   const native = ['interrupt-write', 'hold-write', 'keychain', 'partial-native', 'unreadable-native'].includes(mode);
-  const fixture = (code, options, env = {}) => spawn(process.execPath, ['-e', code], {
-    stdio: options?.stdio, detached: options?.detached,
-    env: { ...process.env, ...env },
-  });
+  const fixture = (code, options, env = {}) => {
+    const child = spawn(process.execPath, ['-e', code], {
+      stdio: options?.stdio, detached: options?.detached,
+      env: { ...process.env, ...env },
+    });
+    event('start', child.pid);
+    child.once('exit', () => event('exit', child.pid));
+    return child;
+  };
   cp.spawn = (command, args = [], options) => {
     const encoded = args.includes('-EncodedCommand') ? Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le') : '';
     const browser = command === 'open' || /xdg-open$/.test(command) || encoded.startsWith('Start ');
@@ -188,6 +215,7 @@ const setup = `${boundaries}
     process.execArgv = ['--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64')];
   }
   // Load the entry point only after installing the OS and HTTPS boundaries.
+  if (mode === 'hang-cli') { setInterval(() => {}, 1000); await new Promise(() => {}); }
   await import('./dist/index.js');
 `;
 
@@ -196,23 +224,57 @@ let config: string;
 let urlFile: string;
 const children: ChildProcess[] = [];
 const clients: Client[] = [];
+const trace: Array<{ command: string; pid?: number; started: number; elapsedMs: number; state: string }> = [];
+
+function fixtureProcesses(): number[] {
+  const live = new Set<number>();
+  try {
+    for (const line of readFileSync(join(home, 'fixture-processes.jsonl'), 'utf8').trim().split('\n')) {
+      const { kind, pid } = JSON.parse(line);
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) continue;
+      if (kind === 'start') live.add(pid); else if (kind === 'exit') live.delete(pid);
+    }
+  } catch { /* No process started, or a final event is still being appended. */ }
+  return [...live];
+}
+
+async function stopFixtureProcess(pid: number): Promise<void> {
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+    if (!alive()) return;
+    try { process.kill(pid, signal); } catch { return; }
+    const deadline = performance.now() + 1500;
+    while (alive() && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  if (alive()) throw new Error(`Fixture process ${pid} did not terminate`);
+}
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'switchbot-scan-test-'));
   config = join(home, 'config.json');
   urlFile = join(home, 'private-page');
+  trace.length = 0;
+  onTestFailed(() => {
+    // No argv, paths, QR contents, grants, stdout or stderr in diagnostics.
+    const commands = trace.map(({ started, ...record }) => ({ ...record, elapsedMs: record.elapsedMs || performance.now() - started }));
+    console.error('QR fixture lifecycle:', JSON.stringify({ commands, liveFixturePids: fixtureProcesses() }));
+  });
 });
 afterEach(async () => {
   await Promise.all(clients.splice(0).map(client => client.close()));
-  for (const child of children.splice(0)) if (child.exitCode === null) child.kill();
-  rmSync(home, { recursive: true, force: true });
+  const active = children.splice(0).filter(child => child.exitCode === null && child.signalCode === null && child.pid);
+  await Promise.all(active.map(child => stopFixtureProcess(child.pid!)));
+  // Detached QR workers and native helper fixtures are not direct children of
+  // Vitest. Their private fixture ledger lets cleanup wait before removing HOME.
+  await Promise.all(fixtureProcesses().map(stopFixtureProcess));
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 function processOptions(mode = '') {
   return {
     command: process.execPath,
     env: {
-      HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home,
+      HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, APPDATA: home, LOCALAPPDATA: home,
       SWITCHBOT_TOKEN: mode === 'env' ? 'env-token' : '', SWITCHBOT_SECRET: mode === 'env' ? 'env-secret' : '',
       SWITCHBOT_OAUTH_CLIENT_SECRET: 'fixture-client-secret',
       SWITCHBOT_TOKEN_AES_KEY: 'test-only-key123', SWITCHBOT_TOKEN_AES_IV: 'test-only-iv1234',
@@ -227,18 +289,29 @@ function cliArgs(...args: string[]) {
   return ['--input-type=module', '--eval', setup, '--', ...target, '--no-quota', ...args];
 }
 
-function cli(args: string[], mode = '') {
+function cli(args: string[], mode = '', timeoutMs = 8_000) {
   const env: NodeJS.ProcessEnv = { ...process.env, ...processOptions(mode).env };
   if (args.some(arg => arg === '--no-wait' || arg.startsWith('--output'))) env.QR_TEST_PRELOAD = boundaries;
   const child = spawn(process.execPath, cliArgs(...args), { env });
   children.push(child);
+  const command = args.includes('qr') ? 'auth qr ' + (['--status', '--confirm', '--cancel', '--no-wait'].find(flag => args.includes(flag)) ?? 'start')
+    : ['install', 'reset', 'devices', 'config', 'mcp'].find(name => args.includes(name)) ?? 'cli';
+  const started = performance.now();
+  const record = { command, pid: child.pid, started, elapsedMs: 0, state: 'running' };
+  trace.push(record);
   let out = '';
   let err = '';
   child.stdout.on('data', chunk => { out += chunk; });
   child.stderr.on('data', chunk => { err += chunk; });
   return new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', code => resolve({ code, out, err }));
+    const timeout = setTimeout(() => { record.state = 'timed_out'; child.kill('SIGKILL'); }, timeoutMs);
+    child.once('error', error => { clearTimeout(timeout); record.state = 'spawn_error'; reject(error); });
+    child.once('close', code => {
+      clearTimeout(timeout);
+      record.elapsedMs = performance.now() - started;
+      if (record.state === 'timed_out') reject(new Error(`QR fixture command ${command} (pid ${child.pid}) timed out after ${timeoutMs}ms`));
+      else { record.state = `exit_${code}`; resolve({ code, out, err }); }
+    });
   });
 }
 
@@ -360,6 +433,24 @@ describe('trusted agent QR login', () => {
     }, { timeout: 6_000, interval: 150 });
   }
 
+  it('terminates a stalled CLI command with a bounded, redacted phase diagnostic', async () => {
+    await expect(cli(['auth', 'qr', '--status', 'private-fixture-session'], 'hang-cli', 500)).rejects.toThrow(/auth qr --status.*timed out after 500ms/);
+    expect(trace.at(-1)?.state).toBe('timed_out');
+    expect(children.at(-1)?.signalCode).not.toBeNull();
+    expect(JSON.stringify(trace)).not.toContain('private-fixture-session');
+    expect(JSON.stringify(trace)).not.toContain(home);
+  });
+
+  it.each(['confirm', 'cancel'] as const)('handles a lost filesystem %s notification without leaving a worker running', async action => {
+    const start = await background('drop-control-events');
+    await waitForState(start.sessionId, 'awaiting_confirmation');
+    const result = await qr(`--${action}`, start.sessionId);
+    expect(result.code, result.err).toBe(0);
+    expect(JSON.parse(result.out).data.state).toBe(action === 'confirm' ? 'connected' : 'cancelled');
+    expect(existsSync(config)).toBe(action === 'confirm');
+    await vi.waitFor(() => expect(fixtureProcesses()).toEqual([]), { timeout: 3_000 });
+  }, 15_000);
+
   it('rejects a pending native QR save after install commits the same profile', async () => {
     const start = await background('keychain', '--profile', 'work');
     const input = join(home, 'install-input.txt');
@@ -427,7 +518,9 @@ describe('trusted agent QR login', () => {
     expect(JSON.parse(devices.out).data.deviceList[0].deviceId).toBe('SCANNED-DEVICE');
     expect((await cli(['config', 'set-token', 'new-token', 'new-secret'])).code).toBe(0);
     expect(JSON.parse((await qr('--status')).out).data.state).toBe('changed');
-  }, 15_000);
+  // This scenario starts at least eleven real CLI processes. Keep each phase
+  // bounded and observable above; allow 30s total under shared Windows CI load.
+  }, 30_000);
 
   it('provides an inline PNG and a live official link but never writes on the callback alone', async () => {
     const previous = JSON.stringify({ token: 'old', secret: 'old' });

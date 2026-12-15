@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { assertFixtureMutation } from '../helpers/fixture-path.js';
 import {
   stepPromptCredentials,
   stepWriteKeychain,
@@ -51,6 +53,7 @@ let installHome: string;
 const realRemove = fs.rmSync;
 const realWrite = fs.writeFileSync;
 const realTemporary = fs.mkdtempSync;
+const externalFixtures: string[] = [];
 beforeEach(async () => {
   installHome = fs.mkdtempSync(path.join(os.tmpdir(), 'switchbot-install-fixture-'));
   for (const key of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'APPDATA', 'LOCALAPPDATA']) vi.stubEnv(key, installHome);
@@ -60,30 +63,26 @@ beforeEach(async () => {
   vi.spyOn(os, 'tmpdir').mockReturnValue(installHome);
   vi.spyOn(await import('../../src/credentials/keychain.js'), 'selectCredentialStore').mockResolvedValue(makeMockStore());
   // This suite stays isolated even without the outer test launcher or Vitest setup.
-  const guard = (file: unknown) => {
-    if (typeof file !== 'string') throw new Error('Install fixture requires a local path');
-    let parent = path.resolve(file);
-    while (!fs.existsSync(parent)) parent = path.dirname(parent);
-    const actual = path.join(fs.realpathSync.native(parent), path.relative(parent, path.resolve(file)));
-    const relative = path.relative(fs.realpathSync.native(installHome), actual);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Write outside install fixture HOME');
-  };
+  const guard = (file: unknown, followsFinalLink = true) => assertFixtureMutation(installHome, file, followsFinalLink);
   for (const name of ['writeFileSync', 'mkdirSync', 'unlinkSync', 'rmSync', 'rmdirSync', 'chmodSync'] as const) {
     const original = fs[name] as (...args: unknown[]) => unknown;
     vi.spyOn(fs, name).mockImplementation(((file: unknown, ...args: unknown[]) => {
-      guard(file);
+      guard(file, !['unlinkSync', 'rmSync', 'rmdirSync'].includes(name));
       return original(file, ...args);
     }) as never);
   }
   const rename = fs.renameSync;
-  vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { guard(from); guard(to); rename(from, to); });
+  vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { guard(from, false); guard(to, false); rename(from, to); });
   const symlink = fs.symlinkSync;
-  vi.spyOn(fs, 'symlinkSync').mockImplementation((target, file, type) => { guard(file); symlink(target, file, type); });
+  vi.spyOn(fs, 'symlinkSync').mockImplementation((target, file, type) => { guard(file, false); symlink(target, file, type); });
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   realRemove(installHome, { recursive: true, force: true });
+  // Node 18–22 rmSync re-enters public fs.unlinkSync/rmdirSync with Buffers.
+  // Outside sentinels are owned setup fixtures, cleaned only after guards restore.
+  for (const directory of externalFixtures.splice(0)) realRemove(directory, { recursive: true, force: true });
 });
 
 it('rejects writes outside its own fixture HOME', () => {
@@ -92,18 +91,27 @@ it('rejects writes outside its own fixture HOME', () => {
   expect(process.env.XDG_CACHE_HOME).toBe(installHome);
   expect(process.env.SWITCHBOT_TOKEN).toBe('');
   expect(process.env.SWITCHBOT_SECRET).toBe('');
+  expect(() => fs.writeFileSync(99999, 'fixture')).toThrow(/requires a local path/);
 });
 
-it('rejects a write through a fixture link to an independent temporary sentinel', () => {
+it.each(['string', 'buffer', 'file-url'] as const)('guards %s paths and rejects a link escape to an independent sentinel', form => {
+  const input = (file: string) => form === 'buffer' ? Buffer.from(file) : form === 'file-url' ? pathToFileURL(file) : file;
+  const inside = path.join(installHome, 'inside space.txt');
+  fs.writeFileSync(input(inside), 'allowed');
+  expect(fs.readFileSync(inside, 'utf8')).toBe('allowed');
   const outside = realTemporary(path.join(path.dirname(installHome), 'install-sentinel-'));
+  externalFixtures.push(outside);
   const sentinel = path.join(outside, 'sentinel');
   realWrite(sentinel, 'unchanged');
-  try {
-    const link = path.join(installHome, 'escape');
-    fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
-    expect(() => fs.writeFileSync(path.join(link, 'sentinel'), 'changed')).toThrow(/outside install fixture HOME/);
-    expect(fs.readFileSync(sentinel, 'utf8')).toBe('unchanged');
-  } finally { realRemove(outside, { recursive: true, force: true }); }
+  const link = path.join(installHome, 'escape');
+  fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+  expect(() => fs.writeFileSync(input(sentinel), 'changed')).toThrow(/outside install fixture HOME/);
+  expect(() => fs.writeFileSync(input(path.join(link, 'sentinel')), 'changed')).toThrow(/outside install fixture HOME/);
+  expect(() => fs.unlinkSync(input(path.join(link, 'sentinel')))).toThrow(/outside install fixture HOME/);
+  // Unlinking the local entry is safe; following it to modify the target is not.
+  fs.rmSync(input(link), { recursive: true });
+  expect(fs.lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
+  expect(fs.readFileSync(sentinel, 'utf8')).toBe('unchanged');
 });
 
 describe('stepPromptCredentials', () => {
