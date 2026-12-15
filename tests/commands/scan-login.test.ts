@@ -19,6 +19,8 @@ const boundaries = `
   import fs, { writeFileSync } from 'node:fs';
   import { syncBuiltinESMExports } from 'node:module';
   const mode = process.env.QR_TEST_MODE;
+  if (mode === 'legacy-service') process.env.SWITCHBOT_SCAN_SERVICE_ID = 'ifttt';
+  else delete process.env.SWITCHBOT_SCAN_SERVICE_ID;
   if (mode === 'sync-error') {
     const rename = fs.renameSync;
     fs.renameSync = (from, to) => {
@@ -99,6 +101,7 @@ const boundaries = `
         writeFileSync(process.env.HOME + '/scan-requested', '');
         throw new Error('Unexpected QR request');
       }
+      if (JSON.parse(config.data).serviceID !== 'switchbot') throw new Error('Wrong QR sign-in service');
       data = accepted({ qrContent: 'https://example.test/scan/fixture', qrToken: 'fixture-private-qr-token', expiresIn: mode === 'expired' ? 1 : 30, pollInterval: 1 });
     }
     else if (url.endsWith('/scanlogin/status') && config.params?.qrToken === 'fixture-private-qr-token') {
@@ -107,8 +110,18 @@ const boundaries = `
       else if (mode === 'linked') data = accepted({ status: 1 });
       else data = accepted({ status: 3, authCode: 'fixture-scan-code' });
     }
-    else if (url.endsWith('/scanlogin/token') && JSON.parse(config.data).authCode === 'fixture-scan-code') data = accepted({ accessToken: 'fixture-account-token' });
-    else if (url.endsWith('/merchant/v1/oauth/code') && headers.get('Authorization') === 'fixture-account-token') data = accepted({ code: 'fixture-merchant-code' });
+    else if (url.endsWith('/scanlogin/token')) {
+      const { serviceID, authCode } = JSON.parse(config.data);
+      if (serviceID !== 'switchbot' || authCode !== 'fixture-scan-code') throw new Error('Wrong scan grant');
+      data = accepted({ accessToken: 'fixture-account-token' });
+    }
+    else if (url.endsWith('/merchant/v1/oauth/code') && headers.get('Authorization') === 'fixture-account-token') {
+      const { clientId, scope } = JSON.parse(config.data);
+      if (clientId !== ${JSON.stringify(OAUTH_CLIENT_ID)} || scope !== ${JSON.stringify(OAUTH_SCOPE)}) {
+        throw new Error('Scan login must use the browser OAuth client and scope');
+      }
+      data = accepted({ code: 'fixture-merchant-code' });
+    }
     else if (url.endsWith('/merchant/v1/oauth/token')) {
       const form = new URLSearchParams(config.data);
       const expected = mode === 'linked' ? 'fixture-browser-code' : 'fixture-merchant-code';
@@ -164,7 +177,6 @@ function processOptions(mode = '') {
     env: {
       HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home,
       SWITCHBOT_TOKEN: mode === 'env' ? 'env-token' : '', SWITCHBOT_SECRET: mode === 'env' ? 'env-secret' : '',
-      SWITCHBOT_SCAN_SERVICE_ID: 'ifttt',
       SWITCHBOT_OAUTH_CLIENT_SECRET: 'fixture-client-secret',
       SWITCHBOT_TOKEN_AES_KEY: 'test-only-key123', SWITCHBOT_TOKEN_AES_IV: 'test-only-iv1234',
       QR_TEST_MODE: mode, QR_TEST_URL: urlFile,
@@ -471,6 +483,21 @@ describe('trusted agent QR login', () => {
     expect(readFileSync(config, 'utf8')).toBe(previous);
   }, 8_000);
 
+  it('uses SwitchBot for both the agent QR and app exchange despite a legacy IFTTT override', async () => {
+    const client = await localClient(['--agent-qr'], 'legacy-service');
+    const start = await loginAction(client, 'start');
+    expect(start.structuredContent).toMatchObject({ state: 'waiting_scan', sessionId: expect.any(String) });
+    const { sessionId, verificationUrl } = start.structuredContent as { sessionId: string; verificationUrl: string };
+    oauthCallback(verificationUrl); // Check the companion link without following it.
+    await vi.waitFor(async () => {
+      const status = await loginAction(client, 'status', sessionId);
+      expect(status.structuredContent).toMatchObject({ state: 'awaiting_confirmation', approvalMethod: 'app' });
+    }, { timeout: 4_000, interval: 100 });
+    const result = await loginAction(client, 'confirm', sessionId);
+    expect(result.structuredContent).toMatchObject({ state: 'connected', target: 'config' });
+    expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+  }, 8_000);
+
   it('allows a trusted MCP to show the presentation once, approve, then list devices', async () => {
     const client = await localClient(['--agent-qr', '--profile', 'work'], 'linked');
     const initial = await loginAction(client, 'start');
@@ -531,6 +558,7 @@ describe('direct SwitchBot scan login', () => {
     expect(qr.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
     const html = await qr.text();
     expect(html).toContain('data:image/png;base64,');
+    expect(html).toContain('Service: SwitchBot');
     expect(html).not.toContain('fixture-private-qr-token');
     const progress = await fetch(`${page}/status`);
     expect(progress.headers.get('Cache-Control')).toBe('no-store');

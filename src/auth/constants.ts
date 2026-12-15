@@ -36,6 +36,9 @@ export const ACCOUNT_CLIENT_ID = 'emvg3hk2tqu3q37fcw6cwyl4bi';
 // client_id values are non-sensitive — publicly visible in any OAuth authorization URL
 export const OAUTH_CLIENT_ID = 'wrZlijGQevZHVyGeINSQGUVEHw';
 
+/** Scan service registered for OAUTH_CLIENT_ID on the hosted SwitchBot login page. */
+export const SCAN_SERVICE_ID = 'switchbot';
+
 // Baked-in consumer app credentials from the SwitchBot mobile app.
 // Override with SWITCHBOT_OAUTH_CLIENT_SECRET if you obtain fresh credentials
 // from SwitchBot (the bundled value is embedded in the published open-source repo).

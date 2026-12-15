@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import axios from 'axios';
-import { ACCOUNT_API_BASE, OAUTH_CALLBACK_PORT, OAUTH_CLIENT_ID, OAUTH_SCOPE } from './constants.js';
+import { ACCOUNT_API_BASE, OAUTH_CALLBACK_PORT, OAUTH_CLIENT_ID, OAUTH_SCOPE, SCAN_SERVICE_ID } from './constants.js';
 import { exchangeCodeForCredentials } from './token-exchange.js';
 import { configPathHint, credentialCommand } from '../install/auth-hint.js';
 
@@ -8,7 +8,6 @@ const SCAN_PATH = '/account/api/v1/scanlogin';
 const REDIRECT_URI = `http://127.0.0.1:${OAUTH_CALLBACK_PORT}/callback`;
 
 export interface ScanChallenge {
-  serviceID: string;
   qrContent: string;
   qrToken: string;
   expiresAt: number;
@@ -42,16 +41,15 @@ async function request(
 }
 
 export async function createScanChallenge(signal: AbortSignal): Promise<ScanChallenge> {
-  const serviceID = process.env.SWITCHBOT_SCAN_SERVICE_ID?.trim() || 'ifttt';
   const startedAt = Date.now();
-  const body = await request(`${SCAN_PATH}/qrcode`, signal, { data: { serviceID } });
+  const body = await request(`${SCAN_PATH}/qrcode`, signal, { data: { serviceID: SCAN_SERVICE_ID } });
   const { qrContent, qrToken, expiresIn } = body;
   if (typeof qrContent !== 'string' || !qrContent || qrContent.length > 2_048 ||
       typeof qrToken !== 'string' || !qrToken ||
       typeof expiresIn !== 'number' || !Number.isInteger(expiresIn) || expiresIn <= 0 || expiresIn > 86_400) {
     throw new Error('SwitchBot returned an invalid QR login session.');
   }
-  return { serviceID, qrContent, qrToken, expiresAt: startedAt + expiresIn * 1_000, pollMs: pollInterval(body.pollInterval) };
+  return { qrContent, qrToken, expiresAt: startedAt + expiresIn * 1_000, pollMs: pollInterval(body.pollInterval) };
 }
 
 export async function pollScanChallenge(challenge: ScanChallenge, signal: AbortSignal) {
@@ -71,8 +69,8 @@ export async function pollScanChallenge(challenge: ScanChallenge, signal: AbortS
   throw new Error('SwitchBot could not complete App scan confirmation.');
 }
 
-export async function redeemScanChallenge(serviceID: string, authCode: string, signal: AbortSignal) {
-  const account = await request(`${SCAN_PATH}/token`, signal, { data: { serviceID, authCode } });
+export async function redeemScanChallenge(authCode: string, signal: AbortSignal) {
+  const account = await request(`${SCAN_PATH}/token`, signal, { data: { serviceID: SCAN_SERVICE_ID, authCode } });
   const token = account.accessToken ?? account.access_token;
   if (typeof token !== 'string' || !token) throw new Error('SwitchBot did not issue a scan login token.');
   const merchant = await request('/merchant/v1/oauth/code', signal, {

@@ -32,7 +32,6 @@ export interface ScanLoginOptions {
 }
 
 export interface ScanSession extends LocalScanLogin {
-  serviceID: string;
   takeQrContent(): string;
   waitForApproval(): Promise<boolean>;
   requestConfirmation(exchange: () => Promise<ExchangeResult>): void;
@@ -148,7 +147,7 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
       if (!pending()) return;
       if (result.state === 'expired' || result.state === 'cancelled') { finish(result.state); return; }
       if (result.state === 'awaiting_confirmation') {
-        requestConfirmation(() => redeemScanChallenge(challenge.serviceID, result.authCode, signal), 'app');
+        requestConfirmation(() => redeemScanChallenge(result.authCode, signal), 'app');
         return;
       }
       if (result.state !== state) options.onScanChange?.(result.state === 'waiting_app');
@@ -166,7 +165,6 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
     timer = setTimeout(() => { void poll(); }, Math.min(challenge.pollMs, remaining));
   }
   return {
-    serviceID: challenge.serviceID,
     takeQrContent() {
       const content = challenge.qrContent;
       challenge.qrContent = '';

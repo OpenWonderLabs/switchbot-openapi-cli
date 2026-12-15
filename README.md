@@ -137,6 +137,10 @@ or use a recorded terminal.
   print the address. For SSH without a browser, use `--ascii` in a large enough terminal.
 - `switchbot auth login` remains available for browser OAuth.
 
+The app should identify the service as **SwitchBot**, whether you scan the
+code directly or sign in through the official website. If you see another
+service name, cancel instead of approving.
+
 Cancel before saving with Ctrl+C. Once the credential store starts writing,
 wait for the actual result. A complete `SWITCHBOT_TOKEN` and `SWITCHBOT_SECRET`
 pair overrides stored credentials and must be unset before QR login.
@@ -149,8 +153,7 @@ the login. Check the account before continuing. See the
 [local MCP login flow](docs/agent-guide.md#private-qr-login-over-stdio).
 The QR code and page address are not returned to the conversation. Do not
 share the code or use this option in a shared session; it is unavailable on
-HTTP and the `readonly` tool profile. `SWITCHBOT_SCAN_SERVICE_ID` can select
-the scan service registered for the CLI's OAuth client (default: `ifttt`).
+HTTP and the `readonly` tool profile.
 
 ### Private agent sign-in
 

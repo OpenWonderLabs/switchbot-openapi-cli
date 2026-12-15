@@ -16,7 +16,7 @@ const headings: Record<LocalScanStatus['state'], string> = {
 
 // Only the local page reads progress. The browser never receives the polling token or OAuth codes.
 export function renderScanPage(
-  status: LocalScanStatus, service: string, route: string, png: string, nonce: string,
+  status: LocalScanStatus, route: string, png: string, nonce: string,
   configPath?: string, verificationUrl?: string,
 ): string {
   const { state, profile, expiresAt } = status;
@@ -49,7 +49,7 @@ ${state === 'awaiting_confirmation' ? `<form action="${route}/confirm" method="p
 ${active ? `<form action="${route}/cancel" method="post"><button class="secondary">Cancel</button></form>` : ''}
 ${state === 'connected' ? '<p>Return to your terminal or assistant. You can close this page.</p>' : ''}
 </section>
-<footer>Service: ${escapeHtml(service)}</footer>
+<footer>Service: SwitchBot</footer>
 </main>${watching ? `<noscript><meta http-equiv="refresh" content="2"></noscript>
 <script nonce="${nonce}">
 const expiry = document.getElementById('expiry');

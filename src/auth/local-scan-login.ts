@@ -89,7 +89,7 @@ async function startScanViewer(session: ScanSession, content: string, configPath
       'Referrer-Policy': 'same-origin',
       'Content-Type': 'text/html; charset=utf-8',
     });
-    res.end(renderScanPage(status, session.serviceID, route, png, nonce, configPath, verificationUrl));
+    res.end(renderScanPage(status, route, png, nonce, configPath, verificationUrl));
   }
 
   const server = createServer(async (req, res) => {

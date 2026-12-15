@@ -28,6 +28,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - MCP device lists now accept missing family names from the cloud without returning `null` for the optional `familyName` string in structured results.
 - MCP stops serving the previous account's live MQTT events after a credential change. Restart the server to subscribe to the new account. Saved history is retained.
+- Direct QR sign-in now requests the same SwitchBot service as the official sign-in page, instead of identifying itself as IFTTT.
 - QR login refuses to overwrite credentials changed during sign-in or silently downgrade a protected profile to file storage. Linked profiles keep their keychain protection after upgrading.
 - Non-interactive plugin helpers give private sign-in instructions instead of waiting for a browser. A successful login to a named profile no longer triggers verification of the default account.
 - Login confirmation identifies the actual credential destination. Conflicting options and concurrent writes are rejected. A save followed by a refresh failure reports `saved_unsynced` instead of inviting another login.
