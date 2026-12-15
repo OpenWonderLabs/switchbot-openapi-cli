@@ -10,6 +10,10 @@ const fsMock = vi.hoisted(() => ({
   existsSync: vi.fn(),
   readFileSync: vi.fn(),
   writeFileSync: vi.fn(),
+  renameSync: vi.fn(),
+  rmSync: vi.fn(),
+  realpathSync: { native: (file: string) => file },
+  lstatSync: (file: string) => file.endsWith('.credential-pending') || !fsMock.existsSync(file) ? undefined : { isFile: () => true },
   mkdirSync: vi.fn(),
   readdirSync: vi.fn(() => [] as string[]),
 }));
@@ -51,7 +55,8 @@ describe('config', () => {
     delete process.env.SWITCHBOT_TOKEN;
     delete process.env.SWITCHBOT_SECRET;
     fsMock.existsSync.mockReset();
-    fsMock.readFileSync.mockReset();
+    fsMock.readFileSync.mockReset().mockReturnValue('{}');
+    fsMock.renameSync.mockReset();
     fsMock.writeFileSync.mockReset();
     fsMock.mkdirSync.mockReset();
     fsMock.readdirSync.mockReset();
@@ -103,10 +108,21 @@ describe('config', () => {
       expect(errSpy).toHaveBeenCalledWith(
         expect.stringContaining('switchbot config set-token')
       );
-      expect(errSpy.mock.calls[0][0]).toContain('SWITCHBOT_TOKEN');
+      const output = errSpy.mock.calls.flat().join('\n');
+      expect(output).toContain('No credentials configured');
+      expect(output).toContain('private terminal');
+      expect(output).toContain('switchbot auth qr');
+      expect(output).toContain('Scan with the SwitchBot App');
+      expect(output).toContain('official sign-in link below the countdown');
+      expect(output).toContain('trusted private chat');
+      expect(output).toMatch(/show the QR code and official link directly/i);
+      expect(output).toMatch(/never display.*group.*public/i);
+      expect(output).toMatch(/confirm before saving/i);
+      expect(output).toContain('switchbot auth qr --no-wait --json');
+      expect(output).toContain('SWITCHBOT_TOKEN');
     });
 
-    it('includes --profile <name> in auth login hint when a named profile is active', () => {
+    it.each(['work', 'default'])('preserves explicit --profile %s in sign-in and manual recovery commands', (profile) => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
         throw new Error('__exit');
@@ -114,14 +130,13 @@ describe('config', () => {
       fsMock.existsSync.mockReturnValue(false);
 
       const origArgv = process.argv;
-      process.argv = ['node', 'test', '--profile', 'work'];
+      process.argv = ['node', 'test', '--profile', profile];
       try {
         expect(() => loadConfig()).toThrow('__exit');
-        const msg = errSpy.mock.calls[0][0] as string;
-        // Option 1 must carry the profile so the user doesn't accidentally overwrite default
-        expect(msg).toContain('switchbot --profile work auth login');
-        // Option 2 already carries the profile — verify it still does
-        expect(msg).toContain('switchbot --profile work config set-token');
+        const msg = errSpy.mock.calls.flat().join('\n');
+        expect(msg).toContain(`switchbot --profile ${profile} auth qr`);
+        expect(msg).toContain(`switchbot --profile ${profile} auth qr --no-wait --json`);
+        expect(msg).toContain(`switchbot --profile ${profile} config set-token`);
       } finally {
         process.argv = origArgv;
         exitSpy.mockRestore();
@@ -129,12 +144,9 @@ describe('config', () => {
       }
     });
 
-    it('includes --config <path> in auth login + set-token hints when --config is active', () => {
-      // When the user reached the credential-missing path through --config, the
-      // recovery commands must round-trip the override; bare `auth login` writes
-      // to the default keychain, which loadConfig() ignores while --config is
-      // present, so the suggestion would not actually unblock the workflow.
+    it.each([false, true])('prioritizes --config without exposing its path (JSON: %s)', (json) => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
       const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
         throw new Error('__exit');
       });
@@ -142,18 +154,23 @@ describe('config', () => {
 
       const overridePath = '/tmp/portable.json';
       const origArgv = process.argv;
-      process.argv = ['node', 'test', '--config', overridePath];
+      process.argv = ['node', 'test', '--profile', 'work', '--config', overridePath, ...(json ? ['--json'] : [])];
       try {
         expect(() => loadConfig()).toThrow('__exit');
-        const msg = errSpy.mock.calls[0][0] as string;
-        expect(msg).toContain(`switchbot --config ${overridePath} auth login`);
-        expect(msg).toContain(`switchbot --config ${overridePath} config set-token`);
-        // Without the fix, the bare command would be suggested — guard that.
-        expect(msg).not.toMatch(/^\s*1\.\s+switchbot auth login\b/m);
+        const stderr = errSpy.mock.calls.flat().join('\n');
+        const stdout = logSpy.mock.calls.flat().join('\n');
+        const msg = json ? JSON.parse(stdout).error.hint : stderr;
+        expect(msg).toContain('Set SWITCHBOT_CONFIG');
+        expect(msg).toContain('switchbot --config "$SWITCHBOT_CONFIG" auth qr');
+        expect(msg).toContain('switchbot --config "$SWITCHBOT_CONFIG" config set-token');
+        expect(msg).not.toContain('--profile');
+        expect(msg).not.toContain('switchbot auth qr');
+        expect(stderr + stdout).not.toContain(overridePath);
       } finally {
         process.argv = origArgv;
         exitSpy.mockRestore();
         errSpy.mockRestore();
+        logSpy.mockRestore();
       }
     });
 
@@ -168,6 +185,8 @@ describe('config', () => {
       expect(() => loadConfig()).toThrow('__exit');
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to read config file'));
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('repair it before signing in'));
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('switchbot auth qr'));
     });
 
     it('exits(1) when JSON parses but token is missing', () => {
@@ -181,6 +200,7 @@ describe('config', () => {
       expect(() => loadConfig()).toThrow('__exit');
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid config format'));
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('switchbot auth qr'));
     });
 
     it('exits(1) when JSON parses but secret is missing', () => {
@@ -200,7 +220,7 @@ describe('config', () => {
     it('creates the config directory when missing (recursive mkdir)', () => {
       fsMock.existsSync.mockReturnValue(false);
       saveConfig('t', 's');
-      expect(fsMock.mkdirSync).toHaveBeenCalledWith(CONFIG_DIR, { recursive: true });
+      expect(fsMock.mkdirSync).toHaveBeenCalledWith(CONFIG_DIR, { recursive: true, mode: 0o700 });
     });
 
     it('does NOT mkdir when the directory already exists', () => {
@@ -212,11 +232,15 @@ describe('config', () => {
     it('writes JSON with 0o600 permissions', () => {
       fsMock.existsSync.mockReturnValue(true);
       saveConfig('my-token', 'my-secret');
+      const temporary = fsMock.writeFileSync.mock.calls[0][0];
+      expect(path.dirname(temporary)).toBe(CONFIG_DIR);
+      expect(temporary).not.toBe(CONFIG_FILE);
       expect(fsMock.writeFileSync).toHaveBeenCalledWith(
-        CONFIG_FILE,
+        temporary,
         JSON.stringify({ token: 'my-token', secret: 'my-secret' }, null, 2),
-        { mode: 0o600 }
+        { mode: 0o600, flag: 'wx' }
       );
+      expect(fsMock.renameSync).toHaveBeenCalledWith(temporary, CONFIG_FILE);
     });
   });
 
@@ -257,7 +281,9 @@ describe('config', () => {
       fsMock.existsSync.mockReturnValue(false);
 
       showConfig();
-      expect(logSpy).toHaveBeenCalledWith('No credentials configured');
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('No credentials configured'));
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('switchbot auth keychain get'));
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('switchbot auth qr'));
     });
 
     it('prints read error without throwing when file content is unreadable', () => {
@@ -311,9 +337,9 @@ describe('config', () => {
 
       expect(fsMock.mkdirSync).toHaveBeenCalledWith(
         path.resolve('/custom/nested'),
-        { recursive: true }
+        { recursive: true, mode: 0o700 }
       );
-      const writePath = fsMock.writeFileSync.mock.calls[0][0] as string;
+      const writePath = fsMock.renameSync.mock.calls[0][1] as string;
       expect(path.resolve(writePath)).toBe(path.resolve('/custom/nested/cfg.json'));
     });
 
@@ -376,9 +402,9 @@ describe('config', () => {
 
       expect(fsMock.mkdirSync).toHaveBeenCalledWith(
         path.join(FAKE_HOME, '.switchbot', 'profiles'),
-        { recursive: true },
+        { recursive: true, mode: 0o700 },
       );
-      const writePath = fsMock.writeFileSync.mock.calls[0][0] as string;
+      const writePath = fsMock.renameSync.mock.calls[0][1] as string;
       expect(writePath).toBe(path.join(FAKE_HOME, '.switchbot', 'profiles', 'home.json'));
     });
 

@@ -16,8 +16,8 @@ import { parseErrorText } from '../helpers/mcp-test-utils.js';
 const doorbell = { deviceName: 'Doorbell', deviceType: 'Vision Doorbell' };
 const inventory = {
   deviceList: [
-    { ...doorbell, deviceId: 'LINKED', lockDeviceId: 'LOCK1', enableCloudService: true },
-    { ...doorbell, deviceId: 'UNLINKED', lockDeviceId: null, enableCloudService: false },
+    { ...doorbell, deviceId: 'LINKED', lockDeviceId: 'LOCK1', enableCloudService: true, familyName: 'Home' },
+    { ...doorbell, deviceId: 'UNLINKED', lockDeviceId: null, enableCloudService: false, familyName: null },
     { ...doorbell, deviceId: 'UNKNOWN' },
   ],
   infraredRemoteList: [{ deviceId: 'IR1', deviceName: 'DVD', remoteType: 'DVD Player', hubDeviceId: 'HUB' }],
@@ -156,7 +156,7 @@ describe('OpenAPI device contracts', () => {
 
 describe('MCP wire contracts', () => {
   it('discovers inventory and command schemas and retains all cloud states', async () => withMcp(async client => {
-    expect.assertions(12);
+    expect.assertions(13);
     const { tools } = await client.listTools();
     const inventorySchema = tools.find(tool => tool.name === 'list_devices')?.outputSchema as ContractSchema | undefined;
     const success = inventorySchema?.oneOf?.find(branch => branch.properties?.deviceList);
@@ -165,7 +165,7 @@ describe('MCP wire contracts', () => {
     const physical = inventorySchema?.properties?.deviceList?.items;
     expectRequiredFields(physical, ['deviceId', 'deviceName']);
     expect(physical?.properties).toMatchObject({
-      deviceId: { type: 'string' }, deviceName: { type: 'string' }, enableCloudService: { type: 'boolean' },
+      deviceId: { type: 'string' }, deviceName: { type: 'string' }, enableCloudService: { type: 'boolean' }, familyName: { type: 'string' },
     });
     const infrared = inventorySchema?.properties?.infraredRemoteList?.items;
     expectRequiredFields(infrared, ['deviceId', 'deviceName', 'remoteType']);
@@ -179,7 +179,12 @@ describe('MCP wire contracts', () => {
     const result = await client.callTool({ name: 'list_devices', arguments: {} });
     expect(result.isError).toBeFalsy();
     const { deviceList, infraredRemoteList } = JSON.parse(JSON.stringify(result.structuredContent));
-    expect(deviceList).toMatchObject(inventory.deviceList);
+    expect(deviceList).toMatchObject([
+      inventory.deviceList[0],
+      { ...doorbell, deviceId: 'UNLINKED', lockDeviceId: null, enableCloudService: false },
+      inventory.deviceList[2],
+    ]);
+    expect(deviceList[1]).not.toHaveProperty('familyName');
     expect(deviceList[2]).not.toHaveProperty('enableCloudService');
     expect(infraredRemoteList).toMatchObject(inventory.infraredRemoteList);
   }));

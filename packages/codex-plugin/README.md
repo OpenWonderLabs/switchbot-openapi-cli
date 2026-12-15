@@ -50,42 +50,20 @@ Then restart Codex and ask:
 
 > List my SwitchBot devices and tell me which ones are currently on.
 
-## If install succeeds but you are not logged in
+## Sign in or reconnect
 
-This usually means the plugin installed, but the browser auth step did not run
-or did not complete.
+In a trusted private chat, say **“Sign me in to SwitchBot.”** With CLI access and inline images, the agent shows a QR code and, when available, a clickable official link right away. Private chat history is fine; don't forward the message. Scan with the SwitchBot App or open the link on the CLI computer. Tell the agent when you're done. Check the destination before approving a save or replacement.
 
-Run:
+In a group, public or shared chat, or if the client cannot privately display images, run this yourself in a **private terminal**:
 
-```bash
-switchbot-codex-auth
-```
-
-If you prefer the CLI directly:
-
-```bash
-switchbot auth login
-switchbot doctor
-```
-
-Do not paste your token or secret into Codex chat. The login flow stores
-credentials in your OS keychain.
-
-## Re-login
-
-Use this when `switchbot doctor` reports auth failures, the token was rotated,
-or Codex says credentials exist but are rejected.
-
-```bash
-switchbot auth logout
-switchbot auth login
-switchbot doctor
+~~~bash
+switchbot auth qr
 switchbot devices list
-```
+~~~
 
-After re-login, restart Codex and retry:
+The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. An explicit `--profile` (including `default`) or `--config` saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted. If `switchbot auth --help` lists only legacy login, use `switchbot auth login` instead. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
 
-> List my SwitchBot devices and tell me which ones are currently on.
+The explicit `switchbot-codex-auth` helper checks for existing credentials and uses QR sign-in if advertised by the installed CLI. It falls back to browser login only when the CLI lacks QR support, never after cancellation or failure. Restart Codex after connecting. The default MCP server does not expose `auth_login`.
 
 ## Verify End-To-End
 

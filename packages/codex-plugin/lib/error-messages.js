@@ -1,29 +1,31 @@
 // packages/codex-plugin/lib/error-messages.js
+const agentSignIn = 'In a trusted private chat, ask a CLI-enabled agent to sign in. It can show the QR and official link directly. Never in a group, public or shared chat. Confirm before saving.';
+
 export const ERRORS = {
   'auth-not-configured': {
     reason: 'SwitchBot credentials are not configured.',
-    fix:    'switchbot auth login',
-    hint:   'Run the fix command, then restart your MCP client.',
+    fix:    'switchbot auth qr',
+    hint:   `${agentSignIn} Or use a private terminal. Scan with the SwitchBot App or click the sign-in link on this computer, then restart your MCP client.`,
   },
   'auth-login-failed': {
     reason: 'Login failed — the CLI returned a non-zero exit code.',
-    fix:    'switchbot auth login',
-    hint:   'Check your network connection and try again.',
+    fix:    'switchbot auth qr',
+    hint:   'Check your connection. Only start another login if you choose to, in a private terminal.',
   },
   'token-expired': {
-    reason: 'Credentials exist but doctor check failed — token may be expired.',
-    fix:    'switchbot auth logout && switchbot auth login',
-    hint:   'After re-login, run `switchbot doctor` to verify.',
+    reason: 'The SwitchBot token has expired.',
+    fix:    'switchbot auth qr',
+    hint:   `${agentSignIn} Or sign in from a private terminal without deleting credentials first. Verify with \`switchbot devices list\`.`,
   },
   'credentials-invalid': {
     reason: 'Credentials were found, but SwitchBot rejected them.',
-    fix:    'switchbot auth logout && switchbot auth login',
-    hint:   'Use this when install succeeded but the browser login did not complete cleanly, or the token was rotated.',
+    fix:    'switchbot auth qr',
+    hint:   `${agentSignIn} Or sign in from a private terminal without deleting credentials first. Verify with \`switchbot devices list\`.`,
   },
   'doctor-check-failed': {
-    reason: 'The CLI could not complete the post-login health check.',
-    fix:    'switchbot doctor',
-    hint:   'Inspect the doctor output for network, API, or proxy failures before retrying login.',
+    reason: 'The CLI could not complete the health check.',
+    fix:    'switchbot doctor --section credentials --json',
+    hint:   'Check the network, proxy and CLI configuration. A diagnostic failure does not mean your credentials expired.',
   },
   'cli-not-installed': {
     reason: 'switchbot CLI is not installed or not in PATH.',

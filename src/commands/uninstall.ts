@@ -23,6 +23,8 @@ import readline from 'node:readline';
 import { resolvePolicyPath } from '../policy/load.js';
 import { skillLinkPathFor, type AgentName } from '../install/default-steps.js';
 import { selectCredentialStore } from '../credentials/keychain.js';
+import { deleteStoredCredentials } from '../credentials/change.js';
+import { readCredentialScope } from '../credentials/scope.js';
 import { isJsonMode, printJson } from '../utils/output.js';
 import { getActiveProfile } from '../lib/request-context.js';
 import chalk from 'chalk';
@@ -161,12 +163,14 @@ Examples:
           const ok = yes ? true : await prompt(`Delete credentials for profile "${profile}" from the keychain?`, false);
           if (!ok) return { action: 'remove-credentials', status: 'skipped', detail: `profile=${profile}` };
           try {
+            const scope = readCredentialScope(profile, true);
             const store = await selectCredentialStore();
-            await store.delete(profile);
+            const { revision } = await deleteStoredCredentials(scope, store, profile);
+            const backup = revision.startsWith('keychain:') ? '; backup file retained, not used automatically' : '';
             return {
               action: 'remove-credentials',
               status: 'removed',
-              detail: `profile=${profile} (backend=${store.describe().tag})`,
+              detail: `profile=${profile} (backend=${store.describe().tag})${backup}`,
             };
           } catch (err) {
             return {

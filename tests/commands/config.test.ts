@@ -56,6 +56,14 @@ describe('config command', () => {
       expect(res.stdout.join('\n')).toContain('Credentials saved');
     });
 
+    it('does not report success or publish a change when saving fails', async () => {
+      configMock.saveConfig.mockImplementationOnce(() => { throw new Error('Cannot write credentials'); });
+      const result = await runCli(registerConfigCommand, ['--json', 'config', 'set-token', 'MY_T', 'MY_S']);
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout.join('')).error).toMatchObject({ kind: 'runtime', message: 'Cannot write credentials' });
+      expect(fs.existsSync(path.join(isolatedHome, '.switchbot', '.credential-revision'))).toBe(false);
+    });
+
     it('warns on stderr when positional token/secret are passed', async () => {
       const res = await runCli(registerConfigCommand, ['config', 'set-token', 'MY_T', 'MY_S']);
       expect(res.stderr.join('\n').toLowerCase()).toMatch(/discouraged/);
@@ -70,6 +78,17 @@ describe('config command', () => {
       expect(argvAtCallTime).not.toContain('RAW_TOK');
       expect(argvAtCallTime).not.toContain('RAW_SEC');
       expect(argvAtCallTime.filter((a) => a === '***').length).toBeGreaterThanOrEqual(2);
+    });
+
+    it.each(['--config', '--profile'])('does not redact or redirect %s between the subcommand and the token', async option => {
+      const target = option === '--config' ? path.join(isolatedHome, 'work.json') : 'work';
+      let seen: string[] = [];
+      configMock.saveConfig.mockImplementation(() => { seen = [...process.argv]; });
+      const res = await runCli(registerConfigCommand, ['config', 'set-token', option, target, 'tok-value', 'key-value']);
+      expect(res.exitCode).toBeNull();
+      expect(seen).toContain(target);
+      expect(seen).not.toContain('tok-value');
+      expect(seen).not.toContain('key-value');
     });
 
     it('fails when token is missing (no positional, no --from-*)', async () => {

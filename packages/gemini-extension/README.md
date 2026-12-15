@@ -40,11 +40,18 @@ If an active SwitchBot extension already provides the server, Gemini settings ta
 
 ## Credentials
 
-Prefer the explicit login flow before configuring extension settings:
+In a trusted private chat, say **“Sign me in to SwitchBot.”** With CLI access and inline images, the agent shows a QR code and, when available, a clickable official link right away. Private chat history is fine; don't forward the message. Scan with the SwitchBot App or open the link on the CLI computer. Tell the agent when you're done. Check the destination before approving a save or replacement.
+
+In a group, public or shared chat, or if the client cannot privately display images, run this yourself in a **private terminal**:
 
 ~~~bash
-switchbot auth login
+switchbot auth qr
+switchbot devices list
 ~~~
+
+The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. An explicit `--profile` (including `default`) or `--config` saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted. If `switchbot auth --help` lists only legacy login, use `switchbot auth login` instead. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
+
+The default MCP server does not expose `auth_login`. Leave the optional Gemini credential settings empty to use the CLI's stored login.
 
 The CLI resolves credentials in this order: environment variables, OS keychain, then its configuration file. Gemini extension settings provide the environment-variable values when configured. Leaving those settings empty does not prevent the CLI from using keychain or configuration-file credentials. Never copy a token or secret from a configuration file into chat.
 

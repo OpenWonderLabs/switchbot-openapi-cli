@@ -24,6 +24,9 @@ vi.mock('../../src/install/claude-code-checks.js', async (importOriginal) => {
   };
 });
 
+const terminalLogin = vi.hoisted(() => vi.fn());
+vi.mock('../../src/auth/terminal-scan-login.js', () => ({ runTerminalScanLogin: terminalLogin }));
+
 const tryLoadConfigMock = vi.hoisted(() => vi.fn());
 vi.mock('../../src/config.js', async (importOriginal) => {
   const actual = await importOriginal() as Record<string, unknown>;
@@ -63,6 +66,7 @@ beforeEach(() => {
   checkMcpRegisteredMock.mockReset();
   registerMcpMock.mockReset();
   tryLoadConfigMock.mockReset();
+  terminalLogin.mockReset();
 });
 
 function run(extraArgs: string[] = []) {
@@ -140,11 +144,12 @@ describe('claude-code setup — auth step', () => {
     mockSpawnOk();
   });
 
-  it('skips auth login when credentials already present', async () => {
+  it('skips QR login when credentials are already present', async () => {
     tryLoadConfigMock.mockReturnValue({ token: 'tok', secret: 'sec' });
     const res = await run();
     expect(res.exitCode).toBe(0);
     expect(res.stdout.join(' ')).toMatch(/credentials present/i);
+    expect(terminalLogin).not.toHaveBeenCalled();
   });
 
   it('reports failed with --yes when credentials missing', async () => {
@@ -152,6 +157,22 @@ describe('claude-code setup — auth step', () => {
     const res = await run();
     expect(res.exitCode).toBe(1);
     expect(res.stdout.join(' ')).toMatch(/credentials-missing/i);
+    expect(res.stdout.join(' ')).toContain('switchbot auth qr');
+    expect(res.stdout.join(' ')).toContain('trusted private chat');
+    expect(res.stdout.join(' ')).toContain('--no-wait --json');
+    expect(terminalLogin).not.toHaveBeenCalled();
+  });
+
+  it('returns scoped recovery instructions rather than starting auth in JSON mode', async () => {
+    tryLoadConfigMock.mockReturnValue(null);
+    const res = await runCli(registerClaudeCodeCommand, ['--profile', 'default', 'claude-code', 'setup', '--json']);
+    expect(res.exitCode).toBe(1);
+    const data = JSON.parse(res.stdout.join('')).data;
+    expect(data.ok).toBe(false);
+    const auth = data.outcomes.find((result: { step: string }) => result.step === 'auth');
+    expect(auth.status).toBe('failed');
+    expect(JSON.parse(auth.message).hint).toContain('switchbot --profile default auth qr');
+    expect(terminalLogin).not.toHaveBeenCalled();
   });
 });
 

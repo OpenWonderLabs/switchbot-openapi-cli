@@ -9,30 +9,9 @@ import {
   type Check,
 } from '../install/gemini-checks.js';
 import { isJsonMode, printJson } from '../utils/output.js';
-import { getActiveProfile } from '../lib/request-context.js';
-import { getConfigPath } from '../utils/flags.js';
+import { credentialsPresent, SetupAuth } from '../install/setup-auth.js';
 
 const SWITCHBOT_CLI_PACKAGE = '@switchbot/openapi-cli';
-
-async function credentialsPresent(): Promise<boolean> {
-  try {
-    const { tryLoadConfig } = await import('../config.js');
-    const cfg = tryLoadConfig();
-    return Boolean(cfg?.token && cfg?.secret);
-  } catch {
-    return false;
-  }
-}
-
-function buildAuthLoginArgv(profile: string, configPath?: string): string[] {
-  const cliPath = process.argv[1] ?? '';
-  return [
-    cliPath,
-    ...(profile !== 'default' ? ['--profile', profile] : []),
-    ...(configPath ? ['--config', configPath] : []),
-    'auth', 'login',
-  ];
-}
 
 interface StepOutcome {
   step: string;
@@ -51,7 +30,7 @@ const SETUP_STEPS: readonly StepDef[] = [
   { name: 'check-network',         description: 'Probe npm registry',                                           skippable: true  },
   { name: 'install-switchbot-cli', description: 'Install @switchbot/openapi-cli if missing or outdated',        skippable: true  },
   { name: 'register-mcp',          description: 'Write switchbot MCP entry to ~/.gemini/settings.json',         skippable: false },
-  { name: 'auth',                  description: 'Verify credentials; spawn auth login if missing',              skippable: true  },
+  { name: 'auth',                  description: 'Verify credentials; run auth qr in a private terminal if missing', skippable: true  },
   { name: 'doctor-verify',         description: 'Run base doctor checks and report health',                     skippable: false },
 ];
 
@@ -105,20 +84,6 @@ function setupStepRegisterMcp(): StepOutcome {
   return { step: 'register-mcp', status: 'ok', message: r.alreadyRegistered ? `already registered. ${hint}` : `registered switchbot MCP server. ${hint}` };
 }
 
-async function setupStepAuth(ctx: { profile: string; configPath?: string; nonInteractive: boolean }): Promise<StepOutcome> {
-  if (await credentialsPresent()) {
-    return { step: 'auth', status: 'ok', message: 'credentials present (synced from switchbot CLI config)' };
-  }
-  if (ctx.nonInteractive) {
-    return { step: 'auth', status: 'failed', message: JSON.stringify({ reason: 'credentials-missing', hint: 'run: switchbot auth login' }) };
-  }
-  console.log(chalk.dim('No existing credentials found. Starting auth login...'));
-  console.log(chalk.dim('Tip: credentials configured here are shared with the Gemini extension.'));
-  const r = spawnSync(process.execPath, buildAuthLoginArgv(ctx.profile, ctx.configPath), { stdio: 'inherit' });
-  if ((r.status ?? 1) !== 0) return { step: 'auth', status: 'failed', message: `auth login exited ${r.status ?? 1}` };
-  return { step: 'auth', status: 'ok', message: 'auth login completed — credentials will be used by Gemini extension' };
-}
-
 const GEMINI_DOCTOR_SECTIONS = ['node', 'path', 'credentials', 'mcp', 'policy'] as const;
 
 async function setupStepDoctorVerify(): Promise<StepOutcome> {
@@ -132,13 +97,13 @@ async function setupStepDoctorVerify(): Promise<StepOutcome> {
 export async function isGeminiAlreadyConfigured(): Promise<boolean> {
   if (checkGeminiCli().status !== 'ok') return false;
   if (checkMcpRegistered().status === 'fail') return false;
-  if (!await credentialsPresent()) return false;
+  if (!credentialsPresent()) return false;
   return true;
 }
 
 async function runSetup(
   skip: Set<string>,
-  ctx: { profile: string; configPath?: string; nonInteractive: boolean },
+  auth: SetupAuth,
 ): Promise<{ outcomes: StepOutcome[]; anyFailed: boolean; preflightFailed: boolean }> {
   const outcomes: StepOutcome[] = [];
   let preflightFailed = false;
@@ -154,8 +119,8 @@ async function runSetup(
     else if (step.name === 'check-network')          outcome = setupStepCheckNetwork();
     else if (step.name === 'install-switchbot-cli')  outcome = setupStepInstallSwitchbotCli();
     else if (step.name === 'register-mcp')           outcome = setupStepRegisterMcp();
-    else if (step.name === 'auth')                   outcome = await setupStepAuth(ctx);
-    else                                             outcome = await setupStepDoctorVerify();
+    else if (step.name === 'auth')                   outcome = await auth.run('auth');
+    else                                             outcome = await auth.verify(setupStepDoctorVerify);
     outcomes.push(outcome);
     if (step.name === 'check-gemini-cli' && outcome.status === 'failed') { preflightFailed = true; break; }
     if (step.name === 'check-network' && outcome.status === 'warn') networkOffline = true;
@@ -196,7 +161,7 @@ function registerGeminiSetupSubcommand(gemini: Command): void {
     .command('setup')
     .description('Bootstrap the Gemini CLI integration: install CLI if missing, register MCP server, auth, verify')
     .option('--skip <names>', 'Comma-separated step names to skip (skippable: "check-network", "install-switchbot-cli", "auth")')
-    .option('--yes', 'Non-interactive mode: do not spawn auth login, fail fast if credentials missing')
+    .option('--yes', 'Non-interactive mode: fail if credentials are missing instead of starting auth qr')
     .addHelpText('after', `
 Global flags that also apply to this command:
   --dry-run    Print step list without executing any changes
@@ -207,10 +172,8 @@ Global flags that also apply to this command:
       const skipCheck = validateSkip(skip);
       if (!skipCheck.ok) { console.error(`invalid --skip: '${skipCheck.offending}' is not skippable`); process.exit(2); return; }
 
-      const globalOpts = command.parent?.parent?.opts() ?? {};
-      const dryRun = Boolean(globalOpts.dryRun);
-      const profile = getActiveProfile() ?? 'default';
-      const configPath = getConfigPath();
+      const program = command.parent!.parent!;
+      const dryRun = Boolean(program.opts().dryRun);
 
       if (dryRun) {
         if (isJsonMode()) {
@@ -235,8 +198,8 @@ Global flags that also apply to this command:
 
       if (!isJsonMode()) { console.log(chalk.bold('Setting up Gemini CLI integration...')); console.log(''); }
 
-      const ctx = { profile, configPath, nonInteractive: Boolean(opts.yes) };
-      const { outcomes, anyFailed, preflightFailed } = await runSetup(skip, ctx);
+      const auth = new SetupAuth(program, opts.yes);
+      const { outcomes, anyFailed, preflightFailed } = await runSetup(skip, auth);
 
       if (isJsonMode()) {
         printJson({ ok: !anyFailed, hasWarnings: outcomes.some((o) => o.status === 'warn'), preflightFailed, outcomes, ...(anyFailed ? {} : { extensionHint: 'gemini extensions install /absolute/path/to/gemini-extension' }) });
@@ -254,7 +217,7 @@ Global flags that also apply to this command:
           console.log(chalk.dim('  gemini extensions install /absolute/path/to/gemini-extension'));
           console.log(chalk.dim('  (provides GEMINI.md safety tiers, name resolution, and 23 slash commands)'));
           console.log('');
-          console.log(chalk.dim('After restart, ask: "List my SwitchBot devices."'));
+          console.log(chalk.dim(auth.nextStep()));
         } else if (preflightFailed) {
           console.log(chalk.red('Preflight failed — install Gemini CLI first (https://github.com/google-gemini/gemini-cli), then re-run.'));
         } else {

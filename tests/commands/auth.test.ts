@@ -11,7 +11,10 @@ import path from 'node:path';
 import { Command } from 'commander';
 import { registerAuthCommand } from '../../src/commands/auth.js';
 import { expectJsonEnvelopeShape } from '../helpers/contracts.js';
-import { saveConfig } from '../../src/config.js';
+import { loadConfig, saveConfig } from '../../src/config.js';
+import { publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
+import { registerCacheCommand } from '../../src/commands/cache.js';
+import { runCli as runCommand } from '../helpers/cli.js';
 import { getCachedStatus, loadCache, resetListCache, resetStatusCache, setCachedStatus, updateCacheFromDeviceList } from '../../src/devices/cache.js';
 import { __resetPrimedCredentials, getPrimedCredentials, primeCredentials } from '../../src/credentials/prime.js';
 import { idempotencyCache } from '../../src/lib/idempotency.js';
@@ -159,6 +162,14 @@ describe('auth keychain get', () => {
     // must not leak either raw value
     expect(joined).not.toContain('abcdefghij');
     expect(joined).not.toContain('zyxwv');
+  });
+
+  it('does not report the fallback file as a usable keychain entry', async () => {
+    saveConfig('backup-token', 'backup-secret');
+    publishCredentialRevision(readCredentialScope(), true);
+    selectMock.mockResolvedValue(makeStore({ name: 'file', getResult: { token: 'backup-token', secret: 'backup-secret' } }));
+    const res = await runCli(['--json', 'auth', 'keychain', 'get']);
+    expect(JSON.parse(res.stdout.join('')).data).toEqual({ profile: 'default', backend: 'file', present: false });
   });
 
   it('returns length + masked preview under --json', async () => {
@@ -463,6 +474,22 @@ describe('auth login', () => {
     expect(store.set).toHaveBeenCalledWith('default', { token: 'tok-abc123', secret: 'sec-xyz987' });
   });
 
+  it('never downgrades a protected profile to the fallback file when signing in', async () => {
+    saveConfig('old-token', 'old-secret');
+    publishCredentialRevision(readCredentialScope(), true);
+    const prior = readCredentialScope();
+    const file = makeStore({ name: 'file' });
+    selectMock.mockResolvedValue(file);
+    browserLoginMock.mockResolvedValue({ token: 'new-token', secret: 'new-secret' });
+    verifyCredsMock.mockResolvedValue({ ok: true });
+    const res = await runCli(['auth', 'login', '--no-open', '--json']);
+    expect(res.exitCode).toBe(1);
+    expect(JSON.parse(res.stdout.join('')).error).toMatchObject({ kind: 'runtime', message: expect.stringMatching(/keychain/i) });
+    expect(file.set).not.toHaveBeenCalled();
+    expect(readCredentialScope()).toEqual(prior);
+    expect(JSON.parse(fs.readFileSync(prior.file, 'utf8')).token).toBe('old-token');
+  });
+
   it('exits 1 when browserLogin rejects', async () => {
     browserLoginMock.mockRejectedValue(new Error('user cancelled'));
     const res = await runCli(['auth', 'login', '--no-open']);
@@ -490,6 +517,49 @@ describe('auth login', () => {
     expect(data).toHaveProperty('verified', true);
   });
 
+  it.each(['{"token":"damaged"', 'null', '[]', '{"token":{"foo":42}}', '{"name":"project","description":"unrelated"}'])('keeps invalid or unrelated --config data intact: %s', async original => {
+    const file = path.join(isolatedHome, 'private.json');
+    fs.writeFileSync(file, original);
+    browserLoginMock.mockResolvedValue({ token: 'next-token', secret: 'next-secret' });
+    verifyCredsMock.mockResolvedValue({ ok: true });
+    const result = await runCli(['auth', 'login', '--no-open', '--config', file, '--json']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout[0]).error.message).toMatch(/invalid|unrecognized/i);
+    expect(result.stdout.join('') + result.stderr.join('')).not.toContain(file);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
+  it('rotates the explicit file privately, retaining extensions but not the old account identity', async () => {
+    const file = path.join(isolatedHome, 'private.json');
+    const metadata = { label: 'office', custom: { keep: true } };
+    fs.writeFileSync(file, JSON.stringify({ token: 'old', secret: 'old', accountName: 'former', ...metadata }));
+    fs.chmodSync(file, 0o644);
+    browserLoginMock.mockResolvedValue({ token: 'next-token', secret: 'next-secret' });
+    verifyCredsMock.mockResolvedValue({ ok: true });
+    expect((await runCli(['auth', 'login', '--config', file, '--no-open'])).exitCode).toBe(0);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ...metadata, token: 'next-token', secret: 'next-secret' });
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('never reports a failed save if the revision becomes unreadable after the file replacement', async () => {
+    const file = path.join(isolatedHome, 'portable.json');
+    browserLoginMock.mockResolvedValue({ token: 'saved-token', secret: 'saved-secret' });
+    verifyCredsMock.mockResolvedValue({ ok: true });
+    const read = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation((name, options) => {
+      if (String(name).endsWith('.credential-revision') && fs.existsSync(file)) throw new Error('read refused');
+      return read(name, options);
+    });
+    try {
+      const res = await runCli(['auth', 'login', '--config', file, '--no-open', '--json']);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).token).toBe('saved-token');
+      expect(JSON.parse(res.stdout[0]).error).toMatchObject({ state: 'saved_unsynced', message: expect.stringMatching(/cache clear/) });
+      expect(res.exitCode).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('writes credentials directly to the --config file instead of the keychain', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-auth-login-config-'));
     const configFile = path.join(tmpDir, 'portable.json');
@@ -504,6 +574,8 @@ describe('auth login', () => {
         'auth', 'login', '--no-open',
       ]);
       expect(res.exitCode).toBe(0);
+      expect(res.stdout.join(' ')).toContain('saved to the specified --config file');
+      expect(res.stdout.join(' ')).not.toContain('profile "default"');
 
       // Credentials must be written to the config file, NOT to the keychain
       expect(selectMock).not.toHaveBeenCalled();
@@ -569,12 +641,95 @@ describe('authentication cache lifecycle', () => {
     const args = command === 'login' ? ['auth', 'login', '--no-open']
       : command === 'set' ? ['auth', 'keychain', 'set', '--stdin-file', input]
         : ['auth', 'keychain', command, ...(command === 'delete' ? ['--yes'] : [])];
-    expect((await runCli(args)).exitCode).toBe(1);
+    const result = await runCli(args);
+    expect(result.exitCode).toBe(1);
+    if (command === 'login' && failure === 'persistence') {
+      expect(result.stderr.join(' ')).toContain('Failed to save credentials');
+      expect(result.stderr.join(' ')).not.toContain('verification failed');
+    }
     expect(loadCache()?.devices.OLD.name).toBe('Old device');
     expect(getCachedStatus('OLD', 60_000)).toEqual({ power: 'on' });
     expect(getPrimedCredentials('default')?.token).toBe('old-token');
     expect(await idempotencyCache.run('key', async () => 'unexpected repeat', undefined, 'default'))
       .toEqual({ result: 'old result', replayed: true });
+  });
+
+  it.each(['set', 'migrate', 'delete'])('distinguishes a completed keychain %s from a failed refresh', async command => {
+    const file = path.join(isolatedHome, '.switchbot', 'config.json');
+    const args = command === 'set' ? ['--stdin-file', file] : command === 'delete' ? ['--yes'] : [];
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      if (String(destination).endsWith('.credential-revision')) throw new Error('revision unavailable');
+      return rename(source, destination);
+    });
+    try {
+      const result = await runCli(['--json', 'auth', 'keychain', command, ...args]);
+      expect(result.exitCode).toBe(1);
+      const action = command === 'delete' ? 'deleted' : 'saved';
+      expect(JSON.parse(result.stdout[0]).error).toMatchObject({
+        state: `${action}_unsynced`, message: expect.stringContaining(`Credentials ${action}`),
+      });
+      expect(() => getPrimedCredentials('default')).toThrow(/cache clear/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await runCommand(registerCacheCommand, ['cache', 'clear'])).exitCode).toBeNull();
+    expect(getPrimedCredentials('default')).toBeNull();
+  });
+
+  it('recovers an interrupted native revision after restart without re-enabling an old file account', async () => {
+    selectMock.mockResolvedValue(makeStore({ name: 'keychain' }));
+    browserLoginMock.mockResolvedValue({ token: 'native-token', secret: 'native-secret' });
+    verifyCredsMock.mockResolvedValue({ ok: true });
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('.credential-revision')) throw new Error('publication interrupted');
+      return rename(from, to);
+    });
+    try {
+      const login = await runCli(['auth', 'login', '--no-open', '--json']);
+      expect(JSON.parse(login.stdout[0]).error.state).toBe('saved_unsynced');
+    } finally {
+      spy.mockRestore();
+    }
+
+    __resetPrimedCredentials();
+    selectMock.mockResolvedValue(makeStore({ name: 'file', getResult: { token: 'old-token', secret: 'old-secret' } }));
+    expect(() => loadConfig()).toThrow(/cache clear/);
+    expect((await runCommand(registerCacheCommand, ['cache', 'clear', '--key', 'list'])).exitCode).toBe(1);
+    expect(() => readCredentialScope()).toThrow(/cache clear/);
+    const repair = await runCommand(registerCacheCommand, ['cache', 'clear', '--json']);
+    expect(repair.exitCode).toBeNull();
+    expect(JSON.parse(repair.stdout[0]).data).toMatchObject({ credentialsSynchronized: true });
+    expect(readCredentialScope().requireKeychain).toBe(true);
+    await expect(primeCredentials('default')).rejects.toThrow(/keychain/i);
+    expect(() => loadConfig()).toThrow(/keychain/i);
+    selectMock.mockResolvedValue(makeStore({ name: 'keychain', getResult: { token: 'native-token', secret: 'native-secret' } }));
+    await primeCredentials('default');
+    expect(loadConfig().token).toBe('native-token');
+  });
+
+  it('publishes a new revision even when a stale inventory cannot be removed', async () => {
+    browserLoginMock.mockResolvedValue({ token: 'new-token', secret: 'new-secret' });
+    verifyCredsMock.mockResolvedValue({ ok: true });
+    const unlink = fs.unlinkSync;
+    const spy = vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
+      if (String(file).endsWith('devices.json')) throw new Error('read-only cache');
+      unlink(file);
+    });
+    try {
+      const result = await runCli(['auth', 'login', '--no-open', '--json']);
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout[0]).error).toMatchObject({
+        state: 'saved_unsynced', message: expect.stringMatching(/Credentials saved.*cache clear/i),
+      });
+      resetListCache();
+      expect(loadCache()).toBeNull();
+      expect(getCachedStatus('OLD', 60_000)).toBeNull();
+      expect(getPrimedCredentials('default')).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('invalidates the modified keychain profile rather than an unrelated --config directory', async () => {

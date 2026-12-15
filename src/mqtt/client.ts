@@ -13,7 +13,7 @@ export class SwitchBotMqttClient {
   private credentialExpired = false;
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 10;
-  private disconnecting = false;
+  private session?: AbortController;
   private handlers: Set<(state: MqttState) => void> = new Set();
   private messageHandlers: Set<(topic: string, payload: Buffer) => void> = new Set();
   private credentialRefreshCallback?: CredentialRefreshCallback;
@@ -25,7 +25,15 @@ export class SwitchBotMqttClient {
 
   async connect(): Promise<void> {
     if (this.client && this.state === 'connected') return;
+    // Only an explicit connect starts a new session. Old callbacks and queued
+    // reconnects keep their aborted signal even after another connect().
+    this.session?.abort();
+    this.session = new AbortController();
+    await this.open(this.session.signal);
+  }
 
+  private async open(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
     // Remove stale listeners before replacing the client instance, otherwise
     // the old client's close event fires after the new connection is established
     // (AWS IoT drops the old session), triggering a spurious reconnect loop.
@@ -36,6 +44,7 @@ export class SwitchBotMqttClient {
     }
 
     this.setState('connecting');
+    if (signal.aborted) return;
     this.credentialExpired = false;
     this.reconnectAttempts = 0;
 
@@ -55,21 +64,25 @@ export class SwitchBotMqttClient {
         reschedulePings: true,
       };
 
-      this.client = connect(brokerUrl, options);
+      const client = connect(brokerUrl, options);
+      this.client = client;
 
-      this.client.on('connect', () => {
+      client.on('connect', () => {
+        if (signal.aborted) return;
         this.reconnectAttempts = 0;
         this.setState('connected');
         this.credentialExpired = false;
       });
 
-      this.client.on('message', (topic, payload) => {
+      client.on('message', (topic, payload) => {
+        if (signal.aborted) return;
         for (const handler of this.messageHandlers) {
           handler(topic, payload);
         }
       });
 
-      this.client.on('error', (err) => {
+      client.on('error', (err) => {
+        if (signal.aborted) return;
         if (
           err instanceof Error &&
           (err.message.includes('certificate') ||
@@ -80,70 +93,74 @@ export class SwitchBotMqttClient {
         }
       });
 
-      this.client.on('close', () => {
-        if (this.disconnecting) return;
+      client.on('close', () => {
+        if (signal.aborted) return;
         if (this.credentialExpired) {
           this.setState('failed');
         } else if (this.reconnectAttempts < this.maxReconnectAttempts) {
-          this.attemptReconnect();
+          void this.attemptReconnect(signal);
         } else {
           this.setState('failed');
         }
       });
 
+      if (client.connected) return;
       await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          reject(new Error('MQTT connection timeout'));
-        }, 15000);
-
-        const onConnect = () => {
+        const finish = (error?: Error) => {
           clearTimeout(timeout);
-          this.client?.removeListener('error', onError);
-          resolve();
+          signal.removeEventListener('abort', onAbort);
+          client.removeListener('connect', onConnect);
+          client.removeListener('error', finish);
+          if (error) reject(error);
+          else resolve();
         };
-
-        const onError = (err: Error) => {
-          clearTimeout(timeout);
-          this.client?.removeListener('connect', onConnect);
-          reject(err);
-        };
-
-        if (this.client?.connected) {
-          clearTimeout(timeout);
-          resolve();
-        } else {
-          this.client?.once('connect', onConnect);
-          this.client?.once('error', onError);
-        }
+        const onConnect = () => finish();
+        const onAbort = () => finish(new Error('MQTT connection cancelled'));
+        const timeout = setTimeout(() => finish(new Error('MQTT connection timeout')), 15000);
+        client.once('connect', onConnect);
+        client.once('error', finish);
+        signal.addEventListener('abort', onAbort, { once: true });
       });
     } catch (err) {
-      this.setState('failed');
+      if (!signal.aborted) this.setState('failed');
       throw err;
     }
   }
 
-  private async attemptReconnect(): Promise<void> {
+  private async attemptReconnect(signal: AbortSignal): Promise<void> {
     this.reconnectAttempts++;
     this.setState('reconnecting');
+    if (signal.aborted) return;
 
     if (this.credentialExpired && this.credentialRefreshCallback) {
       try {
-        this.credential = await this.credentialRefreshCallback();
+        const credential = await this.credentialRefreshCallback();
+        if (signal.aborted) return;
+        this.credential = credential;
         this.credentialExpired = false;
       } catch {
-        this.setState('failed');
+        if (!signal.aborted) this.setState('failed');
         return;
       }
     }
 
     const delay = Math.min(30000, 1000 * Math.pow(2, this.reconnectAttempts - 1));
-    await new Promise((r) => setTimeout(r, delay));
+    await new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, delay);
+      signal.addEventListener('abort', done, { once: true });
+    });
 
     try {
-      await this.connect();
+      await this.open(signal);
     } catch {
+      if (signal.aborted) return;
       if (this.reconnectAttempts < this.maxReconnectAttempts) {
-        await this.attemptReconnect();
+        await this.attemptReconnect(signal);
       } else {
         this.setState('failed');
       }
@@ -192,14 +209,13 @@ export class SwitchBotMqttClient {
   }
 
   async disconnect(): Promise<void> {
-    this.disconnecting = true;
-    if (this.client) {
-      await new Promise<void>((resolve) => {
-        this.client?.end(false, () => resolve());
-      });
-      this.client = null;
+    const session = this.session;
+    const client = this.client;
+    this.client = null;
+    session?.abort();
+    if (client) {
+      await new Promise<void>(resolve => client.end(false, () => resolve()));
     }
-    this.disconnecting = false;
-    this.setState('failed');
+    if (this.session === session) this.setState('failed');
   }
 }

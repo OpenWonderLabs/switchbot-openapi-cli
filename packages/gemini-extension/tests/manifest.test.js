@@ -66,6 +66,7 @@ describe('gemini-extension.json manifest', () => {
     for (const s of manifest.settings) {
       assert.ok(s.name, `setting ${s.envVar} must have a name`);
       assert.ok(s.description, `setting ${s.envVar} must have a description`);
+      assert.match(s.description, /Optional.*switchbot auth qr.*private terminal/i);
     }
   });
 });

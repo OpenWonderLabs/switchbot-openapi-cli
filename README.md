@@ -29,7 +29,7 @@ Every surface shares the same catalog, cache, and HMAC client.
 npm install -g @switchbot/openapi-cli
 ```
 
-Requires Node.js ≥ 18. Run `switchbot auth login` to authenticate via browser — no Developer Options needed.
+Requires Node.js ≥ 18. Run `switchbot auth qr` to scan with the SwitchBot App or click the SwitchBot sign-in link — no Developer Options needed.
 
 To use API token/secret directly instead, first obtain your credentials from the SwitchBot app:
 
@@ -88,12 +88,96 @@ See the [pinned protocol notes](./docs/openapi-alignment-ambiguities.md) for mod
 ## Quick start
 
 ```bash
-switchbot auth login                        # browser OAuth — saves to OS keychain
+switchbot auth qr                           # scan or click the sign-in link
 switchbot config set-token <token> <secret> # or set credentials manually
 switchbot devices list                      # list all devices
 switchbot devices command <id> turnOn
 switchbot doctor                            # self-check
 ```
+
+Run `switchbot auth qr` in a private interactive terminal. Scan and confirm
+in the SwitchBot App, then press Enter to authorize OpenAPI access. On first
+login, you can type a profile name instead. Any non-empty input, including
+`YES` or `no`, selects a name and requires a separate confirmation. Only a
+bare Enter accepts the default; whitespace and padded names are invalid.
+After 10 seconds of inactivity the CLI selects `default` but still waits
+for Enter before saving.
+
+To skip the terminal confirmation, specify a destination, for example
+`switchbot auth qr --profile default` or `switchbot auth qr --config ./work.json`.
+After successful sign-in and verification, the CLI **replaces any credentials
+at that destination** without another prompt. If you specify both, `--config`
+takes precedence and the profile is not changed. This also applies to `--ascii`.
+
+Without either option, press Enter within 10 seconds to replace existing
+credentials. To keep the default account and sign in elsewhere, type
+`profile work` instead, then confirm the new destination. Type `n` or `no`,
+press Ctrl+C, or let the replacement prompt time out to cancel. The private QR page
+always requires confirmation, including for MCP.
+It shows the actual destination. For `--config`, only that page shows the
+file path; JSON and MCP report `target: "config"` without the path or profile.
+
+If you cannot scan, click the SwitchBot login link below the countdown (Ctrl+click
+in some terminals) or copy the entire URL into a browser on the same machine.
+Sign in on the official site, then return to the terminal. If
+the local callback port is unavailable, QR sign-in still works. Continue
+scanning, or cancel with Ctrl+C and use `switchbot auth qr --browser` with
+the same destination for a private QR page. `auth login --no-open` still
+requires the OAuth callback port. Never share the code or one-time link
+or use a recorded terminal.
+
+- `switchbot auth qr --ascii` requires terminal display and never opens a browser.
+- `switchbot auth qr --browser` opens a private local page instead. Scan and
+  confirm on your phone, or click the SwitchBot sign-in link in the page.
+  Return to that page to authorize saving. This is also the default with
+  `--json` or non-interactive input or stderr; the QR code stays out of logs.
+- If `--browser` cannot open the page or it has not loaded after 5 seconds,
+  the CLI prints the same page's private address in an interactive terminal.
+  Open it on the same machine. JSON, non-interactive sessions and MCP never
+  print the address. For SSH without a browser, use `--ascii` in a large enough terminal.
+- `switchbot auth login` remains available for browser OAuth.
+
+Cancel before saving with Ctrl+C. Once the credential store starts writing,
+wait for the actual result. A complete `SWITCHBOT_TOKEN` and `SWITCHBOT_SECRET`
+pair overrides stored credentials and must be unset before QR login.
+
+For a trusted local MCP host, start `switchbot mcp serve --local-auth` and call
+`auth_login` with `{"action":"start"}`. Complete the same private page, then use
+`{"action":"status"}` and call `list_devices` once the state is `connected`.
+If the state is `changed`, another credential operation replaced or removed
+the login. Check the account before continuing. See the
+[local MCP login flow](docs/agent-guide.md#private-qr-login-over-stdio).
+The QR code and page address are not returned to the conversation. Do not
+share the code or use this option in a shared session; it is unavailable on
+HTTP and the `readonly` tool profile. `SWITCHBOT_SCAN_SERVICE_ID` can select
+the scan service registered for the CLI's OAuth client (default: `ifttt`).
+
+### Private agent sign-in
+
+In a trusted one-to-one chat, say **“Sign me in to SwitchBot.”** The agent
+shows a QR code and, when available, a clickable official link in the same
+reply. Scan with the SwitchBot App or open the link on the CLI computer.
+Tell the agent when you're done. Check the destination before approving a
+save or replacement. Private chat history is fine, but anyone who sees an
+active code or link could use it. Don't forward either.
+
+The agent needs private image delivery and either local CLI access or an
+explicitly enabled `switchbot mcp serve --local-auth --agent-qr` stdio
+connection. In a group, public or shared chat, use a private terminal instead.
+Never send a token, secret or local page address to an agent.
+
+For CLI access, the agent runs `switchbot auth qr --no-wait --json`.
+`--output <new-file.png>` writes the image to a private file instead of returning
+image data. The file is removed when the session ends. Check `--status` after
+signing in. **Only `--confirm <sessionId>` saves credentials** in this mode,
+even with an explicit profile or config. Use `--cancel <sessionId>` to stop.
+Use the same machine, profile or config throughout. See the
+[agent sign-in steps](docs/agent-guide.md#inline-sign-in-for-a-private-chat).
+
+Interactive `codex setup`, `codex repair`, `claude-code setup` and `gemini setup`
+offer QR sign-in when credentials are missing. Non-interactive setup gives
+instructions instead of starting a login. On older CLIs without `auth qr`,
+use `switchbot auth login` or upgrade.
 
 For agents, start with `switchbot agent-bootstrap --compact`. An empty cache
 means the inventory is unknown; use `devices list` before choosing a target.
@@ -117,7 +201,7 @@ npx @switchbot/openapi-cli codex setup
 Then restart Codex and confirm it's working.
 ```
 
-`codex setup` installs or upgrades the CLI and plugin packages, registers the plugin with Codex, and opens a browser login page to save credentials to the OS keychain — no token copy-paste needed.
+`codex setup` installs or upgrades the CLI and plugin packages and registers the plugin with Codex. If sign-in is needed, use [private agent sign-in](#private-agent-sign-in) or scan in a terminal.
 
 **Or install directly:**
 
@@ -131,7 +215,7 @@ switchbot codex setup           # one-shot bootstrap: register, auth, verify
 ```bash
 codex plugin marketplace add OpenWonderLabs/switchbot-openapi-cli
 codex plugin add switchbot@switchbot
-switchbot auth login
+switchbot auth qr
 ```
 
 ---
@@ -153,7 +237,7 @@ Please set up my SwitchBot integration by running:
 npx @switchbot/openapi-cli claude-code setup
 ```
 
-Claude will run the setup command via the Bash tool. It installs the CLI if missing, registers the MCP server via `claude mcp add --scope user`, and opens a browser login if credentials are not yet configured. Restart Claude Code afterwards to load the MCP tools.
+Claude will run the setup command via the Bash tool. It installs the CLI if missing and registers the MCP server via `claude mcp add --scope user`. If needed, complete [private agent sign-in](#private-agent-sign-in) or scan in a terminal. Restart Claude Code afterwards to load the MCP tools.
 
 **Or run manually in your terminal:**
 
@@ -187,7 +271,7 @@ npx @switchbot/openapi-cli gemini setup
 Then restart Gemini CLI and confirm it's working by listing my devices.
 ```
 
-`gemini setup` installs or upgrades the CLI, registers the MCP server in `~/.gemini/settings.json`, and opens a browser login page to save credentials to the OS keychain — no token copy-paste needed.
+`gemini setup` installs or upgrades the CLI and registers the MCP server in `~/.gemini/settings.json`. Use [private agent sign-in](#private-agent-sign-in) or scan in a terminal if needed.
 
 **Or install the full extension (adds 23 slash commands + GEMINI.md context):**
 
@@ -197,7 +281,7 @@ git clone https://github.com/OpenWonderLabs/switchbot-openapi-cli.git
 gemini extensions link ./switchbot-openapi-cli/packages/gemini-extension
 ```
 
-Authenticate with `switchbot auth login`, or set both `SWITCHBOT_TOKEN` and `SWITCHBOT_SECRET` in the host environment. Empty extension environment placeholders do not authenticate you; the CLI can still use its OS-keychain/file fallback.
+Authenticate with `switchbot auth qr`, or set both `SWITCHBOT_TOKEN` and `SWITCHBOT_SECRET` in the host environment. Empty extension environment placeholders do not authenticate you; the CLI can still use its OS-keychain/file fallback.
 
 **Or run MCP-only setup directly in your terminal:**
 
@@ -224,7 +308,7 @@ The OpenClaw integration is distributed as [`@switchbot/openclaw-skill`](https:/
 
 ```text
 Install the SwitchBot CLI, pack @switchbot/openclaw-skill, and install the
-resulting local .tgz bundle with OpenClaw. Authenticate with switchbot auth login.
+resulting local .tgz bundle with OpenClaw. Guide me through private QR sign-in.
 Do not use switchbot install --agent openclaw; that target is not supported.
 ```
 
@@ -234,7 +318,7 @@ Do not use switchbot install --agent openclaw; that target is not supported.
 npm install -g @switchbot/openapi-cli@^3.9.0
 npm pack @switchbot/openclaw-skill@0.2.0
 openclaw plugins install ./switchbot-openclaw-skill-0.2.0.tgz --force --accept-capabilities
-switchbot auth login
+switchbot auth qr
 ```
 
 `switchbot-openclaw setup` verifies CLI ≥3.9.0 and credential readiness. Its stdio bootstrap writes only JSON-RPC on stdout; setup diagnostics go to stderr. OpenClaw bundle loading, MCP startup and native daemon helpers are separate capabilities—see the package README for the supported route.
@@ -247,7 +331,7 @@ path and is not the bundle route. See [host verification boundaries](./docs/host
 
 ## Credentials
 
-> **Recommended:** use `switchbot auth login` for browser-based OAuth. Credentials are stored in the OS keychain when available, otherwise in the local config file.
+> **Recommended:** use `switchbot auth qr` to scan or click the official login link. Credentials are stored in the OS keychain when available, otherwise in the local config file.
 
 Priority: complete env vars → OS keychain → `~/.switchbot/config.json`.
 `--config <path>` bypasses the keychain but not complete environment credentials.
@@ -255,7 +339,8 @@ Priority: complete env vars → OS keychain → `~/.switchbot/config.json`.
 precedence unless `--config` is used.
 
 ```bash
-switchbot auth login                             # browser OAuth — opens login page, saves to OS keychain
+switchbot auth qr                              # scan or click the official login link
+switchbot auth login                           # browser OAuth only
 switchbot config set-token <token> <secret>     # manual setup (alternative)
 export SWITCHBOT_TOKEN=... SWITCHBOT_SECRET=... # CI / env override
 switchbot auth keychain set/get/delete          # OS keychain management
@@ -263,8 +348,9 @@ switchbot auth keychain set/get/delete          # OS keychain management
 
 ### Switching accounts and caches
 
-Successful `auth login`, `auth keychain set/delete/migrate`, and
-`config set-token` invalidate the affected credential scope's device list,
+Successful `auth login`, `auth qr`, local MCP login, `auth keychain set/delete/migrate`,
+`config set-token`, and credential removal by `reset` or `uninstall --remove-creds`
+invalidate the affected credential scope's device list,
 status, primed credentials, and idempotency results. Other running CLI/MCP
 processes observe the change at their next cache or request boundary. A request
 already in flight is not automatically retried under the new account; if it
@@ -274,21 +360,43 @@ Implicit default and `--profile default` share `~/.switchbot/devices.json`
 and `status.json`. Named profiles use separate full-SHA-256 cache directories.
 Older short-hash inventory/status caches are ignored; refresh them with
 `switchbot --profile <name> devices list`. Profile credentials are unchanged.
-`--config` stores caches beside the selected file; config files in the same
-directory share that cache scope, so use separate directories for separate
-accounts. Internal cache files contain a non-secret credential revision; CLI,
-MCP, and audit output formats are unchanged.
+`--config` uses a separate `.switchbot-cache` subdirectory per file, even
+for files in the same directory. Old sibling caches are ignored and left
+untouched. Choose a credentials filename such as `work.json`, not a reserved
+name such as `devices.json` or `status.json`.
+
+**Upgrading an existing installation:** stop older MCP servers, daemons and
+other long-running CLI processes before changing accounts. Upgrade all copies
+and restart them with the same options. Older versions watch the directory
+containing `--config`, not the new per-file cache, and can keep serving the
+previous account after a new CLI signs in.
+
+Concurrent credential updates to the same file are rejected, including when
+one command uses `--profile` and another selects its file with `--config`.
+These selectors keep separate device caches because only the profile can
+read the native keychain. Existing file settings are preserved when changing
+credentials. Back up and repair invalid JSON before trying to save again.
+
+`saved_unsynced` means the credentials were saved but refresh failed.
+Stop affected processes and run a full `switchbot cache clear` with the same
+`--config` or `--profile`. This completes a pending credential refresh,
+including the native keychain requirement. Clearing just `--list` or `--status`
+does not repair it. Restart and verify the account. Do not repeat the login blindly.
 
 Direct edits to credential files, environment variables, or an external
 keychain tool do not publish this invalidation. Stop affected long-running
 processes, run `switchbot [--profile <name> | --config <path>] cache clear`,
-then restart them with the intended credentials. Restart an MQTT subscription
-or rules daemon after changing accounts; its existing event stream is not
-rebound automatically. Audit, policy, and event-history files are not cleared.
+then restart them with the intended credentials. MCP stops serving old MQTT
+events when the startup account changes, even within one profile. Restart
+the server or rules daemon to subscribe with the new account. Audit, policy,
+and event-history files are not cleared.
 [Details and safety boundaries](./docs/agent-guide.md#profiles-and-credential-refresh).
 
-If a newly selected native keychain is locked or unavailable, cloud requests
-fail closed rather than using older file credentials. Offline CLI commands,
+If a profile requires a native keychain, restore or unlock it before signing
+in. Login will not silently switch to a file. Removing a native entry with
+`uninstall --remove-creds` or `auth keychain delete` leaves any backup file
+intact but prevents automatic fallback. Use `--config` only if you intend to
+select that file's account. Offline CLI commands,
 MCP catalog/history/policy tools, and credential repair remain available.
 MCP policy validation requires credentials only with `live: true`.
 HTTP MCP also honors `--config` when a request selects a named profile; the
@@ -361,6 +469,11 @@ switchbot gemini doctor [--quiet] [--json]             # check CLI + MCP + crede
 
 ```bash
 switchbot auth login [--no-open] [--timeout 60]
+switchbot auth qr [--ascii | --browser]
+switchbot auth qr --no-wait --json [--output <new-file.png>]
+switchbot auth qr --status [sessionId]
+switchbot auth qr --confirm <sessionId>
+switchbot auth qr --cancel <sessionId>
 switchbot auth keychain describe/set/get/migrate/delete
 ```
 
@@ -463,6 +576,12 @@ switchbot cache show/clear
 switchbot reset [--yes] [--keep-credentials]
 switchbot completion bash/zsh/fish/powershell
 ```
+
+**Preview with `switchbot reset --dry-run` before using `--yes`.** Without
+`--config`, reset includes the default keychain, the selected profile and
+profiles found on disk. `--profile` does not limit reset to a single account.
+Use `--keep-credentials` to preserve credentials. With `--config`, reset
+targets the selected file and its local data, not the OS keychain.
 
 ---
 

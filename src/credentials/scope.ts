@@ -4,34 +4,104 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { getConfigPath } from '../utils/flags.js';
 import { getActiveProfile } from '../lib/request-context.js';
+import { canonicalPath, profileFilePath } from './files.js';
 
-export interface CredentialScope {
+export interface CredentialDestination {
   key: string;
   cacheDir: string;
+  stateDir: string;
+  sourceFile: string;
+  file: string;
+  explicit: boolean;
+}
+
+export interface CredentialScope extends CredentialDestination {
   revision: string;
   requireKeychain: boolean;
 }
 
 const REVISION_FILE = '.credential-revision';
+const PENDING_FILE = '.credential-pending';
 
-/** Resolve the existing cache storage scope without creating files on reads. */
-export function readCredentialScope(profile = getActiveProfile(), ignoreConfigOverride = false): CredentialScope {
+function hash(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+export function profileCacheDir(profile: string): string {
+  const root = path.join(os.homedir(), '.switchbot');
+  return profile === 'default' ? root : path.join(root, 'cache', hash(profile));
+}
+
+/** Never read or remove project files named devices.json/status.json as caches. */
+export function configCacheDir(configFile: string): string {
+  return fileCacheDir(canonicalPath(configFile));
+}
+
+function fileCacheDir(file: string): string {
+  return path.join(path.dirname(file), '.switchbot-cache', hash(path.basename(file)));
+}
+
+/** A file and its profile share a lock and revision, not their cache: only the profile can use a native keychain. */
+function fileStateDir(file: string): string {
+  const root = profileCacheDir('default');
+  const relative = path.relative(canonicalPath(root), file);
+  if (relative === 'config.json') return root;
+  if (path.dirname(relative) === 'profiles' && relative.endsWith('.json')) {
+    const name = path.basename(relative, '.json');
+    if (name !== 'default' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) return profileCacheDir(name);
+  }
+  return fileCacheDir(file);
+}
+
+export function credentialDestination(profile = getActiveProfile() ?? 'default', ignoreConfigOverride = false): CredentialDestination {
   const override = ignoreConfigOverride ? undefined : getConfigPath();
-  let cacheDir = override
-    ? path.dirname(path.resolve(override))
-    : path.join(os.homedir(), '.switchbot');
-  if (!override && profile !== undefined && profile !== 'default') {
-    const hash = createHash('sha256').update(profile).digest('hex');
-    cacheDir = path.join(cacheDir, 'cache', hash);
+  const sourceFile = override ? path.resolve(override) : profileFilePath(profile);
+  const file = canonicalPath(sourceFile);
+  const cacheDir = override ? fileCacheDir(file) : profileCacheDir(profile);
+  const stateDir = !override && file === sourceFile ? cacheDir : fileStateDir(file);
+  return { key: cacheDir, cacheDir, stateDir, file, sourceFile, explicit: !!override };
+}
+
+export class CredentialChangePendingError extends Error {
+  constructor() {
+    super('Another credential change is in progress. If it was interrupted, stop other SwitchBot processes, run switchbot cache clear with the same destination, then verify the account.');
   }
-  let revision: string;
+}
+
+export function readCredentialRevision(stateDir: string): string {
+  let revision = '';
   try {
-    revision = fs.readFileSync(path.join(cacheDir, REVISION_FILE), 'utf8');
+    revision = fs.readFileSync(path.join(stateDir, REVISION_FILE), 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    revision = '';
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Cannot read the credential revision. Check directory permissions.');
   }
-  return { key: cacheDir, cacheDir, revision, requireKeychain: revision.startsWith('keychain:') };
+  if (hasPendingRevision(stateDir)) throw new CredentialChangePendingError();
+  return revision;
+}
+
+export function hasPendingRevision(stateDir: string): boolean {
+  try {
+    return !!fs.lstatSync(path.join(stateDir, PENDING_FILE), { throwIfNoEntry: false });
+  } catch {
+    throw new Error('Cannot check credential synchronization. Check directory permissions.');
+  }
+}
+
+/** A linked profile has two independent sources: the original native store
+ * and the shared file. A file rotation invalidates both readers, but cannot
+ * remove the profile's keychain requirement or import another profile's. */
+export function destinationRevision(destination: CredentialDestination): string {
+  const shared = readCredentialRevision(destination.stateDir);
+  if (destination.explicit || destination.stateDir === destination.cacheDir) return shared;
+  const native = readCredentialRevision(destination.cacheDir);
+  const prefix = native.startsWith('keychain:') ? 'keychain:' : '';
+  return prefix + hash(`${native}\0${destination.file}\0${shared}`);
+}
+
+export function readCredentialScope(profile = getActiveProfile(), ignoreConfigOverride = false): CredentialScope {
+  const destination = credentialDestination(profile, ignoreConfigOverride);
+  const revision = destinationRevision(destination);
+  return { ...destination, revision, requireKeychain: !destination.explicit && revision.startsWith('keychain:') };
 }
 
 export class CredentialScopeChangedError extends Error {
@@ -44,20 +114,53 @@ export class CredentialScopeChangedError extends Error {
 /** Never complete an old-account operation under a replacement account. */
 export function assertCredentialScope(expected: CredentialScope, profile = getActiveProfile()): void {
   const current = readCredentialScope(profile);
-  if (current.key !== expected.key || current.revision !== expected.revision) {
+  if (current.key !== expected.key || current.file !== expected.file || current.revision !== expected.revision) {
     throw new CredentialScopeChangedError();
   }
 }
 
-/** Publish only after old account caches have been removed. Contains no secrets. */
-export function publishCredentialRevision(scope: CredentialScope, requireKeychain = false): void {
-  fs.mkdirSync(scope.cacheDir, { recursive: true, mode: 0o700 });
-  const revision = randomUUID();
-  const temporary = path.join(scope.cacheDir, `${REVISION_FILE}.${revision}.tmp`);
+/** Stage the non-secret revision before a store can change, so readers fail closed until publication. */
+export function stageCredentialRevision(stateDir: string, requireKeychain: boolean): string {
+  const id = randomUUID();
+  const revision = requireKeychain ? `keychain:${id}` : id;
+  const temporary = path.join(stateDir, `${PENDING_FILE}.${id}.tmp`);
   try {
-    fs.writeFileSync(temporary, requireKeychain ? `keychain:${revision}` : revision, { mode: 0o600, flag: 'wx' });
-    fs.renameSync(temporary, path.join(scope.cacheDir, REVISION_FILE));
-  } finally {
+    fs.writeFileSync(temporary, revision, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temporary, path.join(stateDir, PENDING_FILE));
+  } catch {
     fs.rmSync(temporary, { force: true });
+    throw new Error('Cannot prepare credential synchronization. Check directory permissions.');
   }
+  return revision;
+}
+
+export function discardPendingRevision(stateDir: string): void {
+  fs.unlinkSync(path.join(stateDir, PENDING_FILE));
+}
+
+export function publishPendingRevision(stateDir: string): string {
+  const pending = path.join(stateDir, PENDING_FILE);
+  try {
+    if (!fs.lstatSync(pending).isFile() ||
+        !/^(keychain:)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(fs.readFileSync(pending, 'utf8'))) {
+      throw new Error('Invalid revision');
+    }
+  } catch {
+    throw new Error('Invalid or unreadable pending credential revision. Check the account and permissions before continuing.');
+  }
+  try {
+    fs.renameSync(pending, path.join(stateDir, REVISION_FILE));
+  } catch {
+    throw new Error('Cannot publish the credential revision. Check directory permissions and retry cache clear.');
+  }
+  return readCredentialRevision(stateDir);
+}
+
+/** Publish a revision for an already changed external store. */
+export function publishCredentialRevision(scope: CredentialScope, requireKeychain = false): string {
+  const dir = requireKeychain && !scope.explicit ? scope.cacheDir : scope.stateDir;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  stageCredentialRevision(dir, requireKeychain);
+  publishPendingRevision(dir);
+  return destinationRevision(scope);
 }

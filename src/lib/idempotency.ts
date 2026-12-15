@@ -16,7 +16,7 @@
  */
 
 import crypto from 'node:crypto';
-import { readCredentialScope } from '../credentials/scope.js';
+import { CredentialChangePendingError, readCredentialScope } from '../credentials/scope.js';
 
 const DEFAULT_TTL_MS = 60000; // 60 seconds
 const DEFAULT_MAX_ENTRIES = 1024;
@@ -85,9 +85,13 @@ export class IdempotencyCache {
   private generation = 0;
   private profileGenerations = new Map<string, number>();
 
-  constructor(ttlMs?: number, maxEntries?: number) {
-    this.ttlMs = ttlMs ?? DEFAULT_TTL_MS;
-    this.maxEntries = maxEntries ?? DEFAULT_MAX_ENTRIES;
+  constructor(
+    ttlMs = DEFAULT_TTL_MS,
+    maxEntries = DEFAULT_MAX_ENTRIES,
+    private readonly resolveScope?: typeof readCredentialScope,
+  ) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
   }
 
   /**
@@ -98,8 +102,8 @@ export class IdempotencyCache {
    * request fingerprint; mismatched shape raises
    * {@link IdempotencyConflictError}.
    *
-   * `profile` resolves the credential storage scope and revision, isolating
-   * results across account replacements and explicit config directories.
+   * `profile` is an opaque namespace. The account-bound cache resolves it
+   * to a credential scope and revision before replaying any result.
    * Callers that omit `profile` retain an unscoped bucket, which survives
    * {@link clearForProfile} by design.
    *
@@ -117,9 +121,8 @@ export class IdempotencyCache {
       return { result, replayed: false };
     }
 
-    const scope = profile === undefined ? undefined : readCredentialScope(profile);
-    // NUL separators prevent ambiguous scope/revision/key concatenations.
-    const hashed = hashKey(scope ? `${scope.key}\x00${scope.revision}\x00${key}` : key);
+    const scope = profile === undefined ? undefined : this.resolveScope?.(profile);
+    const hashed = hashKey(JSON.stringify([scope?.key ?? profile, scope?.revision, key]));
     const generation = this.generation;
     const profileGeneration = profile === undefined ? 0 : this.profileGenerations.get(profile) ?? 0;
     const now = Date.now();
@@ -148,10 +151,15 @@ export class IdempotencyCache {
         (profile !== undefined && profileGeneration !== (this.profileGenerations.get(profile) ?? 0))) {
       return { result, replayed: false };
     }
-    if (scope) {
-      const current = readCredentialScope(profile);
-      if (current.key !== scope.key || current.revision !== scope.revision) {
-        return { result, replayed: false };
+    if (scope && this.resolveScope) {
+      try {
+        const current = this.resolveScope(profile);
+        if (current.key !== scope.key || current.revision !== scope.revision) {
+          return { result, replayed: false };
+        }
+      } catch (error) {
+        if (error instanceof CredentialChangePendingError) return { result, replayed: false };
+        throw error;
       }
     }
 
@@ -194,4 +202,4 @@ export class IdempotencyCache {
   }
 }
 
-export const idempotencyCache = new IdempotencyCache();
+export const idempotencyCache = new IdempotencyCache(DEFAULT_TTL_MS, DEFAULT_MAX_ENTRIES, readCredentialScope);

@@ -93,7 +93,7 @@ Examples:
 
         const location: ExplainResult['location'] = desc.isPhysical
           ? {
-              family: (desc.device as Device).familyName,
+              family: (desc.device as Device).familyName ?? undefined,
               room: (desc.device as Device).roomName ?? undefined,
             }
           : desc.inheritedLocation

@@ -1,4 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { runCli } from '../helpers/cli.js';
+import { registerGeminiCommand } from '../../src/commands/gemini.js';
+
+const terminalLogin = vi.hoisted(() => vi.fn());
+vi.mock('../../src/auth/terminal-scan-login.js', () => ({ runTerminalScanLogin: terminalLogin }));
+const tryLoadConfig = vi.hoisted(() => vi.fn());
+vi.mock('../../src/config.js', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  tryLoadConfig,
+}));
 
 vi.mock('../../src/install/gemini-checks.js', () => ({
   checkGeminiCli:    vi.fn(() => ({ name: 'check-gemini-cli',    status: 'ok', detail: { version: '0.1.12' } })),
@@ -53,6 +63,35 @@ describe('gemini command registration', () => {
   });
 });
 
+describe('gemini setup credentials', () => {
+  beforeEach(() => {
+    tryLoadConfig.mockReset();
+    terminalLogin.mockReset();
+  });
+
+  it('does not start sign-in or disclose the config path in machine-readable output', async () => {
+    tryLoadConfig.mockReturnValue(null);
+    const result = await runCli(registerGeminiCommand, [
+      'gemini', 'setup', '--config', '/private/account.json', '--json', '--skip', 'check-network,install-switchbot-cli',
+    ]);
+    expect(result.exitCode).toBe(1);
+    const data = JSON.parse(result.stdout.join('')).data;
+    const auth = data.outcomes.find((outcome: { step: string }) => outcome.step === 'auth');
+    expect(auth.status).toBe('failed');
+    expect(JSON.parse(auth.message).hint).toContain('switchbot --config "$SWITCHBOT_CONFIG" auth qr --no-wait --json');
+    expect([...result.stdout, ...result.stderr].join(' ')).not.toContain('/private/account.json');
+    expect(terminalLogin).not.toHaveBeenCalled();
+  });
+
+  it('keeps the already-configured fast path with existing credentials', async () => {
+    tryLoadConfig.mockReturnValue({ token: 'test-token', secret: 'test-secret' });
+    const result = await runCli(registerGeminiCommand, ['gemini', 'setup', '--yes', '--json']);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.join('')).data.alreadyConfigured).toBe(true);
+    expect(terminalLogin).not.toHaveBeenCalled();
+  });
+});
+
 describe('gemini setup --dry-run', () => {
   let exitMock: ReturnType<typeof vi.spyOn>;
   let logMock: ReturnType<typeof vi.spyOn>;
@@ -75,7 +114,8 @@ describe('gemini setup --dry-run', () => {
     expect(output).toContain('check-network');
     expect(output).toContain('install-switchbot-cli');
     expect(output).toContain('register-mcp');
-    expect(output).toContain('auth');
+    expect(output).toContain('auth qr');
+    expect(terminalLogin).not.toHaveBeenCalled();
     expect(output).toContain('doctor-verify');
     expect(exitMock).toHaveBeenCalledWith(0);
   });

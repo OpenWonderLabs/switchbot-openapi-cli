@@ -1,4 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { getActiveProfile } from '../../src/lib/request-context.js';
+import { getPrimedCredentials, __resetPrimedCredentials } from '../../src/credentials/prime.js';
+import { CredentialChangePendingError } from '../../src/credentials/scope.js';
 import { runCli } from '../helpers/cli.js';
 import { registerCodexCommand, compareVersions } from '../../src/commands/codex.js';
 import { VERSION } from '../../src/version.js';
@@ -28,6 +34,14 @@ vi.mock('../../src/install/codex-checks.js', async (importOriginal) => {
     registerCodexPluginAuto: registerCodexPluginMock,
   };
 });
+
+const terminalLogin = vi.hoisted(() => vi.fn());
+vi.mock('../../src/auth/terminal-scan-login.js', () => ({ runTerminalScanLogin: terminalLogin }));
+const readStore = vi.hoisted(() => vi.fn());
+vi.mock('../../src/credentials/keychain.js', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  selectCredentialStore: async () => ({ name: 'keychain', get: readStore }),
+}));
 
 const tryLoadConfigMock = vi.hoisted(() => vi.fn());
 vi.mock('../../src/config.js', async (importOriginal) => {
@@ -154,6 +168,140 @@ describe('switchbot codex doctor', () => {
   });
 });
 
+describe('Codex QR authentication', () => {
+  let home: string;
+  const streams = [process.stdin, process.stdout, process.stderr];
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'switchbot-setup-'));
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
+    vi.stubEnv('SWITCHBOT_TOKEN', undefined);
+    vi.stubEnv('SWITCHBOT_SECRET', undefined);
+    vi.stubEnv('TERM', 'xterm');
+    const descriptors = streams.map(stream => Object.getOwnPropertyDescriptor(stream, 'isTTY'));
+    for (const stream of streams) Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
+    terminalLogin.mockReset();
+    readStore.mockReset();
+    spawnSyncRepairMock.mockReset();
+    tryLoadConfigMock.mockReturnValue(null);
+    runDoctorChecksMock.mockResolvedValue(makeBaseChecks());
+    checkCodexCliMock.mockReturnValue({ name: 'codex-cli', status: 'ok', detail: 'ok' });
+    checkCodexPluginNpmMock.mockReturnValue({ name: 'codex-plugin-npm', status: 'ok', detail: 'ok' });
+    checkCodexPluginRegisteredMock.mockReturnValue({ name: 'codex-plugin-registered', status: 'ok', detail: 'ok' });
+    registerCodexPluginMock.mockReturnValue({ ok: true, pluginId: 'switchbot@switchbot', packageRoot: null });
+
+    return () => {
+      streams.forEach((stream, i) => {
+        const descriptor = descriptors[i];
+        if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
+        else Reflect.deleteProperty(stream, 'isTTY');
+      });
+      __resetPrimedCredentials();
+      homeSpy.mockRestore();
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    };
+  });
+
+  function run(command: 'setup' | 'repair', ...args: string[]) {
+    const skip = command === 'setup' ? 'check-network,install-switchbot-cli' : 'remove-plugin';
+    return runCli(registerCodexCommand, ['codex', command, '--skip', skip, ...args]);
+  }
+
+  it.each(['setup', 'repair'] as const)('%s keeps --config authoritative over --profile without printing the path', async command => {
+    const configPath = path.join(home, 'private account.json');
+    terminalLogin.mockResolvedValue({ state: 'connected', target: 'config' });
+    const { exitCode, stdout, stderr } = await run(command, '--profile', 'staging', '--config', configPath);
+    expect(exitCode).toBe(0);
+    expect(terminalLogin).toHaveBeenCalledWith(expect.objectContaining({ profile: 'staging', configPath }), 'config');
+    expect(stdout.join(' ')).toContain('specified --config file');
+    expect(stdout.join(' ')).toContain('MCP uses the default profile');
+    expect(stdout.join(' ')).toContain('switchbot --config "$SWITCHBOT_CONFIG" devices list');
+    expect([...stdout, ...stderr].join(' ')).not.toContain(configPath);
+    expect(readStore).not.toHaveBeenCalled();
+  });
+
+  it.each(['default', 'work'])('recognizes explicit --profile %s as the chosen QR destination', async profile => {
+    terminalLogin.mockResolvedValue({ state: 'connected', target: 'profile', profile });
+    readStore.mockResolvedValue({ token: 'test-token', secret: 'test-secret' });
+    const { exitCode, stdout } = await run('setup', `--profile=${profile}`);
+    expect(exitCode).toBe(0);
+    expect(terminalLogin).toHaveBeenCalledWith(expect.objectContaining({ profile }), 'profile');
+    expect(stdout.join(' ')).toContain(`Credentials saved to profile "${profile}"`);
+  });
+
+  it('keeps the implicit profile picker and reloads the chosen keychain entry before repair verification', async () => {
+    const credentials = { token: 'new-token', secret: 'new-secret' };
+    terminalLogin.mockResolvedValue({ state: 'connected', target: 'profile', profile: 'studio' });
+    readStore.mockImplementation((profile: string) => profile === 'studio' ? credentials : null);
+    let verifiedToken: string | undefined;
+    runDoctorChecksMock.mockResolvedValueOnce(makeBaseChecks()).mockImplementationOnce(async () => {
+      verifiedToken = getPrimedCredentials(getActiveProfile() ?? 'default')?.token;
+      return makeBaseChecks();
+    });
+
+    const { exitCode, stdout } = await run('repair');
+    expect(exitCode).toBe(0);
+    expect(terminalLogin).toHaveBeenCalledWith(expect.objectContaining({ profile: 'default', configPath: undefined }), expect.any(Function));
+    expect(stdout.join(' ')).toContain('profile "studio"');
+    expect(stdout.join(' ')).toContain('switchbot --profile studio devices list');
+    expect(verifiedToken).toBe(credentials.token);
+    expect(stdout.join(' ')).not.toContain('new-token');
+    expect(getActiveProfile()).toBeUndefined();
+  });
+
+  it.each([
+    { args: ['--yes'], pipe: -1 },
+    { args: ['--json'], pipe: -1 },
+    { args: ['--format=json'], pipe: -1 },
+    { args: [], pipe: 0 },
+    { args: [], pipe: 1 },
+    { args: [], pipe: 2 },
+  ])('does not sign in with $args or a redirected stream ($pipe)', async ({ args, pipe }) => {
+    if (pipe >= 0) Object.defineProperty(streams[pipe], 'isTTY', { configurable: true, value: false });
+    const config = path.join(home, 'account.json');
+    const { exitCode, stdout, stderr } = await run('setup', '--config', config, ...args);
+    expect(exitCode).toBe(1);
+    const output = [...stdout, ...stderr].join(' ');
+    expect(output).toContain('credentials-missing');
+    expect(output).toContain('private terminal');
+    expect(output).toContain('official sign-in link below the countdown');
+    expect(output).toContain('trusted private chat');
+    expect(output).toContain('auth qr --no-wait --json');
+    expect(output).toContain('SWITCHBOT_CONFIG');
+    expect(output).not.toContain(config);
+    expect(terminalLogin).not.toHaveBeenCalled();
+    expect(spawnSyncRepairMock).not.toHaveBeenCalled();
+  });
+
+  it('does not start a second login when a credential change is already pending', async () => {
+    tryLoadConfigMock.mockImplementation(() => { throw new CredentialChangePendingError(); });
+    const { exitCode, stdout } = await run('repair');
+    expect(exitCode).toBe(1);
+    expect(stdout.join(' ')).toContain('switchbot cache clear');
+    expect(terminalLogin).not.toHaveBeenCalled();
+  });
+
+  it('reports cancellation without starting a second login or falling back to legacy auth', async () => {
+    terminalLogin.mockResolvedValue({ state: 'cancelled', message: 'SwitchBot login was cancelled.' });
+    const { exitCode, stdout } = await run('setup');
+    expect(exitCode).toBe(1);
+    expect(stdout.join(' ')).toContain('SwitchBot login was cancelled.');
+    expect(stdout.join(' ')).toContain('see sign-in details above');
+    expect(terminalLogin).toHaveBeenCalledOnce();
+    expect(spawnSyncRepairMock).not.toHaveBeenCalled();
+  });
+
+  it('reports terminal login errors as a failed repair step', async () => {
+    terminalLogin.mockRejectedValue(new Error('The terminal is too small for this QR code.'));
+    const { exitCode, stdout } = await run('repair');
+    expect(exitCode).toBe(1);
+    expect(stdout.join(' ')).toContain('too small for this QR code');
+    expect(terminalLogin).toHaveBeenCalledOnce();
+    expect(spawnSyncRepairMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('switchbot codex repair', () => {
   beforeEach(() => {
     spawnSyncRepairMock.mockReset();
@@ -174,6 +322,7 @@ describe('switchbot codex repair', () => {
     const out = stderr.join('\n');
     expect(out).toContain('verify-cli');
     expect(out).toContain('re-auth');
+    expect(out).toContain('auth qr');
     expect(out).toContain('preflight-plugin');
     expect(out).toContain('remove-plugin');
     expect(out).toContain('register-plugin');
@@ -256,88 +405,13 @@ describe('switchbot codex repair', () => {
     expect(exitCode).toBe(1);
   });
 
-  // A1: re-auth must spawn the running switchbot binary (process.execPath + cliPath)
-  // and forward both --profile and --config so credentials land in the correct scope.
-  it('re-auth spawns process.execPath with --config forwarded when credentials are missing', async () => {
-    // verify-cli passes
-    runDoctorChecksMock.mockResolvedValueOnce([
-      { name: 'node', status: 'ok', detail: 'ok' },
-      { name: 'path', status: 'ok', detail: 'ok' },
-    ]);
-    // credentials missing
-    tryLoadConfigMock.mockReturnValue(null);
-    // re-auth spawn returns 0 → ok
-    spawnSyncRepairMock.mockReturnValueOnce({ status: 0, stdout: '', stderr: '' });
-    // remove-plugin is skipped via --skip; register-plugin is not skippable → mock helper
-    registerCodexPluginMock.mockReturnValueOnce({
-      ok: true, pluginId: 'switchbot@codex-plugin', packageRoot: '/some/path',
-    });
-    // doctor-verify still runs
-    runDoctorChecksMock.mockResolvedValueOnce(makeBaseChecks());
-    checkCodexCliMock.mockReturnValue({ name: 'codex-cli', status: 'ok', detail: 'ok' });
-    checkCodexPluginNpmMock.mockReturnValue({ name: 'codex-plugin-npm', status: 'ok', detail: 'ok' });
-    checkCodexPluginRegisteredMock.mockReturnValue({ name: 'codex-plugin-registered', status: 'ok', detail: 'ok' });
-
-    const { exitCode } = await runCli(
-      registerCodexCommand,
-      ['--profile', 'staging', '--config', '/tmp/sb.json',
-       'codex', 'repair', '--skip', 'remove-plugin'],
-    );
-    expect(exitCode).toBe(0);
-    // Find the spawn call corresponding to re-auth (stdio: 'inherit' is the marker)
-    const reAuthCall = spawnSyncRepairMock.mock.calls.find(
-      (call) => (call[2] as { stdio?: string } | undefined)?.stdio === 'inherit',
-    );
-    expect(reAuthCall).toBeDefined();
-    if (!reAuthCall) return;
-    const [exe, argv] = reAuthCall as [string, string[], unknown];
-    expect(exe).toBe(process.execPath);
-    expect(argv).toContain('--config');
-    expect(argv).toContain('/tmp/sb.json');
-    expect(argv).toContain('--profile');
-    expect(argv).toContain('staging');
-    expect(argv.slice(-2)).toEqual(['auth', 'login']);
-  });
-
-  // A1 (negative): no --config passed → argv must NOT contain --config
-  it('re-auth omits --config from argv when no global --config is set', async () => {
-    runDoctorChecksMock.mockResolvedValueOnce([
-      { name: 'node', status: 'ok', detail: 'ok' },
-      { name: 'path', status: 'ok', detail: 'ok' },
-    ]);
-    tryLoadConfigMock.mockReturnValue(null);
-    spawnSyncRepairMock.mockReturnValueOnce({ status: 0, stdout: '', stderr: '' });
-    registerCodexPluginMock.mockReturnValueOnce({
-      ok: true, pluginId: 'switchbot@codex-plugin', packageRoot: '/some/path',
-    });
-    runDoctorChecksMock.mockResolvedValueOnce(makeBaseChecks());
-    checkCodexCliMock.mockReturnValue({ name: 'codex-cli', status: 'ok', detail: 'ok' });
-    checkCodexPluginNpmMock.mockReturnValue({ name: 'codex-plugin-npm', status: 'ok', detail: 'ok' });
-    checkCodexPluginRegisteredMock.mockReturnValue({ name: 'codex-plugin-registered', status: 'ok', detail: 'ok' });
-
-    await runCli(
-      registerCodexCommand,
-      ['codex', 'repair', '--skip', 'remove-plugin'],
-    );
-    const reAuthCall = spawnSyncRepairMock.mock.calls.find(
-      (call) => (call[2] as { stdio?: string } | undefined)?.stdio === 'inherit',
-    );
-    expect(reAuthCall).toBeDefined();
-    if (!reAuthCall) return;
-    const argv = reAuthCall[1] as string[];
-    expect(argv).not.toContain('--config');
-    // default profile → also no --profile in argv
-    expect(argv).not.toContain('--profile');
-  });
-
   it('emits a warning when a deprecated step name is passed to --skip', async () => {
     // verify-cli: node+path ok
     runDoctorChecksMock.mockResolvedValueOnce([
       { name: 'node', status: 'ok', detail: 'ok' },
       { name: 'path', status: 'ok', detail: 'ok' },
     ]);
-    // re-auth step runs (not skipped)
-    spawnSyncRepairMock.mockReturnValueOnce({ status: 0, stdout: '', stderr: '' });
+    tryLoadConfigMock.mockReturnValue({ token: 't', secret: 's' });
     registerCodexPluginMock.mockReturnValueOnce({
       ok: true, pluginId: 'switchbot@codex-plugin', packageRoot: '/some/path',
     });
@@ -706,7 +780,7 @@ describe('switchbot codex setup', () => {
     expect(out).toContain('install-switchbot-cli');
     expect(out).not.toContain('install-codex-plugin');
     expect(out).toContain('register-plugin');
-    expect(out).toContain('auth');
+    expect(out).toContain('auth qr');
     expect(out).toContain('doctor-verify');
     expect(out).toContain('No changes made');
     expect(spawnSyncRepairMock).not.toHaveBeenCalled();
@@ -771,7 +845,7 @@ describe('switchbot codex setup', () => {
     expect(registerCodexPluginMock).not.toHaveBeenCalled();
   });
 
-  it('--yes with credentials missing returns failed auth without spawning auth login', async () => {
+  it('--yes with credentials missing returns failed auth and private sign-in guidance', async () => {
     checkCodexCliMock.mockReturnValueOnce({
       name: 'codex-cli', status: 'ok', detail: { path: '/usr/local/bin/codex', version: 'codex 1.2.3' },
     });
@@ -806,55 +880,8 @@ describe('switchbot codex setup', () => {
     const auth = parsed.data!.outcomes.find((o) => o.step === 'auth');
     expect(auth?.status).toBe('failed');
     expect(auth?.message).toContain('credentials-missing');
-    // No interactive spawn (stdio: 'inherit') was made
-    const inheritCall = spawnSyncRepairMock.mock.calls.find(
-      (call) => (call[2] as { stdio?: string } | undefined)?.stdio === 'inherit',
-    );
-    expect(inheritCall).toBeUndefined();
-  });
-
-  it('forwards --config and --profile to spawned auth login (interactive mode)', async () => {
-    checkCodexCliMock.mockReturnValueOnce({
-      name: 'codex-cli', status: 'ok', detail: { path: '/usr/local/bin/codex' },
-    });
-    // npm ping succeeds (check-network step)
-    spawnSyncRepairMock.mockReturnValueOnce({ status: 0, stdout: 'Ping success: ...', stderr: '' });
-    // install-switchbot-cli: npm list (no --upgrade, so no npm view)
-    spawnSyncRepairMock.mockReturnValueOnce({
-      status: 0,
-      stdout: JSON.stringify({ dependencies: { '@switchbot/openapi-cli': { version: VERSION } } }),
-      stderr: '',
-    });
-    // register-plugin: Route B succeeds
-    registerCodexPluginMock.mockReturnValueOnce({
-      ok: true, pluginId: 'switchbot@codex-plugin', packageRoot: null,
-    });
-    // credentials missing → spawn auth login
-    tryLoadConfigMock.mockReturnValue(null);
-    // The auth-login spawn returns ok
-    spawnSyncRepairMock.mockReturnValueOnce({ status: 0, stdout: '', stderr: '' });
-    // doctor-verify
-    runDoctorChecksMock.mockResolvedValueOnce(makeBaseChecks());
-    checkCodexCliMock.mockReturnValue({ name: 'codex-cli', status: 'ok', detail: 'ok' });
-    checkCodexPluginNpmMock.mockReturnValue({ name: 'codex-plugin-npm', status: 'ok', detail: 'ok' });
-    checkCodexPluginRegisteredMock.mockReturnValue({ name: 'codex-plugin-registered', status: 'ok', detail: 'ok' });
-
-    await runCli(
-      registerCodexCommand,
-      ['--profile', 'prod', '--config', '/etc/sb.json', 'codex', 'setup', '--json'],
-    );
-    const inheritCall = spawnSyncRepairMock.mock.calls.find(
-      (call) => (call[2] as { stdio?: string } | undefined)?.stdio === 'inherit',
-    );
-    expect(inheritCall).toBeDefined();
-    if (!inheritCall) return;
-    const [exe, argv] = inheritCall as [string, string[], unknown];
-    expect(exe).toBe(process.execPath);
-    expect(argv).toContain('--profile');
-    expect(argv).toContain('prod');
-    expect(argv).toContain('--config');
-    expect(argv).toContain('/etc/sb.json');
-    expect(argv.slice(-2)).toEqual(['auth', 'login']);
+    expect(auth?.message).toContain('switchbot auth qr');
+    expect(auth?.message).toContain('--no-wait --json');
   });
 
   it('--skip install-switchbot-cli marks the step as skipped and continues', async () => {
@@ -968,40 +995,6 @@ describe('switchbot codex setup', () => {
     expect(registerStep?.message).toContain('Route A fallback');
     // registerCodexPluginAuto called once; internal npm calls tested in codex-checks.test.ts
     expect(registerCodexPluginMock).toHaveBeenCalledOnce();
-  });
-
-  it('auth step returns failed when auth login exits non-zero', async () => {
-    checkCodexCliMock.mockReturnValueOnce({
-      name: 'codex-cli', status: 'ok', detail: { path: '/usr/local/bin/codex' },
-    });
-    // npm ping succeeds (check-network step)
-    spawnSyncRepairMock.mockReturnValueOnce({ status: 0, stdout: 'Ping success: ...', stderr: '' });
-    // install-switchbot-cli: already installed (no npm view without --upgrade)
-    spawnSyncRepairMock.mockReturnValueOnce({
-      status: 0,
-      stdout: JSON.stringify({ dependencies: { '@switchbot/openapi-cli': { version: VERSION } } }),
-      stderr: '',
-    });
-    // register-plugin: ok
-    registerCodexPluginMock.mockReturnValueOnce({ ok: true, pluginId: 'switchbot@codex-plugin', packageRoot: null });
-    // credentials missing → spawn auth login
-    tryLoadConfigMock.mockReturnValue(null);
-    // auth login exits non-zero
-    spawnSyncRepairMock.mockReturnValueOnce({ status: 1, stdout: '', stderr: 'auth failed' });
-    // doctor-verify still runs
-    runDoctorChecksMock.mockResolvedValueOnce(makeBaseChecks());
-    checkCodexCliMock.mockReturnValue({ name: 'codex-cli', status: 'ok', detail: 'ok' });
-    checkCodexPluginNpmMock.mockReturnValue({ name: 'codex-plugin-npm', status: 'ok', detail: 'ok' });
-    checkCodexPluginRegisteredMock.mockReturnValue({ name: 'codex-plugin-registered', status: 'ok', detail: 'ok' });
-
-    const { exitCode, stdout } = await runCli(registerCodexCommand, ['codex', 'setup', '--json']);
-    expect(exitCode).toBe(1); // anyFailed but not preflight
-    const parsed = JSON.parse(stdout.join('')) as {
-      data?: { outcomes: Array<{ step: string; status: string; message?: string }> };
-    };
-    const authStep = parsed.data!.outcomes.find((o) => o.step === 'auth');
-    expect(authStep?.status).toBe('failed');
-    expect(authStep?.message).toContain('auth login exited 1');
   });
 
   it('check-network ok when npm ping succeeds', async () => {

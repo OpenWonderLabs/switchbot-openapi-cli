@@ -10,6 +10,8 @@ import { saveConfig } from '../../src/config.js';
 import { executeCommand, fetchDeviceList, fetchDeviceStatus } from '../../src/lib/devices.js';
 import { loadCache, loadStatusCache, resetListCache, resetStatusCache, setCachedStatus, updateCacheFromDeviceList } from '../../src/devices/cache.js';
 import { __resetPrimedCredentials } from '../../src/credentials/prime.js';
+import { publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
+import { commitCredentialChange } from '../../src/credentials/change.js';
 import { apiCircuitBreaker, createClient } from '../../src/api/client.js';
 import { idempotencyCache } from '../../src/lib/idempotency.js';
 import { withRequestContext } from '../../src/lib/request-context.js';
@@ -82,6 +84,82 @@ describe('authenticated dry-run requests', () => {
 });
 
 describe('account changes across processes', () => {
+  it.each(['default', 'work'])('invalidates both selectors of the same %s file without sharing inventory', async profile => {
+    const file = profile === 'default' ? path.join(home, '.switchbot', 'config.json') : path.join(home, '.switchbot', 'profiles', `${profile}.json`);
+    process.argv = ['node', 'switchbot', '--config', file];
+    saveConfig('account-A', 'secret-A');
+    updateCacheFromDeviceList({ deviceList: [{ deviceId: 'A', deviceName: 'Old' }], infraredRemoteList: [] });
+    setCachedStatus('A', { power: 'on' });
+    const stale = readCredentialScope();
+    process.argv = ['node', 'switchbot', '--profile', profile];
+    expect(loadCache()).toBeNull();
+    changeAccount(['--profile', profile]);
+    const after = readCredentialScope();
+    process.argv = ['node', 'switchbot', '--config', file];
+    expect(loadCache()).toBeNull();
+    expect(loadStatusCache().entries).toEqual({});
+    resetListCache();
+    resetStatusCache();
+    expect(loadCache()).toBeNull();
+    expect(loadStatusCache().entries).toEqual({});
+    const overwrite = vi.fn();
+    await expect(commitCredentialChange(stale, 'file', overwrite)).rejects.toThrow(/credentials changed/i);
+    expect(overwrite).not.toHaveBeenCalled();
+    changeAccount(['--config', file]);
+    process.argv = ['node', 'switchbot', '--profile', profile];
+    expect(readCredentialScope().revision).not.toBe(after.revision);
+  });
+
+  it('shares the lock for an initially absent profile file, including during cache recovery', async () => {
+    process.argv = ['node', 'switchbot', '--config', path.join(home, '.switchbot', 'profiles', 'work.json')];
+    const explicit = readCredentialScope();
+    const named = readCredentialScope('work', true);
+    const second = vi.fn();
+    await commitCredentialChange(named, 'file', async () => {
+      await expect(commitCredentialChange(explicit, 'file', second)).rejects.toThrow(/in progress/);
+      const attempt = spawnSync(process.execPath, ['--import', 'tsx', 'src/index.ts', '--json', '--profile', 'work', 'cache', 'clear'], {
+        env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10_000,
+      });
+      expect(attempt.status).toBe(1);
+      expect(JSON.parse(attempt.stdout).error.message).toMatch(/in progress/);
+    });
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it('returns an already executed command without caching it if publication is pending', async () => {
+    const scope = readCredentialScope();
+    const gate = new EventEmitter();
+    const started = once(gate, 'started');
+    const command = idempotencyCache.run('on', async () => {
+      const done = once(gate, 'done');
+      gate.emit('started');
+      await done;
+      return 'executed';
+    }, undefined, 'default');
+    await started;
+    await commitCredentialChange(scope, 'file', async () => {
+      saveConfig('new', 'secret');
+      gate.emit('done');
+      expect(await command).toEqual({ result: 'executed', replayed: false });
+    });
+    expect(idempotencyCache.size()).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('rotates through a symbolic link without replacing it or weakening native-store selection', () => {
+    process.argv = ['node', 'switchbot'];
+    saveConfig('old', 'old');
+    const file = path.join(home, '.switchbot', 'config.json');
+    fs.symlinkSync(file, configPath);
+    const native = publishCredentialRevision(readCredentialScope(), true);
+    changeAccount(['--config', configPath]);
+    expect(fs.lstatSync(configPath).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).token).toBe('account-B');
+    expect(readCredentialScope().requireKeychain).toBe(true);
+    expect(readCredentialScope().revision).not.toBe(native);
+    process.argv.push('--config', configPath);
+    expect(readCredentialScope().requireKeychain).toBe(false);
+  });
+
   it('stops serving the old account inventory and status after an external credential command', async () => {
     saveConfig('account-A', 'secret-A');
     const requests: Array<{ url: string | undefined; token: string }> = [];
@@ -295,7 +373,8 @@ describe('account changes across processes', () => {
       deviceList: [{ deviceId: 'OLD', deviceName: 'Old device', deviceType: 'Bot' }], infraredRemoteList: [],
     });
     setCachedStatus('OLD', { power: 'on' });
-    const files = ['devices.json', 'status.json'].map(name => path.join(home, name));
+    const { cacheDir } = readCredentialScope();
+    const files = ['devices.json', 'status.json'].map(name => path.join(cacheDir, name));
     const obsolete = files.map(file => fs.readFileSync(file, 'utf8'));
     changeAccount();
     files.forEach((file, index) => fs.writeFileSync(file, obsolete[index]));

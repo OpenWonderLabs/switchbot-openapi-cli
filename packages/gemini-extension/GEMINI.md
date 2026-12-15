@@ -30,7 +30,9 @@ Drive the user's SwitchBot smart home through the `switchbot` CLI and MCP tools.
 
 ## Bootstrap (cold start)
 
-Call the `account_overview` MCP tool on first query:
+For a sign-in request, go directly to **Credentials**. If a device request encounters missing or rejected credentials, pause and follow that section instead of continuing setup or device actions.
+
+For the first device query, call the `account_overview` MCP tool:
 
 ```text
 account_overview → devices[], scenes[], quota, mqttConnected
@@ -110,10 +112,21 @@ Always use `--json` when parsing output. Use `--format=markdown` for user-facing
 The CLI resolves credentials in this order:
 
 1. SWITCHBOT_TOKEN and SWITCHBOT_SECRET environment variables, including values configured for the Gemini extension.
-2. The OS keychain populated by switchbot auth login.
+2. The OS keychain.
 3. The CLI configuration file when no environment or keychain credentials are available.
 
-Run switchbot auth login before installing or configuring extension settings when you prefer the keychain flow. Empty extension environment values do not replace keychain or configuration-file fallback. Never ask the user to copy a token or secret from a file.
+Leave optional extension settings empty to use the CLI's stored credentials. Configured environment values take precedence even after sign-in.
+
+**When to start.** “Sign me in to SwitchBot” or a request for a login QR code is enough. In a trusted one-to-one chat with private tool output and inline images, **show the QR code and official link directly in this turn**. Ordinary private chat history is OK. Do not ask for separate permission to display them. This does not authorize saving credentials.
+
+**Before starting**, check the audience. Never start or display a login in a group, public channel, shared transcript or untrusted tool. If privacy is unclear, images are unsupported or the user prefers a terminal, use the private terminal fallback. Missing or rejected credentials alone mean pause and offer sign-in, not start it. Never log in on startup, in response to a diagnostic failure or just because a user asks how it works.
+
+1. Use **one** transport. Use MCP `auth_login` with `action=start` once only if `--local-auth --agent-qr` is already enabled over local stdio for the requested destination. Otherwise use the CLI. Check `switchbot auth --help --json` and `switchbot auth qr --help --json` for `--no-wait`, `--status`, `--confirm` and `--cancel`; fall back to a private terminal if unavailable. Preserve the requested `--profile` or `--config` throughout (`--config` wins); otherwise use the active destination.
+2. With the CLI, run `switchbot auth qr --no-wait --json --output <new-private-file.png>` with a fresh private file outside the workspace. Without `--output`, render `data.qrPng` from base64. With MCP, use the returned PNG image block. **Show the image, not a path, command or raw output.** Make the full `verificationUrl` clickable exactly as returned. Do not turn the link into a substitute QR. If unavailable, show the QR alone.
+3. Include `expiresAt`, the destination (profile name or selected config, never its path) and whether saving would replace credentials. Ask the user to scan in the SwitchBot App or open the link on the CLI computer, then report back. Warn against forwarding. Keep `sessionId` private, never expose tokens or secrets, and **end the turn**. Do not delete an image before delivery or poll while the user signs in.
+4. On return, run `switchbot auth qr --status <sessionId> --json` or MCP `action=status`. Only in `awaiting_confirmation`, after the user confirms they personally signed in and explicitly approves saving or replacing at that destination, run `switchbot auth qr --confirm <sessionId> --json` or `action=confirm`. A scan alone is not consent. On refusal use `--cancel <sessionId>` or `action=cancel`. Pass the same `sessionId` to each MCP action. Never retry automatically. Only after `connected`, verify with `list_devices` or `switchbot devices list --json`.
+
+**Private terminal fallback.** Direct the user to run `switchbot auth qr` themselves in a private terminal. `--browser` opens a private page; `--ascii` forces terminal display. Explicit `--profile` or `--config` saves immediately after terminal sign-in. If QR is unsupported, use `switchbot auth login` privately. Never run interactive login for the user. Default MCP has no `auth_login`; do not expand permissions. If only `--local-auth` is enabled and the CLI is unavailable, a private user can request the local page instead; confirm there and check `action=status`.
 
 ---
 
@@ -124,10 +137,10 @@ Run switchbot auth login before installing or configuring extension settings whe
 ```
 
 - `usage` → you called something wrong; re-read help and retry.
-- `auth` → run `switchbot doctor --section credentials`.
+- `auth` → pause and follow **Credentials** above. Never sign in automatically.
 - `quota` → stop; resets at midnight UTC.
-- `network` → retry once, then surface.
-- `upstream` → relay verbatim.
+- `network` → retry reads once, never retry login automatically.
+- `upstream` → summarize without exposing sensitive data.
 - `internal` → ask user to run `switchbot doctor --json` and file an issue.
 
 Never retry `destructive` actions automatically.

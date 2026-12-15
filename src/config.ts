@@ -3,8 +3,10 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { getConfigPath } from './utils/flags.js';
-import { assertValidProfileName, getActiveProfile } from './lib/request-context.js';
-import { emitJsonError, isJsonMode } from './utils/output.js';
+import { getActiveProfile } from './lib/request-context.js';
+import { profileFilePath, writeCredentials } from './credentials/files.js';
+import { exitWithError } from './utils/output.js';
+import { credentialCommand, signInHint } from './install/auth-hint.js';
 import { getPrimedCredentials, clearPrimedCredentials, KeychainCredentialsUnavailableError } from './credentials/prime.js';
 
 export interface SwitchBotConfig {
@@ -29,12 +31,6 @@ export interface ConfigSummary {
   defaultFlags?: string[];
 }
 
-function sanitizeOptionalString(v: unknown): string | undefined {
-  if (typeof v !== 'string') return undefined;
-  const trimmed = v.trim();
-  return trimmed ? trimmed : undefined;
-}
-
 /**
  * Credential file resolution priority:
  *   1. --config <path> (absolute override — wins over everything)
@@ -45,18 +41,7 @@ function sanitizeOptionalString(v: unknown): string | undefined {
  */
 export function configFilePath(): string {
   const override = getConfigPath();
-  if (override) return path.resolve(override);
-  const profile = getActiveProfile();
-  if (profile) {
-    return profileFilePath(profile);
-  }
-  return path.join(os.homedir(), '.switchbot', 'config.json');
-}
-
-export function profileFilePath(profile: string): string {
-  assertValidProfileName(profile);
-  if (profile === "default") return path.join(os.homedir(), ".switchbot", "config.json");
-  return path.join(os.homedir(), '.switchbot', 'profiles', `${profile}.json`);
+  return override ? path.resolve(override) : profileFilePath(getActiveProfile() ?? 'default');
 }
 
 export function listProfiles(): string[] {
@@ -86,53 +71,26 @@ export function loadConfig(): SwitchBotConfig {
   const file = configFilePath();
   if (!fs.existsSync(file)) {
     const profile = getActiveProfile();
-    const override = getConfigPath();
-    // --config takes precedence over --profile (mirrors configFilePath ordering).
-    // The recovery commands must round-trip the active scope; otherwise the
-    // suggested `auth login` would write to the default keychain, which
-    // loadConfig() ignores while --config is set.
-    const prefix = override
-      ? `switchbot --config ${override}`
-      : profile
-      ? `switchbot --profile ${profile}`
-      : 'switchbot';
-    const setToken = `${prefix} config set-token <token> <secret>`;
-    const authLogin = `${prefix} auth login`;
-    const profileMsg = override
-      ? ` for config "${override}"`
-      : profile
-      ? ` for profile "${profile}"`
-      : '';
-    const hint = `No credentials configured${profileMsg}.`;
-    const msg = `${hint} Choose one:\n  1. ${authLogin}   (browser login)\n  2. ${setToken}   (manual)\n  3. Set SWITCHBOT_TOKEN and SWITCHBOT_SECRET environment variables`;
-    if (isJsonMode()) {
-      emitJsonError({ code: 1, kind: 'runtime', message: hint });
-    } else {
-      console.error(msg);
-    }
-    process.exit(1);
+    const target = getConfigPath() ? ' for the specified --config file' : profile ? ` for profile "${profile}"` : '';
+    exitWithError({
+      code: 1, kind: 'runtime', message: `No credentials configured${target}.`,
+      hint: `${signInHint()}\nManual alternatives: ${credentialCommand()} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.`,
+    });
   }
 
+  let cfg: SwitchBotConfig;
   try {
-    const raw = fs.readFileSync(file, 'utf-8');
-    const cfg = JSON.parse(raw) as SwitchBotConfig;
-    if (!cfg.token || !cfg.secret) {
-      if (isJsonMode()) {
-        emitJsonError({ code: 1, kind: 'runtime', message: 'Invalid config format. Please re-run: switchbot config set-token' });
-      } else {
-        console.error('Invalid config format. Please re-run: switchbot config set-token');
-      }
-      process.exit(1);
-    }
-    return cfg;
+    cfg = JSON.parse(fs.readFileSync(file, 'utf-8')) as SwitchBotConfig;
   } catch {
-    if (isJsonMode()) {
-      emitJsonError({ code: 1, kind: 'runtime', message: 'Failed to read config file. Please re-run: switchbot config set-token' });
-    } else {
-      console.error('Failed to read config file. Please re-run: switchbot config set-token');
-    }
-    process.exit(1);
+    exitWithError({
+      code: 1, kind: 'runtime', message: 'Failed to read config file. Back it up and repair it before signing in.',
+      hint: signInHint(),
+    });
   }
+  if (!cfg?.token || !cfg.secret) {
+    exitWithError({ code: 1, kind: 'runtime', message: 'Invalid config format. Check the credential file.', hint: signInHint() });
+  }
+  return cfg;
 }
 
 /**
@@ -167,45 +125,8 @@ export function tryLoadConfig(): SwitchBotConfig | null {
 }
 
 export function saveConfig(token: string, secret: string, extras?: Partial<SwitchBotConfig>): void {
-  const file = configFilePath();
-  const dir = path.dirname(file);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
-  // Merge with existing file so label/limits/defaults aren't dropped when the
-  // user just rotates the token.
-  let existing: Partial<SwitchBotConfig> = {};
-  if (fs.existsSync(file)) {
-    try {
-      existing = JSON.parse(fs.readFileSync(file, 'utf-8')) as Partial<SwitchBotConfig>;
-    } catch {
-      existing = {};
-    }
-  }
-
-  const cfg: SwitchBotConfig = {
-    token,
-    secret,
-    ...(existing.accountName ? { accountName: existing.accountName } : {}),
-    ...(existing.label ? { label: existing.label } : {}),
-    ...(existing.description ? { description: existing.description } : {}),
-    ...(existing.limits ? { limits: existing.limits } : {}),
-    ...(existing.defaults ? { defaults: existing.defaults } : {}),
-  };
-  if (extras) {
-    const label = sanitizeOptionalString(extras.label);
-    const description = sanitizeOptionalString(extras.description);
-    const accountName = sanitizeOptionalString(extras.accountName);
-    if (label !== undefined) cfg.label = label;
-    if (description !== undefined) cfg.description = description;
-    if (accountName !== undefined) cfg.accountName = accountName;
-    if (extras.limits) cfg.limits = { ...(cfg.limits ?? {}), ...extras.limits };
-    if (extras.defaults) cfg.defaults = { ...(cfg.defaults ?? {}), ...extras.defaults };
-  }
-
-  fs.writeFileSync(file, JSON.stringify(cfg, null, 2), { mode: 0o600 });
-  clearPrimedCredentials(getActiveProfile() ?? 'default');
+  writeCredentials(configFilePath(), token, secret, extras);
+  if (!getConfigPath()) clearPrimedCredentials(getActiveProfile() ?? 'default');
 }
 
 /**
@@ -247,7 +168,9 @@ export function showConfig(): void {
     return;
   }
   if (summary.source === 'none') {
-    console.log('No credentials configured');
+    console.log('No credentials configured via environment variables or file.');
+    if (!getConfigPath()) console.log(`Check the OS keychain first with \`${credentialCommand()} auth keychain get\`.`);
+    console.log(signInHint());
     return;
   }
   if (summary.source === 'invalid') {

@@ -34,8 +34,20 @@ describe('formatError (codex-plugin)', () => {
     assert.match(out, /Error:/);
     assert.match(out, /Fix:/);
     assert.match(out, /Hint:/);
-    assert.ok(out.includes('auth login'), out);
+    assert.match(out, /Fix:\s+switchbot auth qr/);
+    assert.match(out, /private terminal/);
   });
+
+  for (const key of ['auth-not-configured', 'credentials-invalid', 'token-expired']) {
+    it(`offers private QR sign-in without deleting credentials for ${key}`, () => {
+      const message = formatError(key);
+      assert.match(message, /switchbot auth qr/);
+      assert.match(message, /private terminal/);
+      assert.match(message, /private chat.*show the QR and official link directly/);
+      assert.match(message, /Confirm before saving/);
+      assert.doesNotMatch(message, /auth logout/);
+    });
+  }
 
   it('throws for unknown key', () => {
     assert.throws(() => formatError('no-such-key'), /unknown error key/);

@@ -4,6 +4,9 @@ import path from 'node:path';
 import os from 'node:os';
 
 import { registerCacheCommand } from '../../src/commands/cache.js';
+import { commitCredentialChange } from '../../src/credentials/change.js';
+import { readCredentialScope } from '../../src/credentials/scope.js';
+import { saveConfig } from '../../src/config.js';
 import {
   updateCacheFromDeviceList,
   setCachedStatus,
@@ -102,6 +105,43 @@ describe('cache show', () => {
 });
 
 describe('cache clear', () => {
+  it('repairs a saved file revision only at the affected config and only once', async () => {
+    const file = path.join(tmpHome, 'work.json');
+    const argv = process.argv;
+    process.argv = ['node', 'switchbot', '--config', file];
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('.credential-revision')) throw new Error('publication failed');
+      return rename(from, to);
+    });
+    try {
+      await expect(commitCredentialChange(readCredentialScope(), 'file', () => saveConfig('new', 'secret')))
+        .rejects.toThrow(/Credentials saved/);
+    } finally {
+      spy.mockRestore();
+      process.argv = argv;
+    }
+    const clear = (target: string) => runCli(registerCacheCommand, ['--config', target, 'cache', 'clear']);
+    expect((await clear(path.join(tmpHome, 'other.json'))).stdout.join('')).not.toMatch(/refresh completed/);
+    const result = await clear(file);
+    expect(result.exitCode).toBeNull();
+    expect(result.stdout.join('')).toMatch(/refresh completed.*verify the account/);
+    expect((await clear(file)).stdout.join('')).not.toMatch(/refresh completed/);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).token).toBe('new');
+  });
+
+  it('refuses to replace a keychain guard with an incomplete pending revision', async () => {
+    const dir = path.join(tmpHome, '.switchbot');
+    fs.mkdirSync(dir);
+    const file = path.join(dir, '.credential-revision');
+    fs.writeFileSync(file, 'keychain:existing');
+    fs.writeFileSync(path.join(dir, '.credential-pending'), 'truncated');
+    const result = await runCli(registerCacheCommand, ['cache', 'clear', '--json']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout[0]).error.message).toMatch(/invalid.*pending/i);
+    expect(fs.readFileSync(file, 'utf8')).toBe('keychain:existing');
+  });
+
   it('default clears both list and status caches', async () => {
     updateCacheFromDeviceList(SAMPLE_BODY);
     setCachedStatus('BOT1', { power: 'on' });

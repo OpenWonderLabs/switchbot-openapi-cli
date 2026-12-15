@@ -9,13 +9,16 @@ configuration file changes are required.
 The MCP server requires outbound HTTPS to `api.switch-bot.com`. Check:
 
 1. **CLI installed:** `switchbot --version` — should print `3.9.0` or later
-2. **Credentials configured:** `switchbot doctor` — should exit 0
+2. **Credentials configured:** `switchbot doctor --section credentials --json` — inspect the credentials row
 3. **Network connectivity:** outbound HTTPS to `api.switch-bot.com` must be allowed
 
-If credentials are missing, re-run the setup:
+Network failures are not a reason to log in again. If credentials are missing
+or rejected, follow the skill's **Credentials** guidance. For private terminal
+sign-in, ask the user to run:
 
 ```bash
-switchbot auth login
+switchbot auth qr
+switchbot devices list
 ```
 
 Then reload Claude Code to restart the MCP server.

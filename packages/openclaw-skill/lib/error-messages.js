@@ -1,13 +1,22 @@
+const agentSignIn = 'In a trusted private chat, ask a CLI-enabled agent to sign in. It can show the QR and official link directly. Never in a group, public or shared chat. Confirm before saving.';
+
+const legacySignIn = 'If `switchbot auth --help` lists only legacy login, run switchbot auth login in a private terminal instead.';
+
 export const ERRORS = {
   'auth-not-configured': {
     reason: 'SwitchBot credentials are not configured.',
-    fix:    'switchbot auth login',
-    hint:   'Run the fix command, then restart your MCP client.',
+    fix:    'switchbot auth qr',
+    hint:   `${agentSignIn} Or use a private terminal. Scan with the SwitchBot App or click the sign-in link on this computer, then restart your MCP client. ${legacySignIn}`,
+  },
+  'credentials-invalid': {
+    reason: 'SwitchBot rejected the configured credentials.',
+    fix:    'switchbot auth qr',
+    hint:   `${agentSignIn} Or sign in from a private terminal without deleting credentials first. ${legacySignIn} Verify with \`switchbot devices list\`.`,
   },
   'auth-login-failed': {
     reason: 'Login failed — the CLI returned a non-zero exit code.',
-    fix:    'switchbot auth login',
-    hint:   'Check your network connection and try again.',
+    fix:    'switchbot auth qr',
+    hint:   `Check your connection. Only start another login if you choose to, in a private terminal. ${legacySignIn}`,
   },
   'doctor-check-failed': {
     reason: 'The CLI credential diagnostic failed; token expiry has not been established.',

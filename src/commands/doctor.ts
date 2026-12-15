@@ -6,7 +6,8 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { printJson, isJsonMode, exitWithError } from '../utils/output.js';
 import { getEffectiveCatalog } from '../devices/catalog.js';
-import { configFilePath, listProfiles, readProfileMeta } from '../config.js';
+import { configFilePath, listProfiles, readProfileMeta, tryLoadConfig } from '../config.js';
+import { readCredentialScope } from '../credentials/scope.js';
 import { describeCache, resetListCache, loadCache } from '../devices/cache.js';
 import { DAILY_QUOTA, todayUsage } from '../utils/quota.js';
 import { AGENT_BOOTSTRAP_SCHEMA_VERSION } from './agent-bootstrap.js';
@@ -38,6 +39,7 @@ export const DOCTOR_SCHEMA_VERSION = 1;
 async function checkCredentials(): Promise<Check> {
   const envOk = Boolean(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET);
   const profile = getActiveProfile() ?? 'default';
+  const scope = envOk ? undefined : readCredentialScope(profile);
 
   let backendName: string = 'file';
   let backendLabel: string = 'file';
@@ -49,7 +51,7 @@ async function checkCredentials(): Promise<Check> {
     backendName = store.name;
     backendLabel = desc.backend;
     writable = desc.writable;
-    if (!envOk) {
+    if (scope && !scope.explicit && store.name !== 'file') {
       try {
         const creds = await store.get(profile);
         keychainHasProfile = Boolean(creds && creds.token && creds.secret);
@@ -92,6 +94,16 @@ async function checkCredentials(): Promise<Check> {
     };
   }
 
+  if (scope?.requireKeychain) {
+    return {
+      name: 'credentials', status: 'fail',
+      detail: {
+        source: 'none', backend: backendName, backendLabel, writable, profile,
+        message: 'No available entry in the required OS keychain. Unlock it or sign in again; backup file credentials are not used automatically.',
+      },
+    };
+  }
+
   const file = configFilePath();
   if (!fs.existsSync(file)) {
     return {
@@ -124,7 +136,7 @@ async function checkCredentials(): Promise<Check> {
         },
       };
     }
-    const status = writable && backendName !== 'file' ? 'warn' : 'ok';
+    const status = !scope?.explicit && writable && backendName !== 'file' ? 'warn' : 'ok';
     const hint = status === 'warn'
       ? `Consider running 'switchbot auth keychain migrate' to move credentials into ${backendLabel}.`
       : undefined;
@@ -814,26 +826,12 @@ function checkMqtt(): Check {
   // MQTT credentials are auto-provisioned from the SwitchBot API using the
   // account's token+secret — no extra env vars needed. Report availability
   // based on whether REST credentials are configured (no network call).
-  const hasEnvCreds = Boolean(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET);
-  if (hasEnvCreds) {
+  if (tryLoadConfig()) {
     return {
       name: 'mqtt',
       status: 'ok',
       detail: "auto-provisioned from credentials — run 'switchbot events mqtt-tail' to test live connectivity",
     };
-  }
-  const file = configFilePath();
-  if (fs.existsSync(file)) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(file, 'utf-8'));
-      if (cfg.token && cfg.secret) {
-        return {
-          name: 'mqtt',
-          status: 'ok',
-          detail: "auto-provisioned from credentials — run 'switchbot events mqtt-tail' to test live connectivity",
-        };
-      }
-    } catch { /* fall through */ }
   }
   return {
     name: 'mqtt',
@@ -850,22 +848,7 @@ async function checkMqttProbe(): Promise<Check> {
   const { fetchMqttCredential } = await import('../mqtt/credential.js');
   const { SwitchBotMqttClient } = await import('../mqtt/client.js');
 
-  const token = process.env.SWITCHBOT_TOKEN;
-  const secret = process.env.SWITCHBOT_SECRET;
-  let creds: { token: string; secret: string } | null = null;
-  if (token && secret) {
-    creds = { token, secret };
-  } else {
-    const file = configFilePath();
-    if (fs.existsSync(file)) {
-      try {
-        const cfg = JSON.parse(fs.readFileSync(file, 'utf-8'));
-        if (cfg.token && cfg.secret) {
-          creds = { token: cfg.token, secret: cfg.secret };
-        }
-      } catch { /* fall through */ }
-    }
-  }
+  const creds = tryLoadConfig();
   if (!creds) {
     return {
       name: 'mqtt',

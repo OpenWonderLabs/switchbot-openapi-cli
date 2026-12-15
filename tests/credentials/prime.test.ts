@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import axios from 'axios';
 import { apiCircuitBreaker, createClient } from '../../src/api/client.js';
-import { publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
+import { assertCredentialScope, publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
+import { commitCredentialChange } from '../../src/credentials/change.js';
 import { createFileBackend } from '../../src/credentials/backends/file.js';
 import { loadConfig, saveConfig, tryLoadConfig } from '../../src/config.js';
 import { withRequestContext } from '../../src/lib/request-context.js';
@@ -153,6 +154,34 @@ describe('primeCredentials', () => {
     });
     expect((await createClient().get('/v1.1/devices')).data.body).toEqual({ account: 'account-B' });
     expect(dispatched).toEqual(['account-B']);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['default', 'office'])('keeps the pre-upgrade %s keychain guard when the profile file is a symlink', async profile => {
+    const native = readCredentialScope(profile, true);
+    const file = path.join(home, 'portable.json');
+    fs.mkdirSync(path.dirname(native.sourceFile), { recursive: true });
+    fs.mkdirSync(native.cacheDir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ token: 'old-account', secret: 'old-secret' }));
+    fs.symlinkSync(file, native.sourceFile);
+    fs.writeFileSync(path.join(native.cacheDir, '.credential-revision'), 'keychain:pre-upgrade');
+    selectMock.mockResolvedValue(createFileBackend());
+    const prior = readCredentialScope(profile, true);
+    await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+    expect(withRequestContext({ profile }, tryLoadConfig)).toBeNull();
+
+    process.argv.push('--config', file);
+    expect(loadConfig().token).toBe('old-account');
+    await commitCredentialChange(readCredentialScope(), 'file', () => saveConfig('updated-file', 'new-secret'));
+    process.argv = ['node', 'switchbot'];
+    expect(() => assertCredentialScope(prior, profile)).toThrow(/credentials changed/i);
+    await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+    const next = readCredentialScope(profile, true);
+    const replacement = await commitCredentialChange(next, 'keychain', () => {
+      selectMock.mockResolvedValue({ name: 'keychain', get: async () => ({ token: 'native', secret: 'native-secret' }) });
+    });
+    expect(readCredentialScope(profile, true).revision).toBe(replacement.revision);
+    await primeCredentials(profile);
+    expect(withRequestContext({ profile }, loadConfig).token).toBe('native');
   });
 
   it.each(['environment', 'explicit config'])('honors the %s override while a replacement keychain is unavailable', async source => {

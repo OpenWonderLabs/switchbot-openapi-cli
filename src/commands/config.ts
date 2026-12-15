@@ -8,7 +8,8 @@ import { stringArg } from '../utils/arg-parsers.js';
 import { intArg } from '../utils/arg-parsers.js';
 import { saveConfig, showConfig, getConfigSummary, listProfiles, readProfileMeta } from '../config.js';
 import { isJsonMode, printJson, exitWithError } from '../utils/output.js';
-import { onCredentialChange } from './auth.js';
+import { commitCredentialChange, CredentialSyncError } from '../credentials/change.js';
+import { readCredentialScope } from '../credentials/scope.js';
 import chalk from 'chalk';
 
 function parseEnvFile(file: string): { token?: string; secret?: string } {
@@ -38,18 +39,26 @@ function readFromOp(ref: string): string {
 
 // Replace raw token/secret positional slots in process.argv with "***" so
 // neither verbose traces nor crash dumps nor any later inspector observe them.
-function scrubArgvCredentials(): void {
+function scrubArgvCredentials(command: Command): void {
   const argv = process.argv;
-  for (let i = 2; i < argv.length - 2; i++) {
-    if (argv[i] === 'config' && argv[i + 1] === 'set-token') {
-      // Slots i+2 and i+3 (if not option flags) are token/secret.
-      for (const off of [2, 3]) {
-        const slot = i + off;
-        if (slot < argv.length && !argv[slot].startsWith('-')) {
-          argv[slot] = '***';
-        }
+  const start = argv.findIndex((arg, i) => i >= 2 && arg === 'set-token' && argv[i - 1] === 'config');
+  if (start < 0) return;
+  let positional = false;
+  let remaining = 2;
+  for (let i = start + 1; i < argv.length && remaining; i++) {
+    const arg = argv[i];
+    if (!positional && arg === '--') {
+      positional = true;
+    } else if (!positional && arg.startsWith('-')) {
+      for (let cmd: Command | null = command; cmd; cmd = cmd.parent) {
+        const option = cmd.options.find(o => o.long === arg || o.short === arg);
+        if (!option) continue;
+        if (option.required) i++;
+        break;
       }
-      return;
+    } else {
+      argv[i] = '***';
+      remaining--;
     }
   }
 }
@@ -180,6 +189,7 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
         dailyCap?: string;
         defaultFlags?: string;
       },
+      command: Command,
     ) => {
       let token = tokenArg;
       let secret = secretArg;
@@ -188,7 +198,7 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
       // Scrub early: commander has already parsed the values, so we can safely
       // rewrite argv before anything else (verbose trace, crash dumps, …) sees it.
       if (hadPositional) {
-        scrubArgvCredentials();
+        scrubArgvCredentials(command);
         console.error(
           '⚠ Passing token/secret as positional arguments is discouraged — they may be persisted in shell history, process listings, and agent logs.',
         );
@@ -255,20 +265,21 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
         });
       }
 
-      saveConfig(token, secret, {
-        label: options.label,
-        description: options.description,
-        limits: options.dailyCap ? { dailyCap: Number.parseInt(options.dailyCap, 10) } : undefined,
-        defaults: options.defaultFlags
-          ? {
-              flags: options.defaultFlags
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean),
-            }
-          : undefined,
-      });
-      onCredentialChange();
+      try {
+        await commitCredentialChange(readCredentialScope(), 'file', () => saveConfig(token, secret, {
+          label: options.label,
+          description: options.description,
+          limits: options.dailyCap ? { dailyCap: Number.parseInt(options.dailyCap, 10) } : undefined,
+          defaults: options.defaultFlags
+            ? { flags: options.defaultFlags.split(',').map(s => s.trim()).filter(Boolean) }
+            : undefined,
+        }));
+      } catch (error) {
+        exitWithError({
+          code: 1, kind: 'runtime', message: error instanceof Error ? error.message : 'Failed to save credentials.',
+          ...(error instanceof CredentialSyncError && { extra: { state: 'saved_unsynced' } }),
+        });
+      }
       if (isJsonMode()) {
         printJson({ ok: true, message: 'credentials saved' });
       } else {

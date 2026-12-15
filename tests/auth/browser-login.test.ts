@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import { EventEmitter } from 'node:events';
 
 import { browserLogin } from '../../src/auth/browser-login.js';
 import { SP_OAUTH_LOGIN_URL, OAUTH_CLIENT_ID, OAUTH_SCOPE } from '../../src/auth/constants.js';
@@ -37,8 +38,12 @@ function captureLog(): { log: (m: string) => void; lines: string[] } {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe('browserLogin', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('WSL_DISTRO_NAME', undefined);
+    openMock.mockResolvedValue(new EventEmitter());
     bindMock.mockResolvedValue({ port: 53245, wait: waitMock, close: closeMock });
     exchangeMock.mockResolvedValue({ token: 'tok', secret: 'sec' });
   });
@@ -76,6 +81,25 @@ describe('browserLogin', () => {
     const openedUrl = openMock.mock.calls[0][0] as string;
     expect(openedUrl).toContain(SP_OAUTH_LOGIN_URL);
     expect(openedUrl).toContain(OAUTH_CLIENT_ID);
+  });
+
+  it('offers a terminal QR command when browser launch fails', async () => {
+    const { log, lines } = captureLog();
+    openMock.mockRejectedValueOnce(new Error('no default browser'));
+    waitMock.mockResolvedValue({ code: 'manual' });
+    await browserLogin({ log });
+    const fallback = lines.find(line => line.includes('Could not open browser'));
+    expect(fallback).toMatch(/cancel with Ctrl\+C.*switchbot auth qr --ascii/);
+    expect(fallback).toContain(SP_OAUTH_LOGIN_URL);
+  });
+
+  it('offers QR sign-in instead of another OAuth attempt when the callback cannot bind', async () => {
+    bindMock.mockRejectedValueOnce(new Error('Cannot bind /private/socket'));
+    const result = browserLogin({ noOpen: true });
+    await expect(result).rejects.toThrow(/callback port 53245.*switchbot auth qr --ascii/i);
+    await expect(result).rejects.not.toThrow(/\/private|auth login --no-open/);
+    expect(openMock).not.toHaveBeenCalled();
+    expect(exchangeMock).not.toHaveBeenCalled();
   });
 
   it('passes code and redirect URI to exchangeCodeForCredentials', async () => {

@@ -6,7 +6,30 @@ SwitchBot MCP bootstrap bundle for [OpenClaw](https://openclaw.ai). It delegates
 
 - Node.js 18+
 - `@switchbot/openapi-cli` >= 3.9.0, installed before the default MCP launcher runs
-- SwitchBot credentials. The CLI resolves them in priority order from environment variables, the OS keychain, then its config file. Run `switchbot auth login` yourself when credentials are absent; do not provide secrets to a chat client.
+- SwitchBot credentials. The CLI resolves them in priority order from environment variables, the OS keychain, then its config file.
+
+## Sign in or reconnect
+
+This MCP-only bundle checks credentials before launch. It does not start login, include an agent skill or expose `auth_login`. In-chat sign-in requires an agent with separate access to the CLI and private image delivery.
+
+In a trusted private chat, say **“Sign me in to SwitchBot.”** With CLI access and inline images, the agent shows a QR code and, when available, a clickable official link right away. Private chat history is fine; don't forward the message. Scan with the SwitchBot App or open the link on the CLI computer. Tell the agent when you're done. Check the destination before approving a save or replacement.
+
+In a group, public or shared chat, or if the client cannot privately display images, run this yourself in a **private terminal**:
+
+~~~bash
+switchbot auth qr
+switchbot devices list
+~~~
+
+The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. An explicit `--profile` (including `default`) or `--config` saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted. If `switchbot auth --help` lists only legacy login, use `switchbot auth login` instead. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
+
+For an agent using the CLI, an explicit sign-in request in the private chat described above is sufficient to show the QR. Do not ask for separate display permission. Never start login just because a diagnostic reports missing credentials. Check `switchbot auth qr --help --json` for support. Keep the same profile or config throughout.
+
+1. Run `switchbot auth qr --no-wait --json --output <new-private-file.png>` outside the workspace (or omit `--output` to render `data.qrPng` from base64). Show the PNG inline, not the path. Include the full, unchanged clickable `data.verificationUrl` if available, `data.expiresAt`, the destination and whether credentials would be replaced. Keep `data.sessionId` private, ask the user to report back after sign-in and end the turn. The CLI removes the temporary image when the session ends.
+2. When the user reports completion, check `switchbot auth qr --status <sessionId> --json`. Only in `awaiting_confirmation`, after the user confirms it was them and explicitly approves saving to that destination, run `switchbot auth qr --confirm <sessionId> --json`. To cancel, run `switchbot auth qr --cancel <sessionId> --json`. Never retry login automatically or ask for polling codes, paths, or local pages.
+3. Once `connected`, verify with `switchbot devices list --json`, then restart the MCP host.
+
+Don't widen MCP permissions. For a separately configured stdio server with `--local-auth`, `auth_login` start/status uses a private page where the user confirms. With `--local-auth --agent-qr`, use start instead of a separate CLI session and show its image and optional link under the same private chat rules. Pass its `sessionId` to status, confirm or cancel; verify with `list_devices` after connection.
 
 ## Installation
 

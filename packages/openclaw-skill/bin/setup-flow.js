@@ -6,10 +6,11 @@
 // This module is invoked only via `switchbot-openclaw setup`. It is
 // never loaded on the MCP-server path, so it is free to write to stdout.
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { formatError } from '../lib/error-messages.js';
 import { REQUIRED_CLI_VERSION, versionAtLeast } from '../setup/check-cli.js';
+import { checkCredentials } from '../setup/check-credentials.js';
 import { switchbotInvocation } from '../setup/cli-invocation.js';
 
 const exec = promisify(execFile);
@@ -51,15 +52,6 @@ function prefixLikelyNeedsSudo(prefix) {
   if (!prefix) return false;
   if (process.platform === 'win32') return false;
   return /^\/usr(\/|$)/.test(prefix) || /^\/opt(\/|$)/.test(prefix);
-}
-
-function runInherit(cmd, args) {
-  const invocation = cmd === 'switchbot' ? switchbotInvocation(args) : { command: cmd, args };
-  return new Promise((resolve) => {
-    const p = spawn(invocation.command, invocation.args, { stdio: 'inherit' });
-    p.on('close', (code) => resolve(code ?? 0));
-    p.on('error', () => resolve(127));
-  });
 }
 
 export async function runSetup() {
@@ -108,10 +100,10 @@ export async function runSetup() {
   // Step 3: credentials only; unrelated policy/daemon failures do not imply logout.
   console.log('[3/3] Running `switchbot doctor --section credentials`...');
   console.log('');
-  const code = await runInherit('switchbot', ['doctor', '--section', 'credentials']);
-  if (code !== 0) {
+  const credentials = await checkCredentials();
+  if (!credentials.ok) {
     console.log('');
-    console.log(formatError('doctor-check-failed'));
+    console.log(credentials.message);
     console.log('');
     console.log('Then re-run: switchbot-openclaw setup');
     process.exit(1);

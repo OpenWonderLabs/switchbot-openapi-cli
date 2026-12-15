@@ -19,13 +19,13 @@
   "settings": [
     {
       "name": "SwitchBot Token",
-      "description": "Optional SwitchBot Open API token. Prefer switchbot auth login so the CLI can use its OS-keychain credentials. If you configure this value, it supplies SWITCHBOT_TOKEN for the extension.",
+      "description": "Optional. Leave empty and run switchbot auth qr in a private terminal to scan or click the sign-in link. Setting SWITCHBOT_TOKEN overrides stored credentials.",
       "envVar": "SWITCHBOT_TOKEN",
       "sensitive": true
     },
     {
       "name": "SwitchBot Secret",
-      "description": "Optional SwitchBot Open API secret. Prefer switchbot auth login so the CLI can use its OS-keychain credentials. If you configure this value, it supplies SWITCHBOT_SECRET for the extension.",
+      "description": "Optional. Leave empty and run switchbot auth qr in a private terminal to scan or click the sign-in link. Setting SWITCHBOT_SECRET overrides stored credentials.",
       "envVar": "SWITCHBOT_SECRET",
       "sensitive": true
     }

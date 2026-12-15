@@ -1,7 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { registerResetCommand } from '../../src/commands/reset.js';
+import { profileFilePath } from '../../src/credentials/files.js';
+import { commitCredentialChange } from '../../src/credentials/change.js';
+import {
+  assertCredentialScope, configCacheDir, CredentialChangePendingError, CredentialScopeChangedError,
+  publishCredentialRevision, readCredentialScope,
+} from '../../src/credentials/scope.js';
 import { runCli } from '../helpers/cli.js';
-import * as nodeFsMock from 'node:fs';
+import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -14,57 +20,116 @@ vi.mock('../../src/credentials/keychain.js', async () => {
   return { ...actual, selectCredentialStore: (...args: unknown[]) => selectMock(...args) };
 });
 
-vi.mock('../../src/config.js', () => ({
-  listProfiles: () => [],
-}));
+const originalArgv = process.argv;
+let home: string;
+const deleteCredentials = vi.fn();
 
-vi.mock('../../src/lib/request-context.js', () => ({
-  getActiveProfile: () => 'default',
-}));
-
-vi.mock('node:fs', async () => {
-  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
-  const mocked = {
-    ...actual,
-    existsSync: vi.fn().mockReturnValue(false),
-    rmSync: vi.fn(),
-    unlinkSync: vi.fn(),
-  };
-  return { ...mocked, default: mocked };
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'switchbot-reset-'));
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
+  vi.stubEnv('XDG_CONFIG_HOME', home);
+  vi.spyOn(os, 'homedir').mockReturnValue(home);
+  process.argv = ['node', 'switchbot'];
+  deleteCredentials.mockReset().mockResolvedValue(undefined);
+  selectMock.mockReset().mockResolvedValue({ name: 'keychain', delete: deleteCredentials });
 });
 
-beforeEach(() => { selectMock.mockReset(); });
+afterEach(() => {
+  process.argv = originalArgv;
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+function write(file: string, contents = 'fixture'): string {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, contents);
+  return file;
+}
+
+function seedCache(dir: string): string[] {
+  return ['devices.json', 'status.json'].map(file => write(path.join(dir, file)));
+}
 
 describe('reset --dry-run', () => {
   it('lists items that would be deleted without touching filesystem', async () => {
-    // --dry-run is a global flag; place it before the subcommand name
+    const file = write(profileFilePath('default'));
+    const prior = readCredentialScope();
     const res = await runCli(registerResetCommand, ['--dry-run', 'reset', '--yes']);
     expect(res.exitCode).toBeNull();
     const output = [...res.stdout, ...res.stderr].join('\n');
     expect(output).toMatch(/dry.run/i);
+    expect(output).toContain('Credentials (default)');
+    expect(output).not.toContain('Profiles directory');
+    expect(selectMock).not.toHaveBeenCalled();
+    expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
+    expect(readCredentialScope()).toEqual(prior);
   });
 });
 
 describe('reset --yes (skip confirmation)', () => {
-  it('removes items and exits 0 when keychain succeeds', async () => {
-    const store = {
-      name: 'file',
-      delete: vi.fn().mockResolvedValue(undefined),
-      describe: () => ({ backend: 'mock', tag: 'file', writable: true }),
-    };
-    selectMock.mockResolvedValue(store);
-    const res = await runCli(registerResetCommand, ['reset', '--yes']);
+  it('deletes default and named credentials, notifying prior sessions without wiping unrelated files', async () => {
+    const profiles = ['default', 'office', 'home'];
+    const sessions = profiles.map(profile => {
+      const scope = readCredentialScope(profile, true);
+      return { profile, scope, file: write(profileFilePath(profile)), caches: seedCache(scope.cacheDir) };
+    });
+    const unrelated = write(path.join(home, '.switchbot', 'profiles', 'notes.txt'));
+    const res = await runCli(registerResetCommand, ['--profile', 'office', 'reset', '--yes']);
     expect(res.exitCode).toBeNull();
+    for (const { profile, scope, file, caches } of sessions) {
+      expect(deleteCredentials).toHaveBeenCalledWith(profile);
+      expect(fs.existsSync(file)).toBe(false);
+      for (const cache of caches) expect(fs.existsSync(cache)).toBe(false);
+      expect(() => assertCredentialScope(scope, profile)).toThrow(CredentialScopeChangedError);
+      expect(readCredentialScope(profile, true).requireKeychain).toBe(false);
+    }
+    expect(fs.readFileSync(unrelated, 'utf8')).toBe('fixture');
+  });
+
+  it.each(['default', 'office', '--config'])('does not bypass an active %s writer', async destination => {
+    const portable = destination === '--config';
+    const file = portable ? path.join(home, 'portable.json') : profileFilePath(destination);
+    const flags = portable ? ['--config', file] : ['--profile', destination];
+    process.argv.push(...flags);
+    const scope = readCredentialScope();
+    await commitCredentialChange(scope, 'file', async () => {
+      write(file, 'replacement');
+      const caches = seedCache(scope.cacheDir);
+      const res = await runCli(registerResetCommand, [...flags, 'reset', '--yes']);
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr.join(' ')).toMatch(/credential change is in progress/i);
+      if (portable) expect(selectMock).not.toHaveBeenCalled();
+      else expect(deleteCredentials).not.toHaveBeenCalledWith(destination);
+      expect(fs.readFileSync(file, 'utf8')).toBe('replacement');
+      for (const cache of caches) expect(fs.existsSync(cache)).toBe(true);
+    });
+  });
+
+  it('keeps the backup account disabled if only the native deletion succeeded', async () => {
+    const file = write(profileFilePath('default'), JSON.stringify({ token: 'backup', secret: 'stale' }));
+    const unlink = fs.unlinkSync;
+    vi.spyOn(fs, 'unlinkSync').mockImplementation(target => {
+      if (target === file) throw new Error('file is read-only');
+      return unlink(target);
+    });
+    const result = await runCli(registerResetCommand, ['--json', 'reset', '--yes']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout.join('')).error.results).toContainEqual(expect.objectContaining({
+      key: 'config-file:default', status: 'failed', error: 'file is read-only',
+    }));
+    expect(deleteCredentials).toHaveBeenCalledWith('default');
+    expect(readCredentialScope().requireKeychain).toBe(true);
   });
 
   it('reports "failed" (not "absent") when keychain delete throws', async () => {
-    const store = {
-      name: 'file',
-      delete: vi.fn().mockRejectedValue(new Error('keychain locked')),
-      describe: () => ({ backend: 'mock', tag: 'file', writable: true }),
-    };
-    selectMock.mockResolvedValue(store);
+    const file = write(profileFilePath('default'));
+    const prior = readCredentialScope();
+    deleteCredentials.mockRejectedValue(new Error('keychain locked'));
     const res = await runCli(registerResetCommand, ['reset', '--yes']);
+    expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
+    expect(readCredentialScope()).toEqual(prior);
     expect(res.exitCode).toBe(1);
     const output = [...res.stdout, ...res.stderr].join('\n');
     // The credential line should say "failed", not "not found"
@@ -74,23 +139,49 @@ describe('reset --yes (skip confirmation)', () => {
 });
 
 describe('reset --keep-credentials', () => {
-  it('skips keychain deletion and only deletes data files', async () => {
+  it('clears inventory and status but preserves keychain requirements and revisions', async () => {
+    // Keychain-only profiles have a cache directory but no profiles/<name>.json.
+    publishCredentialRevision(readCredentialScope('office', true), true);
+    const office = readCredentialScope('office', true);
+    const file = write(profileFilePath('default'));
+    const unrelated = write(path.join(office.cacheDir, 'notes.txt'));
+    const caches = [...seedCache(office.cacheDir), ...seedCache(readCredentialScope().cacheDir)];
     const res = await runCli(registerResetCommand, ['reset', '--yes', '--keep-credentials']);
     expect(res.exitCode).toBeNull();
     expect(selectMock).not.toHaveBeenCalled();
+    expect(readCredentialScope('office', true)).toMatchObject({ revision: office.revision, requireKeychain: true });
+    expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
+    expect(fs.readFileSync(unrelated, 'utf8')).toBe('fixture');
+    for (const cache of caches) expect(fs.existsSync(cache)).toBe(false);
+  });
+
+  it('preserves a named profile lock and pending revision', async () => {
+    const office = readCredentialScope('office', true);
+    const file = write(profileFilePath('office'));
+    await commitCredentialChange(office, 'file', async () => {
+      const res = await runCli(registerResetCommand, ['reset', '--yes', '--keep-credentials']);
+      expect(res.exitCode).toBeNull();
+      expect(() => readCredentialScope('office', true)).toThrow(CredentialChangePendingError);
+      await expect(commitCredentialChange(office, 'deleted', () => fs.unlinkSync(file)))
+        .rejects.toThrow(/credential change is in progress/i);
+      expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses a linked cache root rather than deleting external data', async () => {
+    const external = path.join(home, 'project');
+    const caches = seedCache(path.join(external, 'a'.repeat(64)));
+    fs.mkdirSync(path.join(home, '.switchbot'));
+    fs.symlinkSync(external, path.join(home, '.switchbot', 'cache'));
+    const res = await runCli(registerResetCommand, ['reset', '--yes', '--keep-credentials']);
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr.join(' ')).toContain('symbolic link');
+    for (const file of caches) expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
   });
 });
 
 describe('reset --json', () => {
   it('emits JSON with results array under --json --yes', async () => {
-    const store = {
-      name: 'file',
-      delete: vi.fn().mockResolvedValue(undefined),
-      describe: () => ({ backend: 'mock', tag: 'file', writable: true }),
-    };
-    selectMock.mockResolvedValue(store);
-
-    // --json is a global flag; place it before the subcommand name
     const res = await runCli(registerResetCommand, ['--json', 'reset', '--yes']);
     expect(res.exitCode).toBeNull();
 
@@ -103,13 +194,41 @@ describe('reset --json', () => {
     expect(Array.isArray(data['results'])).toBe(true);
   });
 
+  it('previews the default keychain removal for a named reset and reports the individual cache results', async () => {
+    const root = readCredentialScope().cacheDir;
+    write(path.join(root, 'devices.json'));
+    const preview = await runCli(registerResetCommand, ['--profile', 'office', 'reset', '--dry-run', '--json']);
+    expect(JSON.parse(preview.stdout.join('')).data.wouldDelete).toEqual(expect.arrayContaining([
+      'Credentials (office)', 'Credentials (default)', 'Devices list cache', 'Status cache',
+    ]));
+    expect(deleteCredentials).not.toHaveBeenCalled();
+    const result = await runCli(registerResetCommand, ['--profile', 'office', 'reset', '--yes', '--json']);
+    expect(result.exitCode).toBeNull();
+    expect(JSON.parse(result.stdout.join('')).data.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'creds:default', status: 'removed' }),
+      expect.objectContaining({ key: 'devices', status: 'removed' }),
+      expect.objectContaining({ key: 'status', status: 'absent' }),
+    ]));
+    expect(fs.existsSync(path.join(root, 'devices.json'))).toBe(false);
+  });
+
+  it('does not silently substitute the file store for a protected keychain during reset', async () => {
+    const file = write(profileFilePath('default'));
+    publishCredentialRevision(readCredentialScope(), true);
+    const prior = readCredentialScope();
+    selectMock.mockResolvedValue({ name: 'file', delete: deleteCredentials });
+    const result = await runCli(registerResetCommand, ['--json', 'reset', '--yes']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout.join('')).error.results).toContainEqual(expect.objectContaining({
+      key: 'creds:default', status: 'failed', error: expect.stringMatching(/keychain/i),
+    }));
+    expect(deleteCredentials).not.toHaveBeenCalled();
+    expect(readCredentialScope()).toEqual(prior);
+    expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
+  });
+
   it('exits 1 under --json when a keychain delete fails', async () => {
-    const store = {
-      name: 'file',
-      delete: vi.fn().mockRejectedValue(new Error('keychain locked')),
-      describe: () => ({ backend: 'mock', tag: 'file', writable: true }),
-    };
-    selectMock.mockResolvedValue(store);
+    deleteCredentials.mockRejectedValue(new Error('keychain locked'));
 
     const res = await runCli(registerResetCommand, ['--json', 'reset', '--yes']);
     expect(res.exitCode).toBe(1);
@@ -124,77 +243,89 @@ describe('reset --json', () => {
 });
 
 describe('reset --config <path>', () => {
-  beforeEach(() => { vi.mocked(nodeFsMock.existsSync).mockClear(); });
-
-  it('checks for data files adjacent to the --config file, not under ~/.switchbot', async () => {
-    const altConfigDir = path.join(os.tmpdir(), 'sb-alt-reset-test');
-    const altConfigFile = path.join(altConfigDir, 'config.json');
-
-    await runCli(registerResetCommand, [
-      '--config', altConfigFile,
-      'reset', '--yes', '--keep-credentials',
+  it.each([true, false])('targets only the selected file and cache (keep credentials: %s)', async keep => {
+    const project = path.join(home, 'project');
+    const config = write(path.join(project, 'portable.json'));
+    const native = readCredentialScope('default', true);
+    const untouched = [
+      write(profileFilePath('default')),
+      ...seedCache(native.cacheDir),
+      ...seedCache(project),
+      ...seedCache(configCacheDir(path.join(project, 'other.json'))),
+      write(path.join(project, 'cache', 'notes.txt')),
+      write(path.join(project, '.credential-revision')),
+    ];
+    const metadata = write(path.join(project, 'device-meta.json'), '{"version":"1","devices":{}}');
+    process.argv.push('--config', config);
+    const prior = readCredentialScope();
+    const caches = seedCache(prior.cacheDir);
+    const res = await runCli(registerResetCommand, [
+      '--config', config, 'reset', '--yes', ...(keep ? ['--keep-credentials'] : []),
     ]);
-
-    const existsSpy = vi.mocked(nodeFsMock.existsSync);
-    const checkedPaths = existsSpy.mock.calls.map((c) => path.normalize(String(c[0])));
-
-    // Config-aware files should be checked in the alt dir
-    expect(checkedPaths).toContain(path.normalize(path.join(altConfigDir, 'devices.json')));
-    expect(checkedPaths).toContain(path.normalize(path.join(altConfigDir, 'status.json')));
-    expect(checkedPaths).toContain(path.normalize(path.join(altConfigDir, 'device-meta.json')));
-
-    // ~/.switchbot/devices.json must NOT be checked when --config is set
-    expect(checkedPaths).not.toContain(
-      path.normalize(path.join(os.homedir(), '.switchbot', 'devices.json')),
-    );
-  });
-
-  it('does not call the global credential store when --config is set', async () => {
-    const altConfigDir = path.join(os.tmpdir(), 'sb-alt-reset-creds-test');
-    const altConfigFile = path.join(altConfigDir, 'config.json');
-
-    // No --keep-credentials — without the fix, store.delete() would be called here
-    await runCli(registerResetCommand, [
-      '--config', altConfigFile,
-      'reset', '--yes',
-    ]);
-
-    // The global credential store must never be touched when --config is active;
-    // the override file is removed directly via unlinkSync instead.
+    expect(res.exitCode).toBeNull();
     expect(selectMock).not.toHaveBeenCalled();
+    expect(fs.existsSync(config)).toBe(keep);
+    expect(fs.existsSync(metadata)).toBe(false);
+    for (const cache of caches) expect(fs.existsSync(cache)).toBe(false);
+    for (const file of untouched) expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
+    expect(readCredentialScope('default', true)).toEqual(native);
+    if (keep) expect(readCredentialScope()).toEqual(prior);
+    else expect(() => assertCredentialScope(prior)).toThrow(CredentialScopeChangedError);
   });
 
-  it('does not touch a sibling cache/ directory in --config mode', async () => {
-    // In --config mode the CLI stores cache files as siblings (devices.json,
-    // status.json) — it never creates a `cache/` sub-directory next to the
-    // override file. Reset must not blindly rm -rf <configDir>/cache because
-    // that path can belong to an unrelated project.
-    const altConfigDir = path.join(os.tmpdir(), 'sb-alt-reset-cachedir-test');
-    const altConfigFile = path.join(altConfigDir, 'portable.json');
-    const siblingCacheDir = path.join(altConfigDir, 'cache');
+  it('cannot bypass a native profile lock by selecting its file with --config', async () => {
+    const native = readCredentialScope('office', true);
+    const file = profileFilePath('office');
+    await commitCredentialChange(native, 'keychain', async () => {
+      write(file, 'native metadata');
+      const res = await runCli(registerResetCommand, ['--config', file, 'reset', '--yes']);
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr.join(' ')).toMatch(/credential change is in progress/i);
+      expect(fs.readFileSync(file, 'utf8')).toBe('native metadata');
+    });
+    const session = readCredentialScope('office', true);
+    const res = await runCli(registerResetCommand, ['--config', file, 'reset', '--yes']);
+    expect(res.exitCode).toBeNull();
+    expect(selectMock).not.toHaveBeenCalled();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(() => assertCredentialScope(session, 'office')).toThrow(CredentialScopeChangedError);
+    expect(readCredentialScope('office', true).requireKeychain).toBe(true);
+  });
 
-    // Pretend a cache/ directory exists next to the override (the user's
-    // unrelated project files). If reset were to call rmSync on this path,
-    // it would silently delete real data.
-    vi.mocked(nodeFsMock.existsSync).mockImplementation(
-      (p) => path.normalize(String(p)) === path.normalize(siblingCacheDir),
-    );
+  it.skipIf(process.platform === 'win32')('unlinks only the requested symlink and leaves unrelated project metadata alone', async () => {
+    const file = write(path.join(home, 'account.json'));
+    const metadata = write(path.join(home, 'device-meta.json'), '{"project":true}');
+    const link = path.join(home, 'linked.json');
+    fs.symlinkSync(file, link);
+    process.argv.push('--config', file);
+    const prior = readCredentialScope();
+    const res = await runCli(registerResetCommand, ['--config', link, 'reset', '--yes']);
+    expect(res.exitCode).toBeNull();
+    expect(fs.existsSync(link)).toBe(false);
+    expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
+    expect(fs.readFileSync(metadata, 'utf8')).toBe('{"project":true}');
+    expect(() => assertCredentialScope(prior)).toThrow(CredentialScopeChangedError);
+  });
 
-    await runCli(registerResetCommand, [
-      '--config', altConfigFile,
-      'reset', '--yes', '--keep-credentials',
-    ]);
+  it('previews only the override, not native credential removal', async () => {
+    const config = write(path.join(home, 'portable.json'));
+    const res = await runCli(registerResetCommand, ['--config', config, '--dry-run', 'reset']);
+    expect(res.stderr.join(' ')).toContain('portable.json');
+    expect(res.stderr.join(' ')).not.toContain('Credentials (default)');
+    expect(selectMock).not.toHaveBeenCalled();
+    expect(fs.readFileSync(config, 'utf8')).toBe('fixture');
+  });
 
-    const rmSpy = vi.mocked(nodeFsMock.rmSync);
-    const rmTargets = rmSpy.mock.calls.map((c) => path.normalize(String(c[0])));
-    expect(rmTargets).not.toContain(path.normalize(siblingCacheDir));
-
-    // existsSync should never even probe the sibling cache path — the entry
-    // must be omitted from dataItems entirely in --config mode.
-    const existsTargets = vi
-      .mocked(nodeFsMock.existsSync)
-      .mock.calls.map((c) => path.normalize(String(c[0])));
-    expect(existsTargets).not.toContain(path.normalize(siblingCacheDir));
+  it('reports a failed override unlink without publishing a deletion', async () => {
+    const dir = path.join(home, 'portable.json');
+    fs.mkdirSync(dir);
+    process.argv.push('--config', dir);
+    const prior = readCredentialScope();
+    const res = await runCli(registerResetCommand, ['--config', dir, 'reset', '--yes']);
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr.join(' ')).toMatch(/Config file .*failed/i);
+    expect(readCredentialScope()).toEqual(prior);
+    expect(fs.statSync(dir).isDirectory()).toBe(true);
   });
 });
 
@@ -216,12 +347,7 @@ describe('reset — non-interactive abort', () => {
 
 describe('reset --json — error exit uses structured error envelope', () => {
   it('emits error envelope (not data envelope) when a step fails', async () => {
-    const store = {
-      name: 'file',
-      delete: vi.fn().mockRejectedValue(new Error('keychain locked')),
-      describe: () => ({ backend: 'mock', tag: 'file', writable: true }),
-    };
-    selectMock.mockResolvedValue(store);
+    deleteCredentials.mockRejectedValue(new Error('keychain locked'));
 
     const res = await runCli(registerResetCommand, ['--json', 'reset', '--yes']);
     expect(res.exitCode).toBe(1);

@@ -9,7 +9,7 @@ import { connectDualEraStdio } from '../mcp/dual-era-stdio.js';
 import { serveDualEraHttp } from '../mcp/dual-era-http.js';
 import { z } from 'zod';
 import { intArg, stringArg, DATE_REGEX, WEEK_REGEX, isCalendarValidDate, isLongISOYear } from '../utils/arg-parsers.js';
-import { handleError, isJsonMode, printJson, buildErrorPayload, exitWithError, type ErrorPayload, type ErrorSubKind } from '../utils/output.js';
+import { handleError, isJsonMode, printJson, buildErrorPayload, exitWithError, UsageError, type ErrorPayload, type ErrorSubKind } from '../utils/output.js';
 import { VERSION } from '../version.js';
 import {
   fetchDeviceList,
@@ -62,7 +62,8 @@ import { describeCache } from '../devices/cache.js';
 import { assertValidProfileName, getActiveProfile, withRequestContext } from '../lib/request-context.js';
 import { getPrimedCredentials, primeCredentials } from '../credentials/prime.js';
 import { readCredentialScope } from '../credentials/scope.js';
-import { profileFilePath, tryLoadConfig } from '../config.js';
+import { tryLoadConfig } from '../config.js';
+import { profileFilePath } from '../credentials/files.js';
 import {
   loadPolicyFile,
   resolvePolicyPath,
@@ -94,6 +95,9 @@ import { resolveDeviceId } from '../utils/name-resolver.js';
 import { preparePlanTargets, type PlanPreflightResult } from '../lib/plan-preflight.js';
 import { parse as yamlParse } from 'yaml';
 import { diffPolicyValues } from '../policy/diff.js';
+import { startAgentLoginForProfile, startScanLoginForProfile } from './auth.js';
+import type { AgentScanLogin, AgentScanStart } from '../auth/agent-scan-login.js';
+import type { LocalScanLogin, LocalScanStatus } from '../auth/scan-session.js';
 
 const LATEST_SUPPORTED_VERSION: PolicySchemaVersion =
   SUPPORTED_POLICY_SCHEMA_VERSIONS[SUPPORTED_POLICY_SCHEMA_VERSIONS.length - 1];
@@ -385,10 +389,94 @@ export function createSwitchBotMcpServer(options?: SwitchBotMcpServerOptions): M
   return registeredServer(options).server;
 }
 
-function registeredServer(options?: SwitchBotMcpServerOptions) {
-  const eventManagerProfile = options?.eventManagerProfile ?? getActiveProfile() ?? 'default';
-  const eventManager = eventManagerProfile === (getActiveProfile() ?? 'default') ? options?.eventManager : undefined;
-  const allowedTools = TOOL_PROFILES[options?.toolProfile ?? 'default'];
+type LoginAction = 'start' | 'status' | 'confirm' | 'cancel';
+type LoginReply = AgentScanStart | LocalScanStatus | { state: 'idle'; message: string };
+interface LocalMcpLogin {
+  agentQr: boolean;
+  syncError(): string | undefined;
+  run(action: LoginAction, sessionId?: string): Promise<LoginReply>;
+  close(): Promise<void>;
+}
+
+function localMcpLogin(enabled: boolean | undefined, profile: ToolProfile, agentQr = false): LocalMcpLogin | undefined {
+  if (agentQr && !enabled) throw new UsageError('--agent-qr requires --local-auth on a trusted private stdio host.');
+  if (!enabled) return undefined;
+  if (profile === 'readonly') throw new UsageError('--local-auth cannot be used with the readonly tool profile.');
+  let current: LocalScanLogin | AgentScanLogin | undefined;
+  let starting: Promise<LocalScanLogin | AgentScanLogin> | undefined;
+  let closed = false;
+  return {
+    agentQr,
+    syncError() {
+      const status = current?.status();
+      return status?.state === 'saved_unsynced' ? status.message : undefined;
+    },
+    async run(action, sessionId) {
+      if (closed) throw new Error('The local MCP server is shutting down.');
+      if (starting) await starting;
+      if (action === 'confirm' || action === 'cancel' || sessionId !== undefined) {
+        if (!current || !('sessionId' in current) || sessionId !== current.sessionId || action === 'start') {
+          throw new UsageError('Use the sessionId from the current private login with status, confirm or cancel.');
+        }
+        if (action === 'confirm') return current.confirm();
+        if (action === 'cancel') {
+          current.close();
+          await current.wait();
+        }
+      }
+      const status = current?.status();
+      if (action !== 'start') return status ?? { state: 'idle', message: 'Start SwitchBot QR login first.' };
+      if (status && !['connected', 'changed', 'expired', 'cancelled', 'failed'].includes(status.state)) return status;
+      current = undefined;
+      const start = agentQr ? startAgentLoginForProfile : startScanLoginForProfile;
+      starting = start().then(session => {
+        if (closed) {
+          session.close();
+          throw new Error('The local MCP server is shutting down.');
+        }
+        current = session;
+        return session;
+      }).finally(() => { starting = undefined; });
+      const session = await starting;
+      return 'takePresentation' in session ? session.takePresentation() : session.status();
+    },
+    async close() {
+      closed = true;
+      current?.close();
+      await current?.wait();
+    },
+  };
+}
+
+const AGENT_QR_POLICY = 'On an explicit sign-in request in a trusted private chat, start once and show the QR image and any returned official link directly. ' +
+  'Private chat history is OK. Never start or display a login in a group, public or shared chat.';
+
+function startEventManager(profile: string, reportDisabled: boolean): EventSubscriptionManager {
+  const manager = new EventSubscriptionManager(undefined, undefined, profile);
+  // MQTT is optional: a credential change during config lookup must not prevent
+  // offline tools or other HTTP profiles from starting.
+  async function start() {
+    if (!manager.isCurrent()) return;
+    const credentials = isDryRun() ? null : tryLoadConfig();
+    if (credentials) {
+      await manager.initialize(credentials.token, credentials.secret);
+    } else if (reportDisabled) {
+      console.error(isDryRun() ? 'MQTT disabled in --dry-run mode.' : 'MQTT disabled: credentials not configured.');
+    }
+  }
+  start().catch((err: unknown) => {
+    console.error('MQTT initialization failed:', err instanceof Error ? err.message : String(err));
+  });
+  return manager;
+}
+
+function registeredServer(options?: SwitchBotMcpServerOptions, localLogin?: LocalMcpLogin) {
+  const manager = options?.eventManager;
+  const eventManagerProfile = options?.eventManagerProfile ?? manager?.profile;
+  const eventManager = manager && manager.profile === eventManagerProfile &&
+    manager.profile === (getActiveProfile() ?? 'default') ? manager : undefined;
+  const profileTools = TOOL_PROFILES[options?.toolProfile ?? 'default'];
+  const allowedTools = localLogin ? new Set([...profileTools, 'auth_login']) : profileTools;
   const profileName = options?.toolProfile ?? 'default';
   const instructions = `SwitchBot is an IoT smart home brand by Wonderlabs, Inc. This MCP server controls physical devices \
 (Bot, Curtain, Smart Lock, Color Bulb, Meter, Plug, Robot Vacuum, etc.) and IR remotes \
@@ -404,6 +492,10 @@ Key constraints:
 - enableCloudService=false indicates cloud service is disabled; an omitted value is unknown
 
 Recommended bootstrap sequence:
+${localLogin?.agentQr ? `${AGENT_QR_POLICY}
+Use auth_login with action=start. No separate display permission is needed. Make verificationUrl clickable if present. Include expiry, destination and whether credentials would be replaced, then end the turn. Keep sessionId private. When the user returns, check status. Only in awaiting_confirmation and after the user confirms their own sign-in and approves saving to that destination, use confirm with the same sessionId. On refusal use cancel. Verify with list_devices only after connected.
+` :
+    localLogin ? 'On explicit request, call auth_login with action=start once. Ask the user to scan or click the sign-in link and approve on the private local page, then return control to them. When they finish, check action=status. Only connected confirms this login; changed means the destination was modified. For saved_unsynced, follow the recovery instructions before using account tools. Never ask for the code or page address.\n' : ''}
 1. list_devices → get deviceIds and categories
 2. search_catalog or describe_device → confirm supported commands offline/online
 3. send_command (with confirm:true for destructive commands)
@@ -425,7 +517,14 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
     const primedCallback = async (args: SchemaOutput<InputArgs>, extra: RequestHandlerExtra<ServerRequest, ServerNotification>) => {
       if (typeof requiresCredentials === 'function' ? requiresCredentials(args) : requiresCredentials) {
         try {
+          const syncError = localLogin?.syncError();
+          if (syncError) return mcpError('runtime', 1, syncError);
           await primeCredentials(getActiveProfile() ?? 'default');
+          // loadConfig() exits a CLI process on missing credentials. Keep the
+          // stdio connection alive so the user can complete or repeat login.
+          if (localLogin && !tryLoadConfig()) {
+            return mcpError('runtime', 1, 'No SwitchBot credentials. Complete auth_login before using account tools.');
+          }
         } catch (error) {
           return apiErrorToMcpError(error);
         }
@@ -443,6 +542,45 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
       { readOnlyHint: false, destructiveHint: name !== 'rules_simulate', idempotentHint: false };
     return server.registerTool(name, { ...config, annotations, outputSchema } as typeof config, primedCallback as ToolCallback<InputArgs>);
   };
+
+  if (localLogin) registerTool('auth_login', {
+    title: 'Connect a SwitchBot account',
+    description: localLogin.agentQr
+      ? `${AGENT_QR_POLICY} Check status when the user returns. Confirm only after the user approves saving to the selected destination.`
+      : 'Start a private local QR login, or check its status. Start only on an explicit user request. No QR or credentials are returned to the conversation.',
+    _meta: { agentSafetyTier: 'destructive' },
+    inputSchema: localLogin.agentQr ? z.object({
+      action: z.enum(['start', 'status', 'confirm', 'cancel']).describe('Use start once, then status. Only connected confirms a successful login.'),
+      sessionId: z.string().uuid().optional().describe('Required for confirm and cancel; must match the active session.'),
+    }).strict() : z.object({
+      action: z.enum(['start', 'status']).describe('start opens a private sign-in page on explicit request. Use status after the user finishes; only connected confirms this login is current.'),
+    }).strict(),
+    outputSchema: {
+      state: z.string(), message: z.string(), target: z.enum(['config', 'profile']).optional(), profile: z.string().optional(),
+      expiresAt: z.string().optional(), backend: z.string().optional(), approvalMethod: z.enum(['app', 'browser']).optional(),
+      ...(localLogin.agentQr && { sessionId: z.string().optional(), replacing: z.boolean().optional(), verificationUrl: z.string().optional() }),
+    },
+  }, async args => {
+    try {
+      const id = 'sessionId' in args && typeof args.sessionId === 'string' ? args.sessionId : undefined;
+      const result = await localLogin.run(args.action, id);
+      if (result.state === 'connected' || result.state === 'saved_unsynced') eventManager?.isCurrent();
+      if ('qrPng' in result && result.qrPng) {
+        const { qrPng, ...status } = result;
+        const link = status.verificationUrl ? `\n<${status.verificationUrl}>` : '';
+        return {
+          content: [
+            { type: 'image', mimeType: 'image/png', data: qrPng },
+            { type: 'text', text: `${status.message}${link}\nExpires: ${status.expiresAt}` },
+          ],
+          structuredContent: status,
+        };
+      }
+      return { content: [{ type: 'text', text: result.message }], structuredContent: { ...result } };
+    } catch (error) {
+      return apiErrorToMcpError(error);
+    }
+  }, false);
 
   // ---- list_devices ---------------------------------------------------------
   if (!skip('list_devices')) registerTool('list_devices',
@@ -1329,7 +1467,7 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
         list: cacheInfo.list,
         status: cacheInfo.status,
       },
-      ...(eventManager && eventManagerProfile === (getActiveProfile() ?? 'default') ? {
+      ...(eventManager && eventManagerProfile === (getActiveProfile() ?? 'default') && eventManager.isCurrent() ? {
         mqtt: {
           state: eventManager.getState(),
           subscribers: eventManager.getSubscriberCount(),
@@ -1918,6 +2056,7 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
         if (eventManagerProfile !== (getActiveProfile() ?? 'default')) {
           throw new Error('Events are unavailable for this credential profile.');
         }
+        eventManager.assertCurrent();
         const state = eventManager.getState();
         const events = state !== 'disabled' ? eventManager.getRecentEvents(100) : [];
         return {
@@ -2618,8 +2757,8 @@ function listRegisteredResources(): string[] {
   return ['switchbot://events'];
 }
 
-function printMcpToolDirectory(toolProfile?: ToolProfile): void {
-  const server = createSwitchBotMcpServer({ toolProfile });
+function printMcpToolDirectory(toolProfile: ToolProfile, localAuth?: boolean, agentQr?: boolean): void {
+  const { server } = registeredServer({ toolProfile }, localMcpLogin(localAuth, toolProfile, agentQr));
   const tools = listRegisteredToolsWithMeta(server);
   const resources = listRegisteredResources().map((uri) => ({ uri }));
   if (isJsonMode()) {
@@ -2704,8 +2843,10 @@ Inspect locally:
     .command('tools')
     .description('Print the registered MCP tools in human or JSON form')
     .option('--tools <profile>', `Tool profile: "default" (${TOOL_PROFILES.default.size} tools), "readonly" (${TOOL_PROFILES.readonly.size}), or "all" (${TOOL_PROFILES.all.size}). Lists all when omitted`, stringArg('--tools'), 'all')
-    .action((opts: { tools?: string }) => {
-      try { printMcpToolDirectory(resolveToolProfile(opts.tools)); }
+    .option('--local-auth', 'Include the optional local stdio QR login tool')
+    .option('--agent-qr', 'Include private inline QR login actions (requires --local-auth)')
+    .action((opts: { tools?: string; localAuth?: boolean; agentQr?: boolean }) => {
+      try { printMcpToolDirectory(resolveToolProfile(opts.tools), opts.localAuth, opts.agentQr); }
       catch (e) { handleError(e); }
     });
 
@@ -2713,8 +2854,10 @@ Inspect locally:
     .command('list-tools')
     .description('Alias of `mcp tools`')
     .option('--tools <profile>', `Tool profile: "default" (${TOOL_PROFILES.default.size} tools), "readonly" (${TOOL_PROFILES.readonly.size}), or "all" (${TOOL_PROFILES.all.size}). Lists all when omitted`, stringArg('--tools'), 'all')
-    .action((opts: { tools?: string }) => {
-      try { printMcpToolDirectory(resolveToolProfile(opts.tools)); }
+    .option('--local-auth', 'Include the optional local stdio QR login tool')
+    .option('--agent-qr', 'Include private inline QR login actions (requires --local-auth)')
+    .action((opts: { tools?: string; localAuth?: boolean; agentQr?: boolean }) => {
+      try { printMcpToolDirectory(resolveToolProfile(opts.tools), opts.localAuth, opts.agentQr); }
       catch (e) { handleError(e); }
     });
 
@@ -2726,6 +2869,8 @@ Inspect locally:
     .option('--auth-token <token>', 'Bearer token for HTTP requests (required for --bind 0.0.0.0; falls back to SWITCHBOT_MCP_TOKEN env var)', stringArg('--auth-token'))
     .option('--cors-origin <url>', 'Allowed CORS origin(s) for HTTP (repeatable)', stringArg('--cors-origin'))
     .option('--rate-limit <n>', 'Max requests per minute per profile (default 60)', intArg('--rate-limit', { min: 1 }), '60')
+    .option('--local-auth', 'Enable private QR login on a trusted local stdio host')
+    .option('--agent-qr', 'Expose a one-time PNG and sign-in link in a trusted private chat (requires --local-auth)')
     .option('--tools <profile>', `Tool profile: "default" (${TOOL_PROFILES.default.size} tools), "readonly" (${TOOL_PROFILES.readonly.size}), or "all" (${TOOL_PROFILES.all.size})`, stringArg('--tools'), 'default')
     .addHelpText('after', `
 Examples:
@@ -2735,9 +2880,11 @@ Examples:
   $ switchbot mcp serve --port 8787 --bind 127.0.0.1 --auth-token your-token
   $ switchbot mcp serve --port 8787 --bind 0.0.0.0 --auth-token your-token
 `)
-    .action(async (options: { port?: string; bind?: string; authToken?: string; corsOrigin?: string | string[]; rateLimit?: string; tools?: string }) => {
+    .action(async (options: { port?: string; bind?: string; authToken?: string; corsOrigin?: string | string[]; rateLimit?: string; tools?: string; localAuth?: boolean; agentQr?: boolean }) => {
       try {
         const toolProfile = resolveToolProfile(options.tools);
+        if (options.port && options.localAuth) throw new UsageError('--local-auth is only available over local stdio.');
+        const localLogin = localMcpLogin(options.localAuth, toolProfile, options.agentQr);
         if (options.port) {
           const port = Number(options.port);
           if (!Number.isFinite(port) || port < 1 || port > 65535) {
@@ -2757,19 +2904,8 @@ Examples:
 
           const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
-          // Initialize shared EventSubscriptionManager for event streaming.
-          // Credentials are auto-provisioned from the SwitchBot API using the
-          // account's token+secret — no extra MQTT env vars needed.
           const startupProfile = getActiveProfile() ?? 'default';
-          const eventManager = new EventSubscriptionManager(undefined, undefined, startupProfile);
-          const mqttCreds = isDryRun() ? null : tryLoadConfig();
-          if (mqttCreds) {
-            eventManager.initialize(mqttCreds.token, mqttCreds.secret).catch((err: unknown) => {
-              console.error('MQTT initialization failed:', err instanceof Error ? err.message : String(err));
-            });
-          } else {
-            console.error(isDryRun() ? 'MQTT disabled in --dry-run mode.' : 'MQTT disabled: credentials not configured.');
-          }
+          const eventManager = startEventManager(startupProfile, true);
 
           // Helper: constant-time token comparison
           const tokenMatch = (provided: string | undefined): boolean => {
@@ -2992,14 +3128,8 @@ process_uptime_seconds ${Math.floor(process.uptime())}
         }
 
         const startupProfile = getActiveProfile() ?? 'default';
-        const eventManager = new EventSubscriptionManager(undefined, undefined, startupProfile);
-        const mqttCreds = isDryRun() ? null : tryLoadConfig();
-        if (mqttCreds) {
-          eventManager.initialize(mqttCreds.token, mqttCreds.secret).catch((err: unknown) => {
-            console.error('MQTT initialization failed:', err instanceof Error ? err.message : String(err));
-          });
-        }
-        await connectDualEraStdio(() => registeredServer({ eventManager, eventManagerProfile: startupProfile, toolProfile }));
+        const eventManager = startEventManager(startupProfile, false);
+        await connectDualEraStdio(() => registeredServer({ eventManager, eventManagerProfile: startupProfile, toolProfile }, localLogin));
 
         let isShuttingDown = false;
         const gracefulShutdown = async () => {
@@ -3013,6 +3143,7 @@ process_uptime_seconds ${Math.floor(process.uptime())}
           }, 30000);
           forceExit.unref();
           try {
+            await localLogin?.close();
             await eventManager.shutdown();
           } catch (err) {
             console.error('Error during shutdown:', err instanceof Error ? err.message : String(err));

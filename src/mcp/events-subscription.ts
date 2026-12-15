@@ -1,12 +1,14 @@
 import { SwitchBotMqttClient, type MqttState } from '../mqtt/client.js';
 import { fetchMqttCredential } from '../mqtt/credential.js';
-import { parseFilter, applyFilter, type FilterSyntaxError } from '../utils/filter.js';
+import { parseFilter, applyFilter } from '../utils/filter.js';
+import { assertCredentialScope, readCredentialScope, type CredentialScope } from '../credentials/scope.js';
+import { getActiveProfile } from '../lib/request-context.js';
 import { fetchDeviceList, type Device } from '../lib/devices.js';
 import { getCachedDevice } from '../devices/cache.js';
 import type { AxiosInstance } from 'axios';
 import { createClient } from '../api/client.js';
 import { log } from '../logger.js';
-import { DeviceHistoryStore, deviceHistoryStore } from "./device-history.js";
+import { DeviceHistoryStore } from './device-history.js';
 
 export interface ShadowEvent {
   kind: 'shadow.updated';
@@ -33,39 +35,72 @@ export interface EventSubscriber {
 
 export class EventSubscriptionManager {
   private readonly historyStore: DeviceHistoryStore;
+  private scope?: CredentialScope;
+  private closing?: Promise<void>;
   private mqttClient: SwitchBotMqttClient | null = null;
   private subscribers: Map<string, EventSubscriber> = new Map();
   private ringBuffer: RawEvent[] = [];
   private ringSize = 1000;
   private typeMap: Map<string, string> = new Map();
-  private refreshTypeMapTimer: NodeJS.Timeout | null = null;
-  private idleCleanupTimer: NodeJS.Timeout | null = null;
+  private refreshTypeMapTimer?: NodeJS.Timeout;
+  private idleCleanupTimer?: NodeJS.Timeout;
   private getClient?: () => AxiosInstance;
   private lastRefreshAttempt = 0;
 
-  constructor(mqttClient?: SwitchBotMqttClient, getClient?: () => AxiosInstance, historyProfile?: string) {
-    this.historyStore = historyProfile === undefined ? deviceHistoryStore : new DeviceHistoryStore(historyProfile);
-    this.mqttClient = mqttClient || null;
+  constructor(mqttClient?: SwitchBotMqttClient, getClient?: () => AxiosInstance, readonly profile = getActiveProfile() ?? 'default') {
+    this.historyStore = new DeviceHistoryStore(profile);
+    this.mqttClient = mqttClient ?? null;
     this.getClient = getClient;
+    // Pin the revision before the server loads the REST token, never per request.
+    try {
+      this.scope = readCredentialScope(profile);
+    } catch {
+      void this.shutdown();
+    }
+  }
+
+  isCurrent(): boolean {
+    if (!this.scope) return false;
+    try {
+      // HTTP requests for other profiles share this manager, not its credentials.
+      assertCredentialScope(this.scope, this.profile);
+      return true;
+    } catch {
+      void this.shutdown();
+      return false;
+    }
+  }
+
+  assertCurrent(): void {
+    if (!this.isCurrent()) {
+      throw new Error('MQTT credentials changed or are unavailable. Verify the account and restart the MCP server to resume events.');
+    }
   }
 
   async initialize(token: string, secret: string): Promise<void> {
+    if (!this.isCurrent()) return;
     if (!this.mqttClient) {
       const credential = await fetchMqttCredential(token, secret);
+      if (!this.isCurrent() || this.mqttClient) return;
 
-      const client = new SwitchBotMqttClient(credential, () => fetchMqttCredential(token, secret));
-
+      const client = new SwitchBotMqttClient(credential, async () => {
+        this.assertCurrent();
+        const refreshed = await fetchMqttCredential(token, secret);
+        this.assertCurrent();
+        return refreshed;
+      });
+      // A callback or shutdown can invalidate the subscription during connect().
+      this.mqttClient = client;
       client.onStateChange((state) => {
+        if (!this.isCurrent()) return;
         if (state === 'connected') {
-          this.emit({
-            kind: 'events.reconnected',
-            timestamp: Date.now(),
-          } as SubscriptionEvent);
           client.subscribe(credential.topics.status);
+          this.emit({ kind: 'events.reconnected', timestamp: Date.now() });
         }
       });
 
       client.onMessage((topic, payload) => {
+        if (!this.isCurrent()) return;
         try {
           const data = JSON.parse(payload.toString());
           // Support SwitchBot direct format: { eventType, context: { deviceMac, deviceType, ... } }
@@ -88,11 +123,15 @@ export class EventSubscriptionManager {
         }
       });
 
-      await client.connect();
-      this.mqttClient = client;
+      try {
+        await client.connect();
+      } catch (error) {
+        if (!this.isCurrent()) return;
+        throw error;
+      }
     }
 
-    this.scheduleIdleCleanup();
+    if (this.isCurrent()) this.scheduleIdleCleanup();
   }
 
   subscribe(
@@ -100,6 +139,7 @@ export class EventSubscriptionManager {
     handler: (event: RawEvent) => void,
     filter?: string,
   ): () => void {
+    this.assertCurrent();
     // Validate filter syntax if provided
     if (filter) {
       parseFilter(filter);
@@ -117,6 +157,7 @@ export class EventSubscriptionManager {
     // Send recent events that match the filter
     for (const event of this.ringBuffer) {
       if (this.matchesFilter(event, filter)) {
+        this.assertCurrent();
         handler(event);
       }
     }
@@ -152,6 +193,7 @@ export class EventSubscriptionManager {
   private emit(event: RawEvent): void {
     for (const subscriber of this.subscribers.values()) {
       if (this.matchesFilter(event, subscriber.filter)) {
+        if (!this.isCurrent()) return;
         subscriber.lastActivity = Date.now();
         subscriber.handler(event);
       }
@@ -202,12 +244,14 @@ export class EventSubscriptionManager {
     }
 
     this.refreshTypeMapTimer = setTimeout(async () => {
-      this.refreshTypeMapTimer = null;
+      this.refreshTypeMapTimer = undefined;
+      if (!this.isCurrent()) return;
       this.lastRefreshAttempt = Date.now();
 
       try {
         const client = this.getClient?.() || createClient();
         const body = await fetchDeviceList(client);
+        if (!this.isCurrent()) return;
         for (const d of body.deviceList) {
           if (d.deviceType) this.typeMap.set(d.deviceId, d.deviceType);
         }
@@ -224,6 +268,7 @@ export class EventSubscriptionManager {
     if (this.idleCleanupTimer) return;
 
     this.idleCleanupTimer = setInterval(() => {
+      if (!this.isCurrent()) return;
       const now = Date.now();
       const idleThreshold = 10 * 60 * 1000; // 10 minutes
 
@@ -242,30 +287,32 @@ export class EventSubscriptionManager {
   }
 
   getState(): MqttState {
-    if (!this.mqttClient) return 'disabled';
+    if (!this.isCurrent() || !this.mqttClient) return 'disabled';
     return this.mqttClient.getState();
   }
 
   getSubscriberCount(): number {
-    return this.subscribers.size;
+    return this.isCurrent() ? this.subscribers.size : 0;
   }
 
   getRecentEvents(limit = 100): RawEvent[] {
-    return this.ringBuffer.slice(-limit);
+    return this.isCurrent() ? this.ringBuffer.slice(-limit) : [];
   }
 
-  async shutdown(): Promise<void> {
-    if (this.refreshTypeMapTimer) {
-      clearTimeout(this.refreshTypeMapTimer);
-    }
-    if (this.idleCleanupTimer) {
-      clearInterval(this.idleCleanupTimer);
-    }
-    if (this.mqttClient) {
-      await this.mqttClient.disconnect();
-      this.mqttClient = null;
-    }
+  shutdown(): Promise<void> {
+    if (this.closing) return this.closing;
+    // Revoke all access synchronously, even if the broker is slow to close.
+    this.scope = undefined;
     this.subscribers.clear();
-    this.ringBuffer = [];
+    this.ringBuffer.length = 0;
+    this.typeMap.clear();
+    clearTimeout(this.refreshTypeMapTimer);
+    clearInterval(this.idleCleanupTimer);
+    const client = this.mqttClient;
+    this.mqttClient = null;
+    this.closing = client?.disconnect() ?? Promise.resolve();
+    // Invalidation can originate in a synchronous MQTT or resource callback.
+    void this.closing.catch(err => log.debug({ err }, 'failed to disconnect retired MQTT subscription'));
+    return this.closing;
   }
 }

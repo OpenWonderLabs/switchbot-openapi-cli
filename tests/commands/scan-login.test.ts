@@ -1,0 +1,1404 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { OAUTH_CLIENT_ID, OAUTH_SCOPE } from '../../src/auth/constants.js';
+
+// External boundaries only: the account/OpenAPI HTTPS endpoints and the OS
+// browser opener. The CLI, stdio MCP transport, viewer and store are real.
+const boundaries = `
+  import axios from 'axios';
+  import { createCipheriv, createHmac } from 'node:crypto';
+  import cp from 'node:child_process';
+  import { Server } from 'node:net';
+  import fs, { writeFileSync } from 'node:fs';
+  import { syncBuiltinESMExports } from 'node:module';
+  const mode = process.env.QR_TEST_MODE;
+  if (mode === 'sync-error') {
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (String(to).endsWith('.credential-revision')) throw new Error('cannot publish ' + to);
+      return rename(from, to);
+    };
+  }
+  let polls = 0;
+  let callbackUrl;
+  // Do not claim the registered callback port in the developer's environment.
+  const listen = Server.prototype.listen;
+  Server.prototype.listen = function (port, ...args) {
+    if (mode === 'no-loopback') {
+      process.nextTick(() => this.emit('error', Object.assign(new Error('Local port denied'), { code: 'EACCES' })));
+      return this;
+    }
+    if (port === 53245) {
+      if (mode === 'callback-busy') {
+        process.nextTick(() => this.emit('error', Object.assign(new Error('Port busy'), { code: 'EADDRINUSE' })));
+        return this;
+      }
+      this.once('listening', () => { callbackUrl = 'http://127.0.0.1:' + this.address().port + '/callback'; });
+      return listen.call(this, 0, ...args);
+    }
+    return listen.call(this, port, ...args);
+  };
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const spawn = cp.spawn;
+  cp.spawn = (command, args, options) => {
+    if (command === 'open') {
+      if (mode === 'open-throw') throw new Error('Cannot launch ' + args.at(-1));
+      if (mode === 'open-error') return spawn(process.env.HOME + '/missing-browser', args, options);
+      if (mode === 'open-exit') return spawn(process.execPath, ['-e', 'process.exit(1)'], options);
+      writeFileSync(process.env.QR_TEST_URL, args[args.length - 1], { mode: 0o600 });
+      return spawn(process.execPath, ['-e', ''], options);
+    }
+    // Never probe a developer's native store, even on macOS.
+    if (command === 'which' && args[0] === 'security') {
+      return spawn(process.execPath, ['-e', ['interrupt-write', 'hold-write', 'keychain'].includes(mode) ? 'process.stdout.write("security")' : 'process.exit(1)'], options);
+    }
+    if (command === 'security') {
+      if (mode === 'keychain' && args[0] === 'find-generic-password') {
+        return spawn(process.execPath, ['-e', 'process.stdout.write("saved-keychain-value")'], options);
+      }
+      if (args[0] === 'add-generic-password') {
+        const account = args[args.indexOf('-a') + 1];
+        if (mode === 'interrupt-write' && account === 'work:token') process.emit('SIGINT');
+        writeFileSync(process.env.HOME + '/' + account, args[args.indexOf('-w') + 1]);
+        if (mode === 'hold-write' && account === 'work:token') {
+          return spawn(process.execPath, ['-e', \`
+            const fs = require("node:fs");
+            const home = process.env.HOME;
+            const ready = () => { if (fs.existsSync(home + "/release")) process.exit(0); };
+            fs.watch(home, ready);
+            ready();
+          \`], options);
+        }
+      }
+      return spawn(process.execPath, ['-e', args[0] === 'find-generic-password' ? 'process.exit(44)' : ''], options);
+    }
+    return spawn(command, args, options);
+  };
+  syncBuiltinESMExports();
+  const aesKey = process.env.SWITCHBOT_TOKEN_AES_KEY;
+  const aesIv = process.env.SWITCHBOT_TOKEN_AES_IV;
+  const token = '53424f54';
+  const secret = '53454352';
+  const encrypt = (hex) => {
+    const cipher = createCipheriv('aes-128-cbc', aesKey, aesIv);
+    return Buffer.concat([cipher.update(Buffer.from(hex, 'hex')), cipher.final()]).toString('hex');
+  };
+  axios.defaults.adapter = async config => {
+    const { url, headers } = config;
+    const accepted = (body) => ({ statusCode: 100, body });
+    let data;
+    if (url.endsWith('/scanlogin/qrcode')) {
+      if (mode === 'no-scan') {
+        writeFileSync(process.env.HOME + '/scan-requested', '');
+        throw new Error('Unexpected QR request');
+      }
+      data = accepted({ qrContent: 'https://example.test/scan/fixture', qrToken: 'fixture-private-qr-token', expiresIn: mode === 'expired' ? 1 : 30, pollInterval: 1 });
+    }
+    else if (url.endsWith('/scanlogin/status') && config.params?.qrToken === 'fixture-private-qr-token') {
+      if (mode === 'cancelled') data = accepted({ status: 5 });
+      else if (mode === 'scanned' && polls++ === 0) data = accepted({ status: 2 });
+      else if (mode === 'linked') data = accepted({ status: 1 });
+      else data = accepted({ status: 3, authCode: 'fixture-scan-code' });
+    }
+    else if (url.endsWith('/scanlogin/token') && JSON.parse(config.data).authCode === 'fixture-scan-code') data = accepted({ accessToken: 'fixture-account-token' });
+    else if (url.endsWith('/merchant/v1/oauth/code') && headers.get('Authorization') === 'fixture-account-token') data = accepted({ code: 'fixture-merchant-code' });
+    else if (url.endsWith('/merchant/v1/oauth/token')) {
+      const form = new URLSearchParams(config.data);
+      const expected = mode === 'linked' ? 'fixture-browser-code' : 'fixture-merchant-code';
+      if (form.get('code') !== expected || (mode === 'linked' && form.get('redirect_uri') !== callbackUrl)) {
+        throw new Error('Unexpected OAuth grant');
+      }
+      data = { access_token: 'fixture-oauth-token' };
+    }
+    else if (url.endsWith('/user/userinfo') && headers.get('Authorization') === 'fixture-oauth-token') data = accepted({ botRegion: 'us' });
+    else if (url.endsWith('/openapi/openUser/token') && headers.get('Authorization') === 'fixture-oauth-token') data = accepted({ token: encrypt(token), secretKey: encrypt(secret) });
+    else if (url.endsWith('/v1.1/devices')) {
+      const sign = createHmac('sha256', secret).update(token + headers.get('t') + headers.get('nonce')).digest('base64').toUpperCase();
+      if (mode === 'interrupt-verify') process.emit('SIGINT');
+      if (mode === 'verification' || headers.get('Authorization') !== token || headers.get('sign') !== sign) data = { statusCode: 190 };
+      else data = accepted({ deviceList: [{ deviceId: 'SCANNED-DEVICE', deviceName: 'Scan fixture', deviceType: 'Bot' }], infraredRemoteList: [] });
+    } else throw new Error('Unexpected fixture request: ' + url);
+    return { status: 200, statusText: 'OK', data, headers: {}, config };
+  };
+`;
+
+const setup = `${boundaries}
+  process.argv = [process.execPath, process.cwd() + '/dist/index.js', ...process.argv.slice(1)];
+  process.execArgv = [];
+  // Detached login runs the real CLI entry point, with the same isolated HTTP/OS boundaries.
+  if (process.env.QR_TEST_PRELOAD) {
+    const preload = process.env.QR_TEST_PRELOAD.replace("'axios'", JSON.stringify(import.meta.resolve('axios')));
+    process.execArgv = ['--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64')];
+  }
+  // Load the entry point only after installing the OS and HTTPS boundaries.
+  await import('./dist/index.js');
+`;
+
+let home: string;
+let config: string;
+let urlFile: string;
+const children: ChildProcess[] = [];
+const clients: Client[] = [];
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'switchbot-scan-test-'));
+  config = join(home, 'config.json');
+  urlFile = join(home, 'private-page');
+});
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map(client => client.close()));
+  for (const child of children.splice(0)) if (child.exitCode === null) child.kill();
+  rmSync(home, { recursive: true, force: true });
+});
+
+function processOptions(mode = '') {
+  return {
+    command: process.execPath,
+    env: {
+      HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home,
+      SWITCHBOT_TOKEN: mode === 'env' ? 'env-token' : '', SWITCHBOT_SECRET: mode === 'env' ? 'env-secret' : '',
+      SWITCHBOT_SCAN_SERVICE_ID: 'ifttt',
+      SWITCHBOT_OAUTH_CLIENT_SECRET: 'fixture-client-secret',
+      SWITCHBOT_TOKEN_AES_KEY: 'test-only-key123', SWITCHBOT_TOKEN_AES_IV: 'test-only-iv1234',
+      QR_TEST_MODE: mode, QR_TEST_URL: urlFile,
+    },
+  };
+}
+
+function cliArgs(...args: string[]) {
+  const explicit = args.some(arg => /^--(profile|config)(=|$)/.test(arg));
+  const target = explicit ? [] : ['--config', config];
+  return ['--input-type=module', '--eval', setup, '--', ...target, '--no-quota', ...args];
+}
+
+function cli(args: string[], mode = '') {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...processOptions(mode).env };
+  if (args.some(arg => arg === '--no-wait' || arg.startsWith('--output'))) env.QR_TEST_PRELOAD = boundaries;
+  const child = spawn(process.execPath, cliArgs(...args), { env });
+  children.push(child);
+  let out = '';
+  let err = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stderr.on('data', chunk => { err += chunk; });
+  return new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => resolve({ code, out, err }));
+  });
+}
+
+// util-linux script supplies an actual controlling terminal, including readline's raw mode.
+function terminal(
+  flag: '--ascii' | '--browser' | '' = '', mode = '', profile = 'work',
+  placement: 'before' | 'after' | 'equals' = 'before', extraFlags = '',
+) {
+  const profileArg = !profile ? '' : placement === 'equals' ? '--profile="$PROFILE"' : '--profile "$PROFILE"';
+  const configArg = mode !== 'config' ? '' : placement === 'equals' ? '--config="$QR_CONFIG"' : '--config "$QR_CONFIG"';
+  const command = 'auth qr ${FLAG:+"$FLAG"}';
+  const args = placement === 'before' ? `${profileArg} ${configArg} ${command}` : `${command} ${profileArg} ${configArg}`;
+  const child = spawn('/usr/bin/script', ['-qefc',
+    'stty rows "$ROWS" cols 80; exec "$NODE" --input-type=module --eval "$SETUP" -- --no-quota ' + args + ' ' + extraFlags,
+    '/dev/null',
+  ], {
+    env: {
+      ...process.env, ...processOptions(mode).env, TERM: mode === 'dumb' ? 'dumb' : 'xterm-256color',
+      NODE: process.execPath, SETUP: setup, FLAG: flag, ROWS: mode === 'small' ? '10' : '24',
+      PROFILE: profile, QR_CONFIG: mode === 'config' ? config : '',
+      ...(extraFlags.includes('--output') && { QR_TEST_PRELOAD: boundaries }),
+    },
+  });
+  children.push(child);
+  let text = '';
+  child.stdout.on('data', chunk => { text += chunk; });
+  child.stderr.on('data', chunk => { text += chunk; });
+  const done = once(child, 'close').then(([code]) => code);
+  return {
+    done, output: () => text,
+    async link(timeout = 4_000) {
+      const url = /http:\/\/127\.0\.0\.1:\d+\/[\w-]+/;
+      await vi.waitFor(() => expect(text).toMatch(url), { timeout });
+      return text.match(url)![0];
+    },
+    async oauthLink() {
+      const pattern = /\x1b]8;;(https:\/\/sp\.oauth\.switchbot\.net\/login\?[^\x1b]+)\x1b\\([^\x1b]+)\x1b]8;;/;
+      await vi.waitFor(() => expect(text).toMatch(pattern), { timeout: 5_000 });
+      const [, target, visible] = text.match(pattern)!;
+      expect(visible).toBe(target);
+      return new URL(visible);
+    },
+    async answer(value: string, question = /Press Enter to authorize|Replace existing credentials/) {
+      await vi.waitFor(() => expect(text).toMatch(question), { timeout: 6_000 });
+      child.stdin.write(value + '\n');
+    },
+    interrupt() { child.stdin.write('\x03'); },
+  };
+}
+
+async function localClient(args: string[] = [], mode = '') {
+  const transport = new StdioClientTransport({ ...processOptions(mode), args: cliArgs('mcp', 'serve', '--local-auth', ...args), stderr: 'pipe' });
+  const client = new Client({ name: 'scan-login-test', version: '1.0.0' });
+  clients.push(client);
+  await client.connect(transport);
+  return client;
+}
+
+function loginAction(client: Client, action: 'start' | 'status' | 'confirm' | 'cancel', sessionId?: string) {
+  return client.callTool({ name: 'auth_login', arguments: { action, sessionId } });
+}
+
+function oauthCallback(link: string) {
+  const url = new URL(link);
+  expect(url.origin + url.pathname).toBe('https://sp.oauth.switchbot.net/login');
+  expect(url.searchParams.get('client_id')).toBe(OAUTH_CLIENT_ID);
+  expect(url.searchParams.get('scope')).toBe(OAUTH_SCOPE);
+  expect(url.searchParams.get('response_type')).toBe('code');
+  const callback = new URL(url.searchParams.get('redirect_uri')!);
+  expect(callback.href).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+  const state = url.searchParams.get('state')!;
+  expect(state).toMatch(/^[a-f0-9]{64}$/);
+  callback.searchParams.set('state', state);
+  callback.searchParams.set('code', 'fixture-browser-code');
+  return callback;
+}
+
+async function privatePage() {
+  await vi.waitFor(() => expect(existsSync(urlFile)).toBe(true), { timeout: 5_000 });
+  return readFileSync(urlFile, 'utf8');
+}
+
+async function confirm(page: string, check?: (html: string) => void) {
+  let origin = new URL(page).origin;
+  await vi.waitFor(async () => {
+    const response = await fetch(page);
+    const html = await response.text();
+    expect(html).toContain('Authorize SwitchBot OpenAPI access');
+    check?.(html);
+    // Match browser form submissions: no-referrer serializes a POST Origin as null.
+    if (response.headers.get('Referrer-Policy') === 'no-referrer') origin = 'null';
+  }, { timeout: 4_000 });
+  return fetch(`${page}/confirm`, { method: 'POST', headers: { Origin: origin } });
+}
+
+describe('trusted agent QR login', () => {
+  const qr = (...args: string[]) => cli(['--json', 'auth', 'qr', ...args]);
+
+  async function background(mode: string, ...flags: string[]) {
+    const result = await cli(['--json', 'auth', 'qr', '--no-wait', ...flags], mode);
+    expect(result.code, result.out + result.err).toBe(0);
+    expect(result.out + result.err).not.toMatch(/fixture-private|fixture-scan|53424f54|53454352|example\.test/);
+    expect(result.out + result.err).not.toContain(home);
+    expect(existsSync(urlFile)).toBe(false);
+    const data = JSON.parse(result.out).data;
+    expect(data).toMatchObject({ state: 'waiting_scan', sessionId: expect.any(String), expiresAt: expect.any(String) });
+    return data;
+  }
+
+  async function waitForState(id: string, state: string) {
+    return vi.waitFor(async () => {
+      const result = await qr('--status', id);
+      expect(result.code, result.err).toBe(0);
+      expect(result.out).not.toMatch(/qrPng|verificationUrl|fixture-|sp\.oauth|127\.0\.0\.1/);
+      const data = JSON.parse(result.out).data;
+      expect(data).toMatchObject({ sessionId: id, state });
+      return data;
+    }, { timeout: 6_000, interval: 150 });
+  }
+
+  it('keeps the image private, waits for explicit confirmation, and invalidates a replaced login', async () => {
+    const png = join(home, 'sign in.png');
+    expect(JSON.parse((await qr('--status')).out).data.state).toBe('idle');
+    const { sessionId, verificationUrl, qrPng, target } = await background('scanned', '--output', png);
+    expect(qrPng).toBeUndefined();
+    expect(target).toBe('config');
+    expect(readFileSync(png).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    if (process.platform !== 'win32') expect(statSync(png).mode & 0o777).toBe(0o600);
+    oauthCallback(verificationUrl);
+    const duplicate = await qr('--no-wait');
+    expect(duplicate.code).toBe(1);
+    expect(JSON.parse(duplicate.out).error.message).toMatch(/already active/);
+    expect(await waitForState(sessionId, 'awaiting_confirmation')).toMatchObject({ approvalMethod: 'app' });
+    expect(existsSync(config)).toBe(false);
+    const wrong = await qr('--profile', 'other', '--confirm', sessionId);
+    expect(wrong.code).toBe(1);
+    expect(existsSync(config)).toBe(false);
+    const done = await qr('--confirm', sessionId);
+    expect(done.code, done.out).toBe(0);
+    expect(JSON.parse(done.out).data).toMatchObject({ state: 'connected', target: 'config' });
+    expect(existsSync(png)).toBe(false);
+    expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+    expect((await qr('--confirm', sessionId)).code).toBe(1);
+    const devices = await cli(['devices', 'list', '--json']);
+    expect(JSON.parse(devices.out).data.deviceList[0].deviceId).toBe('SCANNED-DEVICE');
+    expect((await cli(['config', 'set-token', 'new-token', 'new-secret'])).code).toBe(0);
+    expect(JSON.parse((await qr('--status')).out).data.state).toBe('changed');
+  }, 15_000);
+
+  it('provides an inline PNG and a live official link but never writes on the callback alone', async () => {
+    const previous = JSON.stringify({ token: 'old', secret: 'old' });
+    writeFileSync(config, previous);
+    const start = await background('linked');
+    expect(start.replacing).toBe(true);
+    expect(start.message).toMatch(/replace existing credentials.*selected config file/);
+    expect(Buffer.from(start.qrPng, 'base64').subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect((await qr('--confirm', start.sessionId)).code).toBe(1);
+    const response = await fetch(oauthCallback(start.verificationUrl));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Return to your agent');
+    const pending = await waitForState(start.sessionId, 'awaiting_confirmation');
+    expect(pending.approvalMethod).toBe('browser');
+    expect(readFileSync(config, 'utf8')).toBe(previous);
+    const done = await qr('--confirm', start.sessionId);
+    expect(done.code, done.out).toBe(0);
+    expect(JSON.parse(done.out).data.state).toBe('connected');
+    expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+  }, 12_000);
+
+  it('can cancel without loopback and does not remove a user replacement image', async () => {
+    const png = join(home, 'login.png');
+    const start = await background('no-loopback', '--output', png, '--profile=work');
+    expect(start.profile).toBe('work');
+    expect(start.verificationUrl).toBeUndefined();
+    expect(start.message).toMatch(/unavailable/);
+    writeFileSync(png, 'new content');
+    const result = await qr('--cancel', start.sessionId, '--profile', 'work');
+    expect(result.code, result.out).toBe(0);
+    expect(JSON.parse(result.out).data.state).toBe('cancelled');
+    expect(readFileSync(png, 'utf8')).toBe('new content');
+    expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(false);
+  }, 8_000);
+
+  it('expires an output-only session, removes the PNG and refuses late confirmation', async () => {
+    const png = join(home, 'expire.png');
+    const result = await cli(['--json', 'auth', 'qr', '--output', png], 'expired');
+    expect(result.code, result.out).toBe(0);
+    const { sessionId } = JSON.parse(result.out).data;
+    await waitForState(sessionId, 'expired');
+    expect(existsSync(png)).toBe(false);
+    expect((await qr('--confirm', sessionId)).code).toBe(1);
+    expect(existsSync(config)).toBe(false);
+  }, 10_000);
+
+  it('does not overwrite a subsequent account change or emit credentials in the receipt', async () => {
+    const start = await background('scanned');
+    expect((await cli(['config', 'set-token', 'other-token', 'other-secret'])).code).toBe(0);
+    await waitForState(start.sessionId, 'awaiting_confirmation');
+    const result = await qr('--confirm', start.sessionId);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error.state).toBe('failed');
+    expect(result.out).not.toMatch(/other-token|other-secret|fixture-|53424f54|53454352/);
+    expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('other-token');
+  }, 10_000);
+
+  it('distinguishes a completed save awaiting cache refresh from a rejected login', async () => {
+    const start = await background('sync-error');
+    await waitForState(start.sessionId, 'awaiting_confirmation');
+    const result = await qr('--confirm', start.sessionId);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error).toMatchObject({ state: 'saved_unsynced', message: expect.stringContaining('cache clear') });
+    expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+    await waitForState(start.sessionId, 'saved_unsynced');
+  }, 10_000);
+
+  it('rejects a plain pipe without an explicit JSON presentation', async () => {
+    const result = await cli(['auth', 'qr', '--no-wait']);
+    expect(result.code).toBe(2);
+    expect(result.out + result.err).not.toMatch(/iVBOR|sp\.oauth|127\.0\.0\.1/);
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  it('never overwrites an existing output and does not disclose its path', async () => {
+    const png = join(home, 'private.png');
+    writeFileSync(png, 'original');
+    const result = await qr('--no-wait', '--output', png);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error.message).toContain('new .png');
+    expect(result.out + result.err).not.toContain(home);
+    expect(readFileSync(png, 'utf8')).toBe('original');
+    expect(existsSync(config)).toBe(false);
+  }, 8_000);
+
+  it.each([
+    ['--no-wait', '--ascii'], ['--browser', '--output', 'code.png'], ['--status', '--no-wait'],
+    ['--output', 'file.json'], ['--confirm', 'not-an-id'], ['--status', '--cancel', 'bad-id'],
+  ])('rejects incompatible or unsafe options beginning with %s', async (...args) => {
+    const result = await qr(...args);
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.out).error.kind).toBe('usage');
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  it('tells image-capable MCP clients when to display sign-in and when not to start', async () => {
+    const client = await localClient(['--agent-qr']);
+    const login = (await client.listTools()).tools.find(tool => tool.name === 'auth_login');
+    for (const guidance of [client.getInstructions(), login?.description]) {
+      expect(guidance).toMatch(/explicit sign-in request.*show.*QR.*link directly/i);
+      expect(guidance).toMatch(/private chat history is (?:OK|allowed)/i);
+      expect(guidance).toMatch(/never start.*group.*public.*shared/i);
+      expect(guidance).toMatch(/confirm.*sav/i);
+    }
+    expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'idle' });
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  it('shows the replacement warning with the QR even without a callback, and keeps old credentials on refusal', async () => {
+    const previous = JSON.stringify({ token: 'original-token', secret: 'original-secret' });
+    writeFileSync(config, previous);
+    const client = await localClient(['--agent-qr'], 'callback-busy');
+    const start = await loginAction(client, 'start');
+    const id = start.structuredContent!.sessionId as string;
+    expect(start.structuredContent).toMatchObject({ replacing: true, target: 'config' });
+    expect(start.content).toEqual([
+      expect.objectContaining({ type: 'image', mimeType: 'image/png', data: expect.stringMatching(/^iVBOR/) }),
+      expect.objectContaining({ type: 'text', text: expect.stringMatching(/unavailable.*replace existing credentials.*selected config file/i) }),
+    ]);
+    expect(JSON.stringify(start.content)).not.toContain(id);
+    expect(JSON.stringify(start)).not.toContain(home);
+    expect(JSON.stringify(start)).not.toMatch(/original-token|original-secret|sp\.oauth|127\.0\.0\.1/);
+    const status = await vi.waitFor(async () => {
+      const result = await loginAction(client, 'status', id);
+      expect(result.structuredContent).toMatchObject({ state: 'awaiting_confirmation', approvalMethod: 'app' });
+      return result;
+    }, { timeout: 4_000, interval: 100 });
+    expect(JSON.stringify(status.content)).toMatch(/replace existing credentials.*selected config file/);
+    expect(JSON.stringify(status)).not.toMatch(/iVBOR|sp\.oauth/);
+    expect((await loginAction(client, 'cancel', id)).structuredContent).toMatchObject({ state: 'cancelled' });
+    expect(readFileSync(config, 'utf8')).toBe(previous);
+  }, 8_000);
+
+  it('allows a trusted MCP to show the presentation once, approve, then list devices', async () => {
+    const client = await localClient(['--agent-qr', '--profile', 'work'], 'linked');
+    const initial = await loginAction(client, 'start');
+    expect(initial.isError).not.toBe(true);
+    const { sessionId, verificationUrl } = initial.structuredContent as { sessionId: string; verificationUrl: string };
+    expect(initial.content).toEqual([
+      expect.objectContaining({ type: 'image', mimeType: 'image/png', data: expect.stringMatching(/^iVBOR/) }),
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(`<${verificationUrl}>`) }),
+    ]);
+    expect(initial.content[1]).toMatchObject({ text: expect.stringContaining('save credentials for profile "work"') });
+    expect(initial.content[1]).toMatchObject({ text: expect.stringContaining(initial.structuredContent!.expiresAt as string) });
+    expect(JSON.stringify(initial.content)).not.toContain(sessionId);
+    expect(JSON.stringify(initial)).not.toMatch(/fixture-|qrPng|example\.test/);
+    expect(existsSync(urlFile)).toBe(false);
+    expect(JSON.stringify(await loginAction(client, 'start'))).not.toMatch(/sp\.oauth|iVBOR/);
+    expect((await loginAction(client, 'confirm', sessionId)).isError).toBe(true);
+    expect((await fetch(oauthCallback(verificationUrl))).status).toBe(200);
+    const status = await loginAction(client, 'status', sessionId);
+    expect(status.structuredContent).toMatchObject({ state: 'awaiting_confirmation', approvalMethod: 'browser' });
+    expect(JSON.stringify(status)).not.toMatch(/sp\.oauth|iVBOR|fixture-/);
+    expect((await loginAction(client, 'confirm')).isError).toBe(true);
+    expect((await loginAction(client, 'confirm', '12345678-1234-4123-8123-123456789abc')).isError).toBe(true);
+    expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(false);
+    const result = await loginAction(client, 'confirm', sessionId);
+    expect(result.structuredContent).toMatchObject({ state: 'connected', profile: 'work' });
+    const devices = await client.callTool({ name: 'list_devices', arguments: {} });
+    expect(devices.structuredContent).toMatchObject({ deviceList: [{ deviceId: 'SCANNED-DEVICE' }] });
+  }, 10_000);
+
+  it('cancels only the selected MCP login and rejects stale requests', async () => {
+    const client = await localClient(['--agent-qr'], 'callback-busy');
+    const first = await loginAction(client, 'start');
+    expect(first.structuredContent).not.toHaveProperty('verificationUrl');
+    const id = first.structuredContent!.sessionId as string;
+    expect((await loginAction(client, 'cancel', id)).structuredContent).toMatchObject({ state: 'cancelled' });
+    const next = await loginAction(client, 'start');
+    expect((await loginAction(client, 'cancel', id)).isError).toBe(true);
+    expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ sessionId: next.structuredContent!.sessionId });
+    expect(existsSync(config)).toBe(false);
+  });
+
+  it.each([['--agent-qr'], ['--agent-qr', '--local-auth', '--tools', 'readonly'], ['--agent-qr', '--local-auth', '--port', '9999']])(
+    'rejects inline MCP login outside trusted writable stdio: %s', async (...args) => {
+      const result = await cli(['--json', 'mcp', 'serve', ...args]);
+      expect(result.code).toBe(2);
+      expect(JSON.parse(result.out).error.kind).toBe('usage');
+    },
+  );
+});
+
+describe('direct SwitchBot scan login', () => {
+  it('requires private human confirmation before authorizing the CLI to list devices', async () => {
+    const login = cli(['--json', 'auth', 'qr'], 'scanned');
+    const page = await privatePage();
+    const qr = await fetch(page);
+    expect(qr.headers.get('Cache-Control')).toBe('no-store');
+    expect(qr.headers.get('X-Frame-Options')).toBe('DENY');
+    expect(qr.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
+    const html = await qr.text();
+    expect(html).toContain('data:image/png;base64,');
+    expect(html).not.toContain('fixture-private-qr-token');
+    const progress = await fetch(`${page}/status`);
+    expect(progress.headers.get('Cache-Control')).toBe('no-store');
+    expect(await progress.json()).toEqual({ state: 'waiting_scan', message: expect.stringContaining('SwitchBot App') });
+    expect((await fetch(`${page}/confirm`, { method: 'POST', headers: { Origin: new URL(page).origin } })).status).toBe(409);
+    await vi.waitFor(async () => {
+      const scanned = await (await fetch(page)).text();
+      expect(scanned).toContain('Confirm the sign-in in the SwitchBot App');
+      expect(scanned).not.toContain('data:image/png');
+    }, { timeout: 4_000 });
+    expect((await fetch(`${page}/confirm`, { method: 'POST' })).status).toBe(403);
+    expect(existsSync(config)).toBe(false);
+    expect((await confirm(page)).status).toBe(200);
+    const result = await login;
+    expect(result.code, result.err).toBe(0);
+    expect(JSON.parse(result.out).data).toMatchObject({ state: 'connected', target: 'config' });
+    expect(JSON.parse(result.out).data).not.toHaveProperty('profile');
+    expect(result.out).not.toContain(config);
+    expect(result.out).not.toContain(page);
+    const devices = await cli(['--json', 'devices', 'list']);
+    expect(devices.code, devices.err).toBe(0);
+    expect(JSON.parse(devices.out).data.deviceList[0].deviceId).toBe('SCANNED-DEVICE');
+  }, 12_000);
+
+  it('supports the official link on the private page without sending it over ordinary MCP', async () => {
+    const client = await localClient([], 'linked');
+    const started = await loginAction(client, 'start');
+    expect(JSON.stringify(started)).not.toMatch(/sp\.oauth|iVBOR|127\.0\.0\.1/);
+    const page = await privatePage();
+    const html = await (await fetch(page)).text();
+    const anchor = html.match(/<a [^>]*id="browser-login"[^>]*>/)![0];
+    expect(anchor).toContain('rel="noopener noreferrer"');
+    const link = anchor.match(/href="([^"]+)"/)![1].replaceAll('&amp;', '&');
+    const result = await fetch(oauthCallback(link));
+    expect(await result.text()).toContain('original private sign-in page');
+    expect(existsSync(config)).toBe(false);
+    const waiting = await loginAction(client, 'status');
+    expect(waiting.structuredContent).toMatchObject({ state: 'awaiting_confirmation', approvalMethod: 'browser' });
+    expect(JSON.stringify(waiting)).not.toMatch(/sp\.oauth|iVBOR|fixture-|127\.0\.0\.1/);
+    expect((await confirm(page)).status).toBe(200);
+    expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'connected' });
+  }, 10_000);
+
+  it('keeps the private page scannable without an OAuth callback port', async () => {
+    const login = cli(['--json', 'auth', 'qr', '--browser'], 'callback-busy');
+    const page = await privatePage();
+    const html = await (await fetch(page)).text();
+    expect(html).toContain('data:image/png');
+    expect(html).not.toContain('id="browser-login"');
+    expect((await confirm(page)).status).toBe(200);
+    expect((await login).code).toBe(0);
+  }, 10_000);
+
+  it('connects a fresh stdio MCP server and lists devices without reconnecting', async () => {
+    const client = await localClient(['--config', config, '--profile', 'work']);
+    const { tools } = await client.listTools();
+    expect(tools.find(tool => tool.name === 'auth_login')).toMatchObject({
+      _meta: { agentSafetyTier: 'destructive' },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+      inputSchema: { properties: { action: { description: expect.stringContaining('status') } } },
+    });
+    expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'idle' });
+    const [start, duplicate] = await Promise.all([loginAction(client, 'start'), loginAction(client, 'start')]);
+    expect(duplicate.structuredContent).toEqual(start.structuredContent);
+    expect(start.isError).not.toBe(true);
+    expect(start.structuredContent).toMatchObject({
+      state: 'waiting_scan', target: 'config', message: expect.stringContaining('switchbot auth qr --ascii --config'),
+    });
+    const page = await privatePage();
+    expect(JSON.stringify(start)).not.toMatch(/base64|127\.0\.0\.1|fixture-private-qr-token|--profile work/);
+    expect(JSON.stringify(start)).not.toContain(home);
+    expect((await confirm(page, html => {
+      expect(html).toContain(config);
+      expect(html).toContain('Config file');
+      expect(html).not.toContain('Profile:');
+    })).status).toBe(200);
+    const status = await loginAction(client, 'status');
+    expect(status.structuredContent).toMatchObject({ state: 'connected', target: 'config' });
+    expect(status.structuredContent).not.toHaveProperty('profile');
+    expect(JSON.stringify(status)).not.toContain(home);
+    expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(false);
+    const devices = await client.callTool({ name: 'list_devices', arguments: {} });
+    expect(devices.isError).not.toBe(true);
+    expect(devices.structuredContent).toMatchObject({ deviceList: [{ deviceId: 'SCANNED-DEVICE' }] });
+    const replace = await cli(['config', 'set-token', 'new-token', 'new-secret']);
+    expect(replace.code, replace.err).toBe(0);
+    expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'changed' });
+  }, 12_000);
+
+  it.each(['profile replacement', 'config reset'])('invalidates a connected --config login on %s', async change => {
+    const replace = change === 'profile replacement';
+    const file = replace ? join(home, '.switchbot', 'profiles', 'work.json') : config;
+    const client = await localClient(['--config', file]);
+    await loginAction(client, 'start');
+    expect((await confirm(await privatePage())).status).toBe(200);
+    expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'connected', target: 'config' });
+
+    const result = await cli(replace
+      ? ['--profile', 'work', 'config', 'set-token', 'new-token', 'new-secret']
+      : ['--config', file, 'reset', '--yes']);
+    expect(result.code, result.err).toBe(0);
+    if (replace) expect(JSON.parse(readFileSync(file, 'utf8')).token).toBe('new-token');
+    else expect(existsSync(file)).toBe(false);
+    const status = await loginAction(client, 'status');
+    expect(status.structuredContent).toMatchObject({ state: 'changed', target: 'config' });
+    expect(JSON.stringify(status)).not.toContain(home);
+  }, 12_000);
+
+  it('invalidates only the affected profile and keeps stdio usable after credential deletion', async () => {
+    const client = await localClient(['--profile', 'work']);
+    await loginAction(client, 'start');
+    expect((await confirm(await privatePage())).status).toBe(200);
+    const other = await cli(['--profile', 'home', 'config', 'set-token', 'other-token', 'other-secret']);
+    expect(other.code, other.err).toBe(0);
+    expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'connected', profile: 'work' });
+    const remove = await cli(['--profile', 'work', 'auth', 'keychain', 'delete', '--yes']);
+    expect(remove.code, remove.err).toBe(0);
+    const status = await loginAction(client, 'status');
+    expect(status.structuredContent).toMatchObject({ state: 'changed', profile: 'work' });
+    expect(status.structuredContent).not.toHaveProperty('backend');
+    expect(await client.callTool({ name: 'list_devices', arguments: {} })).toMatchObject({
+      isError: true, structuredContent: { error: { kind: 'runtime' } },
+    });
+    expect((await loginAction(client, 'start')).structuredContent).toMatchObject({ state: 'waiting_scan' });
+  }, 12_000);
+
+  it('refuses a confirmation if another login replaced the same account while waiting', async () => {
+    const login = cli(['--json', 'auth', 'qr']);
+    const page = await privatePage();
+    const replace = await cli(['config', 'set-token', 'new-token', 'new-secret']);
+    expect(replace.code, replace.err).toBe(0);
+    expect((await confirm(page)).status).toBe(502);
+    expect(JSON.parse((await login).out).error.message).toMatch(/credentials changed/i);
+    expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('new-token');
+  }, 10_000);
+
+  it('confirms the escaped config path privately without reporting the overridden profile', async () => {
+    const file = join(home, 'lab&work.json');
+    const login = cli(['--json', 'auth', 'qr', '--browser', '--profile=work', '--config', file]);
+    const page = await privatePage();
+    const response = await confirm(page, html => {
+      expect(html).toContain('lab&amp;work.json');
+      expect(html).not.toContain('Profile:');
+    });
+    expect(response.status).toBe(200);
+    const result = await login;
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out).data).toMatchObject({ state: 'connected', target: 'config' });
+    expect(result.out + result.err).not.toContain(home);
+    expect(JSON.parse(readFileSync(file, 'utf8')).token).toBe('53424f54');
+    expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(false);
+  }, 10_000);
+
+  it('reports a saved QR login rather than a rejected login on sync failure', async () => {
+    const login = cli(['--json', 'auth', 'qr'], 'sync-error');
+    await confirm(await privatePage());
+    const result = await login;
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error).toMatchObject({
+      state: 'saved_unsynced', message: expect.stringMatching(/Credentials saved.*cache clear/i),
+    });
+    expect(result.out + result.err).not.toContain(home);
+    expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+  }, 10_000);
+
+  it('refuses to overwrite external edits on the private page', async () => {
+    const login = cli(['--json', 'auth', 'qr', '--browser']);
+    const page = await privatePage();
+    const replacement = JSON.stringify({ token: 'external-token', secret: 'external-secret' });
+    writeFileSync(config, replacement);
+    expect((await confirm(page)).status).toBe(502);
+    const result = await login;
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error.message).toMatch(/credentials changed/i);
+    expect(readFileSync(config, 'utf8')).toBe(replacement);
+  }, 10_000);
+
+  it.each([['login'], ['keychain', 'migrate']])('reports a pending credential change as one runtime error for auth %s', async (...args) => {
+    const dir = join(home, '.switchbot');
+    mkdirSync(dir);
+    const previous = JSON.stringify({ token: 'previous-token', secret: 'previous-secret' });
+    writeFileSync(join(dir, 'config.json'), previous);
+    writeFileSync(join(dir, '.credential-pending'), '12345678-1234-4123-8123-123456789abc');
+    const result = await cli(['--profile', 'default', 'auth', ...args, '--json']);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out)).toEqual({
+      schemaVersion: expect.any(String),
+      error: expect.objectContaining({
+        kind: 'runtime', code: 1, message: expect.stringMatching(/credential change is in progress.*cache clear/i),
+      }),
+    });
+    expect(result.err).toBe('');
+    expect(result.out).not.toMatch(/previous-token|previous-secret/);
+    expect(existsSync(urlFile)).toBe(false);
+    expect(readFileSync(join(dir, 'config.json'), 'utf8')).toBe(previous);
+  });
+
+  it('reports a durable save separately from a revision failure and blocks stale MCP tools', async () => {
+    const client = await localClient([], 'sync-error');
+    await loginAction(client, 'start');
+    const response = await confirm(await privatePage());
+    expect(await response.text()).toContain('Credentials saved');
+    const result = await loginAction(client, 'status');
+    expect(result.structuredContent).toMatchObject({
+      state: 'saved_unsynced', message: expect.stringMatching(/credentials saved.*cache clear/i),
+    });
+    expect(JSON.stringify(result)).not.toContain(home);
+    expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+    expect(await client.callTool({ name: 'list_devices', arguments: {} })).toMatchObject({
+      isError: true, structuredContent: { error: { message: expect.stringMatching(/cache clear/i) } },
+    });
+  }, 10_000);
+
+  it.each([
+    { args: ['auth', 'qr', '--browser', '--config='], reason: 'non-empty' },
+    { args: ['auth', 'qr', '--config', '  '], reason: 'non-empty' },
+    { args: ['mcp', 'serve', '--local-auth', '--config='], reason: 'non-empty' },
+    { args: ['--config=first', 'auth', 'qr', '--config', 'second'], reason: 'only one --config' },
+    { args: ['--profile', 'a', 'auth', 'qr', '--profile=b'], reason: 'only one --profile' },
+    { args: ['--profile=a', 'mcp', 'serve', '--local-auth', '--profile', 'a'], reason: 'only one --profile' },
+    { args: ['auth', 'qr', '--profile=devices'], reason: 'subcommand name' },
+  ])('rejects invalid targets before starting $args', async ({ args, reason }) => {
+    const result = await cli(['--json', ...args]);
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.out).error).toMatchObject({ kind: 'usage', message: expect.stringContaining(reason) });
+    expect(existsSync(urlFile)).toBe(false);
+    expect(existsSync(join(home, '.switchbot', 'config.json'))).toBe(false);
+  });
+
+  it.each([
+    { args: ['auth', 'qr', '--json', '--config', '/private/devices.json'], reason: 'reserved' },
+    { args: ['auth', 'login', '--json', '--config=/private/.credential-pending'], reason: 'reserved' },
+    { args: ['--config=/private/one.json', 'mcp', 'serve', '--json', '--config', '/private/two.json'], reason: 'only one --config' },
+    { args: ['devices', 'list', '--json', '--config', '--config=/private/three.json'], reason: 'looks like another option' },
+    { args: ['auth', 'qr', '--json', '--profile', '/private/not-a-profile'], reason: 'Invalid profile name' },
+  ])('reports the usage error without the private target in $args', async ({ args, reason }) => {
+    const result = await cli(args);
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.out).error).toMatchObject({ kind: 'usage', code: 2, message: expect.stringContaining(reason) });
+    expect(result.out + result.err).not.toContain('/private/');
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  it.each(['devices.json', 'status.json', '.credential-revision', 'device-meta.json'])('rejects reserved --config name %s without touching its contents', async file => {
+    const target = join(home, file);
+    writeFileSync(target, 'unrelated data');
+    const result = await cli(['auth', 'qr', '--config', target]);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain('reserved');
+    expect(result.err).not.toContain(home);
+    expect(readFileSync(target, 'utf8')).toBe('unrelated data');
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  it('refuses to replace credentials hidden by environment overrides', async () => {
+    const result = await cli(['--json', 'auth', 'qr'], 'env');
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error.message).toContain('SWITCHBOT_TOKEN and SWITCHBOT_SECRET');
+    expect(result.out + result.err).not.toMatch(/env-token|env-secret/);
+    expect(existsSync(urlFile)).toBe(false);
+    expect(existsSync(config)).toBe(false);
+  });
+
+  it('blocks QR login before requesting a code for a keychain-only profile but permits an explicit config file', async () => {
+    const root = join(home, '.switchbot');
+    const state = join(root, 'cache', createHash('sha256').update('work').digest('hex'));
+    mkdirSync(state, { recursive: true });
+    mkdirSync(join(root, 'profiles'));
+    const file = join(root, 'profiles', 'work.json');
+    const marker = join(state, '.credential-revision');
+    const previous = JSON.stringify({ token: 'stale-token', secret: 'stale-secret' });
+    const revision = 'keychain:12345678-1234-4123-8123-123456789abc';
+    writeFileSync(file, previous);
+    writeFileSync(marker, revision);
+
+    const args = ['--profile', 'work', 'auth', 'qr', '--browser', '--json'];
+    const blocked = await cli(args, 'no-scan');
+    expect(blocked.code).toBe(1);
+    expect(JSON.parse(blocked.out).error).toMatchObject({ kind: 'runtime', message: expect.stringMatching(/keychain/i) });
+    expect(blocked.out + blocked.err).not.toMatch(/stale-token|stale-secret/);
+    expect(existsSync(join(home, 'scan-requested'))).toBe(false);
+    expect(existsSync(urlFile)).toBe(false);
+    expect(readFileSync(file, 'utf8')).toBe(previous);
+    expect(readFileSync(marker, 'utf8')).toBe(revision);
+
+    const login = cli([...args, '--config', config]);
+    expect((await confirm(await privatePage())).status).toBe(200);
+    const result = await login;
+    expect(result.code, result.out).toBe(0);
+    expect(JSON.parse(result.out).data).toMatchObject({ state: 'connected', target: 'config' });
+    expect(JSON.parse(readFileSync(config, 'utf8'))).toMatchObject({ token: '53424f54', secret: '53454352' });
+    expect(readFileSync(file, 'utf8')).toBe(previous);
+    expect(readFileSync(marker, 'utf8')).toBe(revision);
+  }, 10_000);
+
+  it('does not start a login from a dry-run session', async () => {
+    const client = await localClient(['--dry-run']);
+    const result = await loginAction(client, 'start');
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ error: { message: expect.stringContaining('--dry-run') } });
+    expect(existsSync(urlFile)).toBe(false);
+    expect(existsSync(config)).toBe(false);
+  });
+
+  it('allows cancelling from the private page without saving', async () => {
+    const login = cli(['--json', 'auth', 'qr']);
+    const page = await privatePage();
+    const cancel = await fetch(`${page}/cancel`, { method: 'POST', headers: { Origin: new URL(page).origin } });
+    expect(await cancel.text()).toMatch(/cancelled/i);
+    const result = await login;
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error.message).toMatch(/cancelled/i);
+    expect(existsSync(config)).toBe(false);
+  });
+
+  it.each(['expired', 'cancelled', 'verification'])('keeps the old account when QR login ends with %s', async (mode) => {
+    const original = JSON.stringify({ token: 'old-token', secret: 'old-secret' });
+    writeFileSync(config, original);
+    const login = cli(['--json', 'auth', 'qr'], mode);
+    if (mode === 'verification') expect((await confirm(await privatePage())).status).toBe(502);
+    const result = await login;
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/expired|cancelled|verification failed/i);
+    expect(readFileSync(config, 'utf8')).toBe(original);
+  }, 10_000);
+
+  it.each([{ mode: 'a pipe', flags: [] }, { mode: 'JSON output', flags: ['--json'] }])('rejects terminal QR output with $mode', async ({ flags }) => {
+    const result = await cli([...flags, 'auth', 'qr', '--ascii']);
+    expect(result.code).toBe(2);
+    expect(result.out + result.err).toContain('--ascii requires an interactive terminal');
+    expect(existsSync(urlFile)).toBe(false);
+    expect(existsSync(config)).toBe(false);
+  });
+
+  it('rejects --browser with --ascii before launching anything', async () => {
+    const result = await cli(['--json', 'auth', 'qr', '--browser', '--ascii']);
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.out).error).toMatchObject({ kind: 'usage', message: expect.stringContaining('--browser') });
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  it.each(['open-throw', 'open-error', 'open-exit', 'expired'])('offers private alternatives when the browser does not open: %s', async mode => {
+    const result = await cli(['--json', 'auth', 'qr', '--browser'], mode);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error).toMatchObject({
+      kind: 'runtime', message: expect.stringContaining('switchbot auth qr --ascii --config "$SWITCHBOT_CONFIG"'),
+    });
+    expect(result.out + result.err).not.toMatch(/--no-open|127\.0\.0\.1|fixture-private-qr-token|base64|[▀▄█]/);
+    expect(existsSync(config)).toBe(false);
+  });
+
+  it('offers terminal recovery in MCP without disclosing the failed launch URL', async () => {
+    const transport = new StdioClientTransport({
+      ...processOptions('open-throw'), args: cliArgs('--profile', 'work', 'mcp', 'serve', '--local-auth'), stderr: 'pipe',
+    });
+    const client = new Client({ name: 'scan-login-test', version: '1.0.0' });
+    clients.push(client);
+    await client.connect(transport);
+    const result = await loginAction(client, 'start');
+    expect(result.structuredContent).toMatchObject({
+      state: 'failed', message: expect.stringContaining('switchbot auth qr --ascii --profile work'),
+    });
+    expect(JSON.stringify(result)).not.toMatch(/--no-open|127\.0\.0\.1|fixture-private-qr-token|base64/);
+  });
+
+  it('keeps piped commands in private browser mode', async () => {
+    const login = cli(['auth', 'qr']);
+    expect((await confirm(await privatePage())).status).toBe(200);
+    const result = await login;
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('Credentials saved to the specified --config file');
+    expect(result.out).not.toContain('profile');
+    expect(result.out + result.err).not.toMatch(/127\.0\.0\.1|fixture-private-qr-token|base64|[▀▄█]/);
+  }, 10_000);
+
+  it('rejects private QR tools on HTTP and read-only MCP servers', async () => {
+    const http = await cli(['--json', 'mcp', 'serve', '--port', '9999', '--local-auth']);
+    expect(http.code).toBe(2);
+    expect(JSON.parse(http.out).error).toMatchObject({ kind: 'usage', code: 2 });
+    expect(http.out).toContain('only available over local stdio');
+    const readonly = await cli(['--json', 'mcp', 'serve', '--tools', 'readonly', '--local-auth']);
+    expect(readonly.code).toBe(2);
+    expect(JSON.parse(readonly.out).error).toMatchObject({ kind: 'usage', code: 2 });
+    expect(readonly.out).toContain('cannot be used with the readonly tool profile');
+  }, 10_000);
+
+  it.each(['tools', 'list-tools'])('advertises login only with --local-auth in mcp %s', async command => {
+    const args = ['--json', 'mcp', command, '--tools', 'default'];
+    const standard = await cli(args);
+    expect(JSON.parse(standard.out).data.tools.map((tool: { name: string }) => tool.name)).not.toContain('auth_login');
+    const enabled = await cli([...args, '--local-auth']);
+    expect(JSON.parse(enabled.out).data.tools).toContainEqual(expect.objectContaining({
+      name: 'auth_login',
+      inputSchema: expect.objectContaining({ properties: expect.objectContaining({
+        action: expect.objectContaining({ enum: ['start', 'status'] }),
+      }) }),
+    }));
+    const agent = await cli([...args, '--local-auth', '--agent-qr']);
+    expect(agent.code).toBe(0);
+    expect(JSON.parse(agent.out).data.tools).toContainEqual(expect.objectContaining({
+      name: 'auth_login',
+      inputSchema: expect.objectContaining({
+        required: ['action'],
+        properties: expect.objectContaining({
+          action: expect.objectContaining({ enum: ['start', 'status', 'confirm', 'cancel'] }),
+          sessionId: expect.objectContaining({ type: 'string', format: 'uuid' }),
+        }),
+      }),
+    }));
+    const untrusted = await cli([...args, '--agent-qr']);
+    expect(untrusted.code).toBe(2);
+    expect(JSON.parse(untrusted.out).error).toMatchObject({
+      kind: 'usage', message: expect.stringContaining('--agent-qr requires --local-auth'),
+    });
+    const readonly = await cli(['--json', 'mcp', command, '--tools', 'readonly', '--local-auth']);
+    expect(readonly.code).toBe(2);
+    expect(JSON.parse(readonly.out).error.kind).toBe('usage');
+  }, 10_000);
+
+  it('rejects the removed QR --no-open option before starting a session', async () => {
+    const result = await cli(['--json', 'auth', 'qr', '--no-open']);
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.out).error).toMatchObject({ kind: 'usage', message: expect.stringMatching(/unknown option.*--no-open/i) });
+    expect(result.out + result.err).not.toContain('127.0.0.1');
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  describe.runIf(process.platform === 'linux' && existsSync('/usr/bin/script'))('interactive terminal', () => {
+    const workFile = () => join(home, '.switchbot', 'profiles', 'work.json');
+
+    it('creates a temporary PNG without --json and scopes every follow-up command to the same profile and session', async () => {
+      const tty = terminal('', 'linked', 'work', 'before', '--output "$HOME/private.png"');
+      expect(await tty.done, tty.output()).toBe(0);
+      expect(tty.output()).toContain('https://sp.oauth.switchbot.net/login?');
+      const id = tty.output().match(/switchbot --profile work auth qr --cancel ([a-f0-9-]{36})/)?.[1];
+      expect(id).toBeTruthy();
+      expect(tty.output()).toContain(`switchbot --profile work auth qr --status ${id}`);
+      expect(tty.output()).toContain(`switchbot --profile work auth qr --confirm ${id}`);
+      const file = join(home, 'private.png');
+      expect(readFileSync(file).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      const result = await cli(['--profile', 'work', 'auth', 'qr', '--cancel', id!]);
+      expect(result.code).toBe(0);
+      expect(result.out).toContain('cancelled');
+      expect(existsSync(file)).toBe(false);
+      expect(existsSync(workFile())).toBe(false);
+    }, 10_000);
+
+    it.each(['open-throw', 'open-error', 'open-exit'])('keeps the private page usable after %s and saves to the named profile', async mode => {
+      const tty = terminal('--browser', mode);
+      const page = await tty.link();
+      expect(tty.output()).toContain('Open this address privately on the same machine:');
+      expect(tty.output()).not.toMatch(/[▀▄█]|--no-open/);
+      expect(existsSync(workFile())).toBe(false);
+      expect((await confirm(page)).status).toBe(200);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('connected for profile "work"');
+      expect(existsSync(urlFile)).toBe(false);
+      expect(JSON.parse(readFileSync(workFile(), 'utf8')).token).toBe('53424f54');
+      expect(existsSync(join(home, '.switchbot', 'config.json'))).toBe(false);
+    }, 10_000);
+
+    it('offers the same unvisited page if the launcher silently succeeds', async () => {
+      const tty = terminal('--browser', 'linked');
+      const page = await privatePage();
+      expect(await tty.link(8_000)).toBe(page);
+      expect(await (await fetch(page)).text()).toContain('SwitchBot sign-in QR code');
+      const cancel = await fetch(`${page}/cancel`, { method: 'POST', headers: { Origin: new URL(page).origin } });
+      expect(cancel.status).toBe(200);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('cancelled');
+      expect(existsSync(workFile())).toBe(false);
+    }, 10_000);
+
+    it.each(['--json', '</dev/null', '2>"$HOME/stderr.log"'])('keeps launch failures private with %s', async flags => {
+      const tty = terminal('--browser', 'open-throw', 'work', 'before', flags);
+      expect(await tty.done).toBe(1);
+      const log = join(home, 'stderr.log');
+      const output = tty.output() + (existsSync(log) ? readFileSync(log, 'utf8') : '');
+      expect(output).toContain('switchbot auth qr --ascii --profile work');
+      expect(output).not.toMatch(/127\.0\.0\.1|--no-open/);
+      expect(existsSync(workFile())).toBe(false);
+    });
+
+    const defaultFile = () => join(home, '.switchbot', 'config.json');
+    const previous = JSON.stringify({ token: 'previous-token', secret: 'previous-secret' });
+
+    it('accepts Enter during the 10-second profile choice on first login', async () => {
+      const tty = terminal('', '', '');
+      await tty.answer('', /type a profile name/);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('Selecting default in 10s');
+      expect(tty.output()).toContain('connected for profile "default"');
+      expect(JSON.parse(readFileSync(defaultFile(), 'utf8')).token).toBe('53424f54');
+    }, 8_000);
+
+    it('selects default after ten seconds but does not authorize until Enter', async () => {
+      const tty = terminal('', '', '');
+      await vi.waitFor(() => expect(tty.output()).toContain('Press Enter to authorize OpenAPI access:'), { timeout: 14_000 });
+      expect(tty.output()).toContain('Selecting default in 9s');
+      expect(tty.output()).toContain('Profile: default');
+      expect(existsSync(defaultFile())).toBe(false);
+      await tty.answer('');
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('connected for profile "default"');
+    }, 18_000);
+
+    it.each(['work', 'YES', 'no', 'NO'])('uses the typed profile %s only after separate confirmation', async name => {
+      const tty = terminal('', '', '');
+      await tty.answer(name, /type a profile name/);
+      await tty.answer('', new RegExp('Profile: ' + name));
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain(`connected for profile "${name}"`);
+      expect(JSON.parse(readFileSync(join(home, '.switchbot', 'profiles', `${name}.json`), 'utf8')).token).toBe('53424f54');
+      expect(existsSync(defaultFile())).toBe(false);
+    }, 8_000);
+
+    it.each(['   ', ' work', 'work '])('rejects a nonempty invalid profile %j without authorizing', async name => {
+      const tty = terminal('', '', '');
+      await tty.answer(name, /type a profile name/);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('Invalid profile name');
+      expect(existsSync(defaultFile())).toBe(false);
+      expect(existsSync(workFile())).toBe(false);
+    }, 8_000);
+
+    it('does not treat whitespace as consent to authorize a selected profile', async () => {
+      const tty = terminal('', '', '');
+      await tty.answer('work', /type a profile name/);
+      await tty.answer('   ', /Profile: work/);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('cancelled');
+      expect(existsSync(workFile())).toBe(false);
+      expect(existsSync(defaultFile())).toBe(false);
+    }, 8_000);
+
+    it('rejects a typed subcommand name rather than creating an inaccessible profile', async () => {
+      const tty = terminal('', '', '');
+      await tty.answer('devices', /type a profile name/);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('subcommand name');
+      expect(existsSync(join(home, '.switchbot', 'profiles', 'devices.json'))).toBe(false);
+      expect(existsSync(defaultFile())).toBe(false);
+    }, 8_000);
+
+    it('rejects a profile path instead of saving to default', async () => {
+      const tty = terminal('', '', '');
+      await tty.answer('../work', /type a profile name/);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('Invalid profile name');
+      expect(existsSync(defaultFile())).toBe(false);
+      expect(existsSync(join(home, '.switchbot', 'work.json'))).toBe(false);
+    }, 8_000);
+
+    it.each(['new', 'existing'])('protects a %s --config file changed externally during sign-in', async state => {
+      if (state === 'existing') writeFileSync(config, JSON.stringify({ token: 'first', secret: 'original' }));
+      const tty = terminal('', 'config', '');
+      await vi.waitFor(() => expect(tty.output()).toContain('Scan with the SwitchBot App'), { timeout: 5_000 });
+      writeFileSync(config, previous);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('Credentials changed');
+      expect(readFileSync(config, 'utf8')).toBe(previous);
+    }, 8_000);
+
+    it.each(['token', 'secret'])('protects a primed file profile when its %s changes outside the CLI', async field => {
+      mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+      writeFileSync(workFile(), previous);
+      const tty = terminal('', 'linked');
+      const callback = oauthCallback((await tty.oauthLink()).href);
+      expect(tty.output()).toContain('Profile: work  ·  Sign-in will replace');
+      const edited = JSON.stringify({ ...JSON.parse(previous), [field]: `external-${field}` });
+      writeFileSync(workFile(), edited);
+      expect((await fetch(callback)).status).toBe(200);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('Credentials changed');
+      expect(tty.output()).not.toMatch(/previous-token|previous-secret|external-token|external-secret/);
+      expect(readFileSync(workFile(), 'utf8')).toBe(edited);
+    }, 8_000);
+
+    it('cancels the profile countdown on Ctrl+C without writing', async () => {
+      const tty = terminal('', '', '');
+      await vi.waitFor(() => expect(tty.output()).toContain('Selecting default in 10s'), { timeout: 5_000 });
+      tty.interrupt();
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('cancelled');
+      expect(existsSync(defaultFile())).toBe(false);
+    }, 8_000);
+
+    it('cancels replacement after ten seconds and keeps the current account', async () => {
+      mkdirSync(join(home, '.switchbot'));
+      writeFileSync(defaultFile(), previous);
+      const tty = terminal('', '', '');
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('Replace existing credentials');
+      expect(tty.output()).toContain('Cancelling in 10s');
+      expect(tty.output()).toContain('timed out');
+      expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
+    }, 16_000);
+
+    it.each(['', 'y', 'YES'])('replaces the implicit default with one affirmative reply %j', async reply => {
+      mkdirSync(join(home, '.switchbot'));
+      writeFileSync(defaultFile(), previous);
+      const tty = terminal('', '', '');
+      await tty.answer(reply, /Replace existing credentials.*Enter = YES/);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('connected for profile "default"');
+      expect(JSON.parse(readFileSync(defaultFile(), 'utf8')).token).toBe('53424f54');
+    }, 8_000);
+
+    it.each(['work', 'YES', 'no'])('switches away from existing default credentials to %s only after another confirmation', async name => {
+      mkdirSync(join(home, '.switchbot'));
+      writeFileSync(defaultFile(), previous);
+      const tty = terminal('', '', '');
+      await tty.answer(`profile ${name}`, /Replace existing credentials/);
+      expect(tty.output()).toContain('To choose another profile, type "profile <name>"');
+      await tty.answer('', new RegExp(`Profile: ${name}[\\s\\S]*Press Enter to authorize OpenAPI access:`));
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain(`connected for profile "${name}"`);
+      expect(JSON.parse(readFileSync(join(home, '.switchbot', 'profiles', `${name}.json`), 'utf8')).token).toBe('53424f54');
+      expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
+    }, 8_000);
+
+    it('does not apply a pasted YES to the replacement prompt for a different profile', async () => {
+      mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+      writeFileSync(defaultFile(), previous);
+      writeFileSync(workFile(), previous);
+      const tty = terminal('', '', '');
+      await tty.answer('profile work\nYES', /Replace existing credentials/);
+      await tty.answer('n', /Profile: work[\s\S]*Replace existing credentials.*Enter = YES/);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('cancelled');
+      expect(readFileSync(workFile(), 'utf8')).toBe(previous);
+      expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
+    }, 8_000);
+
+    it.each(['profile ', 'profile  work', 'profile work '])('rejects an empty or padded alternate profile %j', async value => {
+      mkdirSync(join(home, '.switchbot'));
+      writeFileSync(defaultFile(), previous);
+      const tty = terminal('', '', '');
+      await tty.answer(value, /Replace existing credentials/);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('Invalid profile name');
+      expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
+      expect(existsSync(workFile())).toBe(false);
+    }, 8_000);
+
+    it('requires explicit replacement consent for a typed existing profile', async () => {
+      mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+      writeFileSync(workFile(), previous);
+      const tty = terminal('', '', '');
+      await tty.answer('work', /type a profile name/);
+      await tty.answer('YES', /Replace existing credentials/);
+      expect(await tty.done).toBe(0);
+      expect(JSON.parse(readFileSync(workFile(), 'utf8')).token).toBe('53424f54');
+      expect(existsSync(defaultFile())).toBe(false);
+    }, 8_000);
+
+    it('still requires Enter for an implicit keychain account', async () => {
+      const tty = terminal('', 'keychain', '');
+      await tty.answer('', /Replace existing credentials.*Enter = YES/);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).not.toMatch(/saved-keychain-value|credentials automatically/);
+      expect(tty.output()).toContain('connected for profile "default"');
+      expect(readFileSync(join(home, 'default:token'), 'utf8')).toBe('53424f54');
+    }, 8_000);
+
+    it.each(['before', 'after', 'equals'] as const)('saves only to the explicit --config file without prompting (%s)', async placement => {
+      const combined = placement === 'before';
+      if (combined) {
+        mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+        writeFileSync(workFile(), previous);
+      }
+      if (placement !== 'after') writeFileSync(config, previous);
+      const tty = terminal(placement === 'equals' ? '--ascii' : '', 'config', combined ? 'work' : '', placement);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain(`File (--config)  ·  Sign-in will ${placement === 'after' ? 'save' : 'replace'} OpenAPI credentials automatically`);
+      expect(tty.output()).toContain('Credentials saved to the specified --config file');
+      expect(tty.output()).not.toMatch(/Press Enter|Replace existing credentials|Selecting default|Profile:|previous-token/);
+      expect(JSON.parse(readFileSync(config, 'utf8'))).toMatchObject({ token: '53424f54', secret: '53454352' });
+      expect(existsSync(defaultFile())).toBe(false);
+      if (combined) expect(readFileSync(workFile(), 'utf8')).toBe(previous);
+    }, 8_000);
+
+    it.each(['n', 'no', 'Ctrl+C', '   ', ' yes ', 'work'])('ignores Enter before the prompt and keeps existing credentials on %j', async action => {
+      mkdirSync(join(home, '.switchbot'));
+      writeFileSync(defaultFile(), previous);
+      const tty = terminal('', 'scanned', '');
+      await tty.answer('', /Scan with the SwitchBot App/);
+      await vi.waitFor(() => expect(tty.output()).toContain('Replace existing credentials'), { timeout: 5_000 });
+      if (action === 'Ctrl+C') tty.interrupt();
+      else await tty.answer(action);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('cancelled');
+      expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
+    }, 8_000);
+
+    it.each(['after', 'equals'] as const)('saves to explicit default without another prompt (%s)', async placement => {
+      mkdirSync(join(home, '.switchbot'));
+      writeFileSync(defaultFile(), previous);
+      const tty = terminal('', 'scanned', 'default', placement);
+      await vi.waitFor(() => expect(tty.output()).toContain('Confirm the sign-in in the SwitchBot App'), { timeout: 5_000 });
+      expect(tty.output()).toContain('Profile: default  ·  Sign-in will replace OpenAPI credentials automatically');
+      expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).not.toMatch(/Press Enter|Replace existing credentials|Selecting default|Cancelling in/);
+      expect(tty.output()).toContain('connected for profile "default"');
+      expect(JSON.parse(readFileSync(defaultFile(), 'utf8')).token).toBe('53424f54');
+      expect(existsSync(workFile())).toBe(false);
+    }, 8_000);
+
+    it.each(['cancelled', 'verification'])('keeps an explicit profile intact on %s failure', async mode => {
+      mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+      writeFileSync(workFile(), previous);
+      const tty = terminal('--ascii', mode, 'work', 'after');
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain(mode === 'cancelled' ? 'cancelled' : 'verification failed');
+      expect(readFileSync(workFile(), 'utf8')).toBe(previous);
+    }, 8_000);
+
+    it('saves a new named profile supplied before auth qr without a terminal prompt', async () => {
+      const tty = terminal('', 'scanned');
+      await vi.waitFor(() => expect(tty.output()).toContain('Scan with the SwitchBot App'), { timeout: 5_000 });
+      expect(existsSync(urlFile)).toBe(false);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('Profile: work  ·  Sign-in will save OpenAPI credentials automatically');
+      expect(tty.output()).not.toMatch(/type a profile name|Press Enter|Replace existing credentials/);
+      expect(tty.output()).toMatch(/[▀▄█][\s\S]*Scan with the SwitchBot App[\s\S]*Confirm the sign-in in the SwitchBot App/);
+      expect(tty.output()).toContain('connected for profile "work"');
+      expect(tty.output()).not.toMatch(/fixture-private|fixture-scan|example\.test|53424f54|53454352/);
+      expect(tty.output().split('\x1b[?1049l').at(-1)).not.toMatch(/127\.0\.0\.1|state=|sp\.oauth/);
+      expect(JSON.parse(readFileSync(workFile(), 'utf8')).secret).toBe('53454352');
+    }, 10_000);
+
+    it('updates the clock below the QR and completes via the displayed SwitchBot OAuth URL', async () => {
+      const tty = terminal('', 'linked');
+      const url = await tty.oauthLink();
+      const initial = tty.output();
+      const visible = initial.replace(/\x1b]8;;[^\x1b]*\x1b\\|\x1b\[[\d;?]*[a-zA-Z]/g, '');
+      expect(visible).toMatch(/[▀▄█][\s\S]*Expires in 00:30  ·  Ctrl\+C to cancel  ·  Scan with the SwitchBot App or open:\r?\nhttps:\/\/sp\.oauth\.switchbot\.net\/login\?/);
+      expect(visible).not.toMatch(/http:\/\/127\.0\.0\.1|fixture-private|fixture-scan/);
+      expect(url.searchParams.get('client_id')).toBe(OAUTH_CLIENT_ID);
+      expect(url.searchParams.get('response_type')).toBe('code');
+      expect(url.searchParams.get('scope')).toBe(OAUTH_SCOPE);
+      const state = url.searchParams.get('state')!;
+      expect(state).toMatch(/^[a-f0-9]{64}$/);
+      const callback = new URL(url.searchParams.get('redirect_uri')!);
+      expect(callback.href).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+      expect(existsSync(urlFile)).toBe(false);
+      const row = visible.split('Expires in')[0].split('\n').length;
+      await vi.waitFor(() => expect(tty.output()).toContain(`\x1b[${row};1HExpires in 00:29`), { timeout: 2_000 });
+      expect(tty.output().slice(initial.length)).not.toMatch(/[▀▄█]/);
+      callback.searchParams.set('state', state);
+      callback.searchParams.set('code', 'fixture-browser-code');
+      expect((await fetch(callback)).status).toBe(200);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).not.toMatch(/Press Enter|Replace existing credentials/);
+      expect(tty.output()).toContain('connected for profile "work"');
+      expect(tty.output()).not.toContain('fixture-browser-code');
+      expect(JSON.parse(readFileSync(workFile(), 'utf8')).token).toBe('53424f54');
+    }, 10_000);
+
+    it('rejects an invalid OAuth state without preventing terminal QR sign-in', async () => {
+      const tty = terminal('--ascii', 'scanned');
+      const url = await tty.oauthLink();
+      const callback = new URL(url.searchParams.get('redirect_uri')!);
+      callback.search = '?state=wrong&code=fixture-browser-code';
+      expect((await fetch(callback)).status).toBe(400);
+      await vi.waitFor(() => expect(tty.output()).toMatch(/Link unavailable.*invalid callback.*Continue with QR.*Ctrl\+C to cancel.*switchbot auth qr --browser --profile work/));
+      expect(tty.output()).not.toMatch(/auth login --no-open|port 53245|fixture-browser-code/);
+      expect(existsSync(workFile())).toBe(false);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('connected for profile "work"');
+    }, 8_000);
+
+    it('keeps scanning and counting down when the OAuth callback cannot bind', async () => {
+      const tty = terminal('--ascii', 'no-loopback');
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('Expires in 00:30');
+      expect(tty.output()).toMatch(/Link unavailable.*port 53245.*Continue with QR.*Ctrl\+C to cancel.*switchbot auth qr --browser --profile work/);
+      expect(tty.output()).not.toMatch(/127\.0\.0\.1|auth login --no-open|invalid callback/);
+      expect(tty.output()).toContain('connected for profile "work"');
+    }, 8_000);
+
+    it('preserves the private config target when the OAuth callback port is busy', async () => {
+      const tty = terminal('--ascii', 'callback-busy', 'work', 'after', '--config="$HOME/config.json"');
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toMatch(/[▀▄█][\s\S]*port 53245.*Continue with QR.*Ctrl\+C to cancel.*Set SWITCHBOT_CONFIG.*switchbot auth qr --browser --config "\$SWITCHBOT_CONFIG"/);
+      expect(tty.output()).not.toMatch(/auth login --no-open|--profile work|127\.0\.0\.1/);
+      expect(tty.output()).not.toContain(home);
+      expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+      expect(existsSync(workFile())).toBe(false);
+    }, 8_000);
+
+    it('opens a browser only on explicit request in a capable terminal', async () => {
+      const tty = terminal('--browser');
+      expect((await confirm(await privatePage())).status).toBe(200);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toMatch(/cancel with Ctrl\+C.*switchbot auth qr --ascii --profile work/);
+      expect(tty.output()).toContain('connected for profile "work"');
+      expect(tty.output()).not.toMatch(/[▀▄█]|127\.0\.0\.1/);
+    }, 10_000);
+
+    it.each(['small', 'dumb'])('gives actionable guidance instead of jumping from a %s terminal', async mode => {
+      const tty = terminal('', mode);
+      expect(await tty.done).toBe(mode === 'small' ? 1 : 2);
+      expect(tty.output()).toContain('switchbot auth qr --browser --profile work');
+      expect(tty.output()).not.toMatch(/--no-open|[▀▄█]|127\.0\.0\.1/);
+      expect(existsSync(urlFile)).toBe(false);
+      expect(existsSync(workFile())).toBe(false);
+    });
+
+    it.each(['declined', 'expired', 'interrupt-verify'])('does not save when %s', async mode => {
+      const tty = terminal('--ascii', mode, mode === 'declined' ? '' : 'work');
+      if (mode === 'expired') {
+        await tty.oauthLink();
+        expect(tty.output()).toContain('Expires in 00:01');
+      } else if (mode === 'declined') {
+        await tty.answer('work', /type a profile name/);
+        await tty.answer('no', /Profile: work/);
+      }
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain(mode === 'expired' ? 'expired' : 'cancelled');
+      expect(existsSync(workFile())).toBe(false);
+      expect(existsSync(defaultFile())).toBe(false);
+    }, 10_000);
+
+    it('prevents a second CLI from changing the same profile between native writes', async () => {
+      const tty = terminal('', 'hold-write');
+      const firstToken = join(home, 'work:token');
+      await vi.waitFor(() => expect(existsSync(firstToken)).toBe(true), { timeout: 5_000 });
+      const change = (name: string) => cli(['--profile', name, 'config', 'set-token', 'other', 'secret']);
+      try {
+        const [same, independent] = await Promise.all([change('work'), change('elsewhere')]);
+        expect(same.code).toBe(1);
+        expect(same.err).toContain('credential change is in progress');
+        expect(existsSync(workFile())).toBe(false);
+        expect(independent.code).toBe(0);
+      } finally {
+        writeFileSync(join(home, 'release'), '');
+      }
+      expect(await tty.done).toBe(0);
+      expect(readFileSync(firstToken, 'utf8')).toBe('53424f54');
+      expect(readFileSync(join(home, 'work:secret'), 'utf8')).toBe('53454352');
+      expect((await change('work')).code).toBe(0);
+    }, 14_000);
+
+    it.each([
+      ['--config="  "', 'non-empty'],
+      ['--profile=home', 'only one --profile'],
+      ['--config="$HOME/one.json" --config "$HOME/two.json"', 'only one --config'],
+      ['--json --config="$HOME/devices.json"', 'reserved'],
+    ])('rejects ambiguous terminal targets: %s', async (flags, reason) => {
+      mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+      writeFileSync(workFile(), previous);
+      const tty = terminal('', '', 'work', 'after', flags);
+      expect(await tty.done).toBe(2);
+      expect(tty.output()).toContain(reason);
+      expect(tty.output()).not.toContain(home);
+      expect(tty.output()).not.toContain('Scan with the SwitchBot App');
+      expect(readFileSync(workFile(), 'utf8')).toBe(previous);
+    });
+
+    it('reports the real commit when interrupted inside the native keychain write', async () => {
+      const tty = terminal('--ascii', 'interrupt-write');
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('connected for profile "work"');
+      expect(tty.output()).not.toContain('cancelled');
+      expect(readFileSync(join(home, 'work:token'), 'utf8')).toBe('53424f54');
+      expect(readFileSync(join(home, 'work:secret'), 'utf8')).toBe('53454352');
+    }, 10_000);
+  });
+});

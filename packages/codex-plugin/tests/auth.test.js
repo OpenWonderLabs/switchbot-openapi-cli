@@ -11,8 +11,15 @@ function makeFailCliCheck(msg = 'not found') {
 function makeOkCredCheck(source = 'keychain') {
   return async () => ({ ok: true, source });
 }
-function makeFailCredCheck() {
-  return async () => ({ ok: false, message: 'no creds' });
+function makeFailCredCheck(errorKey = 'auth-not-configured') {
+  return async () => ({ ok: false, errorKey, message: errorKey });
+}
+function authHelp(...names) {
+  return async (cmd, args) => {
+    assert.equal(cmd, 'switchbot');
+    assert.deepEqual(args, ['auth', '--help', '--json']);
+    return { stdout: JSON.stringify({ data: { name: 'auth', subcommands: names.map(name => ({ name })) } }) };
+  };
 }
 function makeSpawn(exitCode = 0) {
   const calls = [];
@@ -41,6 +48,29 @@ async function captureStderr(fn) {
 }
 
 describe('runAuth', () => {
+  const tty = { isTTY: true };
+  const terminal = { stdin: tty, stdout: tty, stderr: tty };
+
+  for (const stream of ['stdin', 'stdout', 'stderr']) {
+    for (const command of ['qr', 'login']) {
+      it(`only suggests auth ${command} when ${stream} is redirected`, async () => {
+        const { spawn, calls } = makeSpawn();
+        const run = makeRunAuth({
+          terminal: { ...terminal, [stream]: {} },
+          checkCli: makeOkCliCheck(),
+          checkCredentials: makeFailCredCheck(command === 'qr' ? 'credentials-invalid' : 'auth-not-configured'),
+          exec: authHelp(command),
+          runInherit: spawn,
+        });
+        const result = await captureStderr(run);
+        assert.equal(result.code, 1);
+        assert.deepEqual(calls, []);
+        assert.match(result.output, new RegExp(`switchbot auth ${command} in a private terminal`));
+        assert.doesNotMatch(result.output, command === 'qr' ? /auth login/ : /auth qr/);
+      });
+    }
+  }
+
   it('exits 0 immediately when credentials already present', async () => {
     const { spawn, calls } = makeSpawn(0);
     const runAuth = makeRunAuth({
@@ -64,31 +94,85 @@ describe('runAuth', () => {
     assert.notEqual(code, 0);
   });
 
-  it('calls auth login then doctor when no credentials', async () => {
-    const { spawn, calls } = makeSpawn(0);
-    const runAuth = makeRunAuth({
+  for (const command of ['qr', 'login']) {
+    it(command === 'qr' ? 'accepts QR verification for a chosen profile while default remains unconfigured' : 'verifies legacy browser login via doctor', async () => {
+      const { spawn, calls } = makeSpawn();
+      const run = makeRunAuth({
+        terminal,
+        checkCli: makeOkCliCheck(),
+        checkCredentials: makeFailCredCheck(),
+        exec: command === 'qr' ? authHelp('login', 'qr') : authHelp('login'),
+        runInherit: spawn,
+      });
+      const result = await captureStderr(run);
+      assert.equal(result.code, 0);
+      const expected = [{ cmd: 'switchbot', args: ['auth', command] }];
+      if (command === 'login') expected.push({ cmd: 'switchbot', args: ['doctor'] });
+      assert.deepEqual(calls, expected);
+      assert.match(result.output, command === 'qr' ? /QR code.*sign-in link/ : /browser login/);
+      assert.match(result.output, /Setup complete/);
+    });
+  }
+
+  it('propagates a cancelled QR sign-in without logout or a second login', async () => {
+    const { spawn, calls } = makeSpawn(130);
+    const run = makeRunAuth({
       checkCli: makeOkCliCheck(),
-      checkCredentials: makeFailCredCheck(),
+      checkCredentials: makeFailCredCheck('credentials-invalid'),
+      terminal,
+      exec: authHelp('login', 'qr'),
       runInherit: spawn,
     });
-    const code = await runAuth();
-    assert.equal(code, 0);
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls[0], { cmd: 'switchbot', args: ['auth', 'login'] });
-    assert.deepEqual(calls[1], { cmd: 'switchbot', args: ['doctor'] });
+    const result = await captureStderr(run);
+    assert.equal(result.code, 130);
+    assert.deepEqual(calls, [{ cmd: 'switchbot', args: ['auth', 'qr'] }]);
+    assert.match(result.output, /Login failed/);
+    assert.doesNotMatch(result.output, /auth login/);
   });
 
-  it('exits with login exit code when auth login fails', async () => {
+  it('keeps legacy recovery instructions compatible after browser login fails', async () => {
     const { spawn, calls } = makeSpawn(1);
-    const runAuth = makeRunAuth({
+    const run = makeRunAuth({
       checkCli: makeOkCliCheck(),
       checkCredentials: makeFailCredCheck(),
+      terminal,
+      exec: authHelp('login'),
       runInherit: spawn,
     });
-    const code = await runAuth();
-    assert.equal(code, 1);
-    assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0], { cmd: 'switchbot', args: ['auth', 'login'] });
+    const result = await captureStderr(run);
+    assert.equal(result.code, 1);
+    assert.deepEqual(calls, [{ cmd: 'switchbot', args: ['auth', 'login'] }]);
+    assert.match(result.output, /auth login in a private terminal/);
+    assert.doesNotMatch(result.output, /auth qr/);
+  });
+
+  it('does not infer legacy support from a failed help probe', async () => {
+    const { spawn, calls } = makeSpawn();
+    const run = makeRunAuth({
+      checkCli: makeOkCliCheck(),
+      checkCredentials: makeFailCredCheck(),
+      exec: async () => { throw new Error('timed out'); },
+      runInherit: spawn,
+    });
+    const result = await captureStderr(run);
+    assert.equal(result.code, 1);
+    assert.match(result.output, /switchbot auth --help.*private terminal/);
+    assert.deepEqual(calls, []);
+  });
+
+  it('does not initiate login on a diagnostic failure', async () => {
+    const { spawn, calls } = makeSpawn();
+    const run = makeRunAuth({
+      checkCli: makeOkCliCheck(),
+      checkCredentials: makeFailCredCheck('doctor-check-failed'),
+      terminal,
+      exec: authHelp('login', 'qr'),
+      runInherit: spawn,
+    });
+    const result = await captureStderr(run);
+    assert.equal(result.code, 1);
+    assert.match(result.output, /doctor-check-failed/);
+    assert.deepEqual(calls, []);
   });
 
   it('exits with doctor exit code when verification fails', async () => {
@@ -100,6 +184,8 @@ describe('runAuth', () => {
     const runAuth = makeRunAuth({
       checkCli: makeOkCliCheck(),
       checkCredentials: makeFailCredCheck(),
+      terminal,
+      exec: authHelp('login'),
       runInherit: spawn,
     });
     const code = await runAuth();
@@ -115,7 +201,7 @@ describe('runAuth', () => {
     let credentialChecks = 0;
     const checkCredentials = async () => {
       credentialChecks++;
-      if (credentialChecks === 1) return { ok: false, message: 'missing creds' };
+      if (credentialChecks === 1) return { ok: false, errorKey: 'auth-not-configured' };
       return {
         ok: false,
         errorKey: 'doctor-check-failed',
@@ -125,6 +211,8 @@ describe('runAuth', () => {
     const runAuth = makeRunAuth({
       checkCli: makeOkCliCheck(),
       checkCredentials,
+      terminal,
+      exec: authHelp('login'),
       runInherit: spawn,
     });
 

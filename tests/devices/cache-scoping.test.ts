@@ -217,7 +217,7 @@ describe('cache scoping — in-memory hot cache isolation across profiles', () =
 // ── f. --config-path override takes precedence (profile is ignored) ──────────
 
 describe('cache scoping — --config-path override', () => {
-  it('uses config override dirname regardless of active profile', () => {
+  it('isolates config files in one directory without touching unrelated sibling files', () => {
     const custom = path.join(tmpDir, 'alt', 'cfg.json');
     fs.mkdirSync(path.dirname(custom), { recursive: true });
     process.argv = ['node', 'switchbot', '--config', custom];
@@ -228,9 +228,24 @@ describe('cache scoping — --config-path override', () => {
       updateCacheFromDeviceList(sampleBody);
     });
 
-    // Must land in the override dir, not the scoped dir
-    const overrideFile = path.join(tmpDir, 'alt', 'devices.json');
+    setCachedStatus('DEV-1', { power: 'on' });
+    const overrideFile = path.join(readCredentialScope().cacheDir, 'devices.json');
     expect(fs.existsSync(overrideFile)).toBe(true);
+    const unrelated = ['devices.json', 'status.json', '.credential-revision'].map(file => path.join(tmpDir, 'alt', file));
+    for (const file of unrelated) fs.writeFileSync(file, 'project data');
+    process.argv[3] = path.join(tmpDir, 'alt', 'other.json');
+    expect(loadCache()).toBeNull();
+    expect(getCachedStatus('DEV-1', 60_000)).toBeNull();
+    clearCache();
+    clearStatusCache();
+    process.argv[3] = custom;
+    resetListCache();
+    resetStatusCache();
+    expect(loadCache()?.devices['DEV-1'].name).toBe('Bot');
+    expect(getCachedStatus('DEV-1', 60_000)).toEqual({ power: 'on' });
+    clearCache();
+    clearStatusCache();
+    for (const file of unrelated) expect(fs.readFileSync(file, 'utf8')).toBe('project data');
 
     // Neither legacy nor scoped paths should exist
     const legacy = path.join(tmpDir, '.switchbot', 'devices.json');
