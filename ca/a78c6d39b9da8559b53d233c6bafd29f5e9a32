@@ -1,0 +1,152 @@
+scripts/test-isolated.mjs
+  s_b6da50760aae44::t_3f0f9d11744a4e 5,7-18,21-34,36-53
+  s_b6da50760aae44::t_a508ed93763ab4 1-4,6,19-20,35,54
+tests/credentials/backends/strict-read.test.ts
+  s_b6da50760aae44::t_1f6f386ed7c84d 1-8,10-40,47-65
+  s_b6da50760aae44::t_730fadf68c657e 9,41-46
+src/credentials/target.ts
+  s_b6da50760aae44::t_c037c8f54c6709 3
+  s_b6da50760aae44::t_42203dc3ec0de0 53,65,72
+  s_b6da50760aae44::t_a6b8656f5c215d 55-56
+  s_b6da50760aae44::t_b4926a6e6835c7 60
+  s_b6da50760aae44::t_5ae64d6d8c9b9c 4,27
+  s_b6da50760aae44::t_79e47ebd19492d 1-2,5-26,28-52,54,57-59,61-64,66-71,73-76
+tests/auth/scan-session.test.ts
+  s_b6da50760aae44::t_290a88c939d190 1-21
+vitest.config.ts
+  s_b6da50760aae44::t_0f14d0555853af 8
+CHANGELOG.md
+  s_b6da50760aae44::t_71d0e007709c30 23,28-32
+tests/install/default-steps.test.ts
+  s_b6da50760aae44::t_365bde651bc3fc 23-24,36,54,61,107-108,157-158,160
+  s_b6da50760aae44::t_35fc8a1bf96597 52-53,65-69,95-106
+  s_b6da50760aae44::t_153037c0dcedcd 50-51,55-60,62-64,70-94
+src/install/steps.ts
+  s_b6da50760aae44::t_a6b8656f5c215d 21-22,78
+docs/credential-safety-verification.md
+  s_b6da50760aae44::t_f95bd4f7c7b4c7 1-98
+.github/workflows/keychain-matrix.yml
+  s_b6da50760aae44::t_32dc84188358c6 119-121,124-126
+tests/commands/codex.test.ts
+  s_b6da50760aae44::t_d9b2eaf66ec062 43-46,284
+tests/commands/reset.test.ts
+  s_b6da50760aae44::t_42203dc3ec0de0 82-83
+  s_b6da50760aae44::t_365bde651bc3fc 35,198,203,209
+docs/json-contract.md
+  s_b6da50760aae44::t_71d0e007709c30 181-192
+src/credentials/files.ts
+  s_b6da50760aae44::t_af201b9228f8bf 45,49-54
+src/credentials/keychain.ts
+  s_b6da50760aae44::t_c037c8f54c6709 79-90
+  s_b6da50760aae44::t_af201b9228f8bf 26-28
+  s_b6da50760aae44::t_bbb43d18013b98 44-56,72
+  s_b6da50760aae44::t_42203dc3ec0de0 74
+src/credentials/backends/linux.ts
+  s_b6da50760aae44::t_9f9ce5f9cec587 21,71-73,119-121,123-126
+  s_b6da50760aae44::t_af201b9228f8bf 45
+  s_b6da50760aae44::t_42203dc3ec0de0 20,128-131
+tests/setup-isolation.ts
+  s_b6da50760aae44::t_a508ed93763ab4 10
+  s_b6da50760aae44::t_0f14d0555853af 1-9,11-19
+tests/commands/credential-diagnostics.test.ts
+  s_b6da50760aae44::t_1f6f386ed7c84d 33
+  s_b6da50760aae44::t_f42ad395074d30 1-32,34-52,54-61,63-66,68-71
+  s_b6da50760aae44::t_cd09c54ff62ff4 53,62,67
+tests/commands/auth.test.ts
+  s_b6da50760aae44::t_a4667cb16c801d 217
+  s_b6da50760aae44::t_42203dc3ec0de0 307,477,624-625,683-684
+  s_b6da50760aae44::t_365bde651bc3fc 90,298,312,325,344-345,347,351,361,385,399,406,410,417,421,424-425,433-436,440-441,614,652,663,719,734-736
+src/auth/scan-page.ts
+  s_b6da50760aae44::t_c037c8f54c6709 11
+src/credentials/scope.ts
+  s_b6da50760aae44::t_d1b0e0a762a521 65-72,83,90-92,94-104,106,110-113,146-148,150,153-154,156-157,159-160,165-170,176-178,180-182,184-185,195
+  s_b6da50760aae44::t_b4926a6e6835c7 89,158,161
+  s_b6da50760aae44::t_365bde651bc3fc 74
+src/credentials/change.ts
+  s_b6da50760aae44::t_d7e59f084cd378 22,136,143,150-153
+  s_b6da50760aae44::t_c037c8f54c6709 6
+  s_b6da50760aae44::t_faeeb4c74d045e 9-11,20-21,23-28,31-33,35-44,59-61,63-75,80,85,87-92,94,98-103,105-111,113-115,119,121-130,132-133,138-139,142,144-149,155-157,159-160,196-204,207-209,211-214,217-222,224
+  s_b6da50760aae44::t_b4926a6e6835c7 62,76-77,112,116,140,161-193
+  s_b6da50760aae44::t_0f14d0555853af 131
+src/credentials/migrate.ts
+  s_b6da50760aae44::t_af201b9228f8bf 2,21
+  s_b6da50760aae44::t_171eea3da197ef 1,3-5,7-10,14-18,22-44,46-67,69-71
+  s_b6da50760aae44::t_42203dc3ec0de0 45
+  s_b6da50760aae44::t_b4926a6e6835c7 68
+  s_b6da50760aae44::t_5ae64d6d8c9b9c 6,11-13,19-20
+src/commands/auth.ts
+  s_b6da50760aae44::t_a47470da00c16c 25,35-36,98,101-102,111-113,116,543,547,565,572-573
+  s_b6da50760aae44::t_171eea3da197ef 26,493-494,497-499,503
+  s_b6da50760aae44::t_ba74e8ac0a59e6 380-383,407,463-474
+  s_b6da50760aae44::t_c037c8f54c6709 301,313,502
+  s_b6da50760aae44::t_32dc84188358c6 27,94,409,448
+  s_b6da50760aae44::t_5cd017766df3ec 475-476,495,500,505-507
+docs/agent-guide.md
+  s_b6da50760aae44::t_71d0e007709c30 270,280-295
+  s_b6da50760aae44::t_733c17d7617a53 296
+src/install/default-steps.ts
+  s_b6da50760aae44::t_b4926a6e6835c7 135-136
+  s_b6da50760aae44::t_42203dc3ec0de0 26,133
+  s_b6da50760aae44::t_a6b8656f5c215d 28-29,52-54,74,112-113,115-121,123,126-132,134,137-139
+  s_b6da50760aae44::t_6b3fb795fe7fdb 140
+src/commands/capabilities.ts
+  s_b6da50760aae44::t_32319f24598916 153
+tests/credentials/write-safety.test.ts
+  s_b6da50760aae44::t_578d0e08aa257e 288,330
+  s_b6da50760aae44::t_cb036d8161f1af 7-9,164-245,271-287,296-314,331-342,344-354
+  s_b6da50760aae44::t_68387611fc3f3f 11,102-119
+  s_b6da50760aae44::t_730fadf68c657e 315-329
+  s_b6da50760aae44::t_1f6f386ed7c84d 18,151-153,160-161
+  s_b6da50760aae44::t_3297c3dd2ff600 1-6,10,12-17,19-101,120-150,154-159,162-163,289-295,343,355-366
+  s_b6da50760aae44::t_ee0301c74babce 246-270
+package.json
+  s_b6da50760aae44::t_71d0e007709c30 65
+tests/build/test-isolation.test.ts
+  s_b6da50760aae44::t_578d0e08aa257e 4-5
+  s_b6da50760aae44::t_f42ad395074d30 1-3,6-10
+README.md
+  s_b6da50760aae44::t_71d0e007709c30 355,381-385,393-407,499,603-605
+src/credentials/backends/macos.ts
+  s_b6da50760aae44::t_af201b9228f8bf 47
+  s_b6da50760aae44::t_42203dc3ec0de0 22,125-128
+  s_b6da50760aae44::t_9f9ce5f9cec587 23,69-71,116-118,120-123
+tests/commands/scan-login.test.ts
+  s_b6da50760aae44::t_a4667cb16c801d 51-53,56-63,65-69,71-72,74-87,89-96,98-112,114-119,1467,1481,1506-1507
+  s_b6da50760aae44::t_b2d993a0870182 64
+  s_b6da50760aae44::t_32dc84188358c6 22,346,1302
+  s_b6da50760aae44::t_32319f24598916 55,97,363-401
+  s_b6da50760aae44::t_d3e26e4c523570 402
+src/auth/scan-session.ts
+  s_b6da50760aae44::t_c037c8f54c6709 3,6-7,49,138
+tests/mcp/profile-events.test.ts
+  s_b6da50760aae44::t_1f6f386ed7c84d 17,105-129
+src/credentials/backends/file.ts
+  s_b6da50760aae44::t_bbb43d18013b98 36-39
+src/credentials/backends/windows.ts
+  s_b6da50760aae44::t_9f9ce5f9cec587 28,70-74,170-175,213-215,217-220
+  s_b6da50760aae44::t_af201b9228f8bf 145,162
+  s_b6da50760aae44::t_42203dc3ec0de0 27,222-225
+src/commands/reset.ts
+  s_b6da50760aae44::t_b4926a6e6835c7 227
+  s_b6da50760aae44::t_c037c8f54c6709 8
+  s_b6da50760aae44::t_262f2a0648c084 13,103-105,121-122,134-135,140,178,181,191,197-198,208-209,224-226
+src/index.ts
+  s_b6da50760aae44::t_32dc84188358c6 7-8,24,26
+  s_b6da50760aae44::t_d1b0e0a762a521 105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "caa78c6d39b9da8559b53d233c6bafd29f5e9a32",
+  "prompts": {},
+  "sessions": {
+    "s_b6da50760aae44": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278cf-2220-76e2-84ce-786e0b1516cf",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
