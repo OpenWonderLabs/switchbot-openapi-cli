@@ -32,7 +32,7 @@ import {
 import { browserLogin } from '../auth/browser-login.js';
 import type { ExchangeResult } from '../auth/token-exchange.js';
 import { verifyCredentials } from '../auth/verify.js';
-import { readCredentialScope } from '../credentials/scope.js';
+import { CredentialScopeChangedError, readCredentialScope } from '../credentials/scope.js';
 import { captureCredentialTarget, saveCredentialTarget, type CredentialTarget } from '../credentials/target.js';
 import { startLocalScanLogin } from '../auth/local-scan-login.js';
 import { startAgentScan } from '../auth/agent-scan-login.js';
@@ -90,8 +90,7 @@ async function promptSecret(question: string): Promise<string> {
 function loginError(error: unknown): never {
   exitWithError({
     code: 1, kind: 'runtime', message: error instanceof Error ? error.message : 'Login failed.',
-    ...(error instanceof CredentialSyncError && { extra: { state: 'saved_unsynced' } }),
-    ...(error instanceof CredentialMutationUncertainError && { extra: { state: 'verification_required' } }),
+    ...(error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError ? { extra: { state: error.state } } : {}),
   });
 }
 
@@ -334,8 +333,13 @@ After the user signs in, check --status and ask before --confirm. Use the same d
     .action(async () => {
       const profile = activeProfile();
       const store = await selectCredentialStore();
-      const blocked = store.name === 'file' && readCredentialScope(profile, true).requireKeychain;
-      const creds = blocked ? null : await store.get(profile);
+      let creds: CredentialBundle | null;
+      try {
+        const scope = readCredentialScope(profile, true);
+        creds = store.name === 'file' && scope.requireKeychain ? null : await store.get(profile);
+        const current = readCredentialScope(profile, true);
+        if (current.revision !== scope.revision || current.file !== scope.file) throw new CredentialScopeChangedError();
+      } catch (error) { loginError(error); }
       if (!creds) {
         if (isJsonMode()) {
           printJson({ profile, backend: store.name, present: false });
@@ -444,8 +448,7 @@ After the user signs in, check --status and ask before --confirm. Use the same d
       try {
         await deleteStoredCredentials(readCredentialScope(profile, true), store, profile);
       } catch (err) {
-        if (err instanceof CredentialSyncError) exitWithError({ code: 1, kind: 'runtime', message: err.message, extra: { state: 'deleted_unsynced' } });
-        if (err instanceof CredentialMutationUncertainError) loginError(err);
+        if (err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError) loginError(err);
         exitWithError({
           code: 1,
           kind: 'runtime',

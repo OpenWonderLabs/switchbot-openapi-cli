@@ -87,6 +87,21 @@ describe('makeCheckCredentials', () => {
     assert.equal(result.errorKey, 'doctor-check-failed');
   });
 
+  it('does not accept a present keychain pair while a credential change is pending', async () => {
+    const check = makeCheckCredentials(async (_cmd, args) => {
+      if (args[0] === 'doctor') {
+        const error = { code: 1, kind: 'runtime', message: 'Another credential change is in progress or incomplete.' };
+        throw Object.assign(new Error('doctor failed'), { stdout: JSON.stringify({ error }) });
+      }
+      return { stdout: JSON.stringify({ data: { present: true } }) };
+    });
+    const result = await check();
+    assert.equal(result.ok, false);
+    assert.equal(result.errorKey, 'doctor-check-failed');
+    assert.match(result.message, /switchbot doctor --section credentials/);
+    assert.doesNotMatch(result.message, /auth (qr|login|logout)/);
+  });
+
   it('returns ok:true when CLI missing but keychain succeeds', async () => {
     const check = makeCheckCredentials(execKeychainOk());
     assert.deepEqual(await check(), { ok: true });

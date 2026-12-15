@@ -27,7 +27,7 @@ vi.mock('node:fs', () => ({
     ...fsMock,
     readFileSync: (file: string, ...args: unknown[]) => {
       // Revision sidecars are absent in this mocked filesystem.
-      if (String(file).endsWith('/.credential-revision')) {
+      if (path.basename(String(file)) === '.credential-revision') {
         throw Object.assign(new Error('not found'), { code: 'ENOENT' });
       }
       return fsMock.readFileSync(file, ...args);

@@ -188,7 +188,7 @@ With --config, only the selected file and its local data are targeted, not the k
           const cleared = await commitCredentialChange(scope, 'deleted', () => {
             // Unlink the requested directory entry, never the target of a symlink.
             return removeItem(scope.sourceFile);
-          }, { preserveNative: true });
+          });
           recordCaches(scope.cacheDir, cleared);
           results.push({ ...target, status: cleared.result });
         } catch (err) {

@@ -5,7 +5,7 @@ import { formatError } from '../lib/error-messages.js';
 // Older CLIs may report a failed check as plain text, even with --json.
 function failureKey(message) {
   if (/\b(network|proxy|dns|timeout|timed? out|fetch failed|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH)\b/i.test(message)) {
-    return 'doctor-check-failed';
+    return 'inconclusive';
   }
   if (/\b(not logged in|no credentials?|credentials? (?:not configured|missing|required)|login required|missing (?:credentials?|token\/secret))\b/i.test(message)) {
     return 'auth-not-configured';
@@ -13,7 +13,7 @@ function failureKey(message) {
   if (/\b(401|unauthorized|authentication failed|invalid (?:token|secret|credentials?)|(?:token|credentials?) (?:invalid|expired)|expired token)\b/i.test(message)) {
     return 'credentials-invalid';
   }
-  return 'doctor-check-failed';
+  return 'inconclusive';
 }
 
 async function checkDoctor(exec) {
@@ -33,12 +33,14 @@ async function checkDoctor(exec) {
     return failureKey(stdout);
   }
   if (result?.error) {
-    return result.error.kind === 'auth' ? 'credentials-invalid' : 'doctor-check-failed';
+    // A runtime error can mean a pending credential change, even with both fields present.
+    if (result.error.kind === 'runtime') return 'doctor-check-failed';
+    return result.error.kind === 'auth' ? 'credentials-invalid' : 'inconclusive';
   }
   const checks = (result?.data ?? result)?.checks;
   const row = Array.isArray(checks) && checks.find(check => check?.name === 'credentials');
   if (row?.status === 'ok' || row?.status === 'warn') return null;
-  if (row?.status !== 'fail') return 'doctor-check-failed';
+  if (row?.status !== 'fail') return 'inconclusive';
   if (row.detail?.source === 'none') return 'auth-not-configured';
   return failureKey(row.detail?.message ?? row.detail);
 }
@@ -55,11 +57,11 @@ async function hasKeychainCredentials(exec) {
 
 export function makeCheckCredentials(exec) {
   return async function checkCredentials() {
-    const errorKey = await checkDoctor(exec);
+    let errorKey = await checkDoctor(exec);
     if (!errorKey) return { ok: true, source: 'doctor' };
-    // Presence can establish configuration, but cannot undo a rejection by SwitchBot.
-    if (errorKey === 'doctor-check-failed' && await hasKeychainCredentials(exec)) {
-      return { ok: true, source: 'keychain' };
+    if (errorKey === 'inconclusive') {
+      if (await hasKeychainCredentials(exec)) return { ok: true, source: 'keychain' };
+      errorKey = 'doctor-check-failed';
     }
     return { ok: false, errorKey, message: formatError(errorKey) };
   };

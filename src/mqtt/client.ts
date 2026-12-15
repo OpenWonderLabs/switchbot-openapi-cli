@@ -177,9 +177,10 @@ export class SwitchBotMqttClient {
   }
 
   subscribe(topic: string): void {
-    if (this.client && this.state === 'connected') {
-      this.client.subscribe(topic, (err) => {
-        if (err) {
+    const client = this.client;
+    if (client && this.state === 'connected') {
+      client.subscribe(topic, (err) => {
+        if (err && this.client === client) {
           console.error(`Failed to subscribe to ${topic}:`, err);
         }
       });
@@ -208,13 +209,14 @@ export class SwitchBotMqttClient {
     return this.state === 'connected' && this.client?.connected === true;
   }
 
-  async disconnect(): Promise<void> {
+  async disconnect(force = false): Promise<void> {
     const session = this.session;
     const client = this.client;
     this.client = null;
     session?.abort();
     if (client) {
-      await new Promise<void>(resolve => client.end(false, () => resolve()));
+      // A retired account must not wait for a pending SUBACK or a TLS handshake.
+      await new Promise<void>(resolve => client.end(force || !client.connected, () => resolve()));
     }
     if (this.session === session) this.setState('failed');
   }

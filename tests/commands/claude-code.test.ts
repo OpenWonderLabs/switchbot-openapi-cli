@@ -49,6 +49,12 @@ function baseChecks() {
 
 function mockSpawnOk() {
   spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+    if (cmd === 'switchbot' && args[0] === 'auth') {
+      const help = args[1] === 'qr'
+        ? { name: 'qr', options: [{ flags: '--no-wait' }, { flags: '--status [sessionId]' }] }
+        : { name: 'auth', subcommands: [{ name: 'login' }, { name: 'qr' }] };
+      return { status: 0, stdout: JSON.stringify(help), stderr: '' };
+    }
     if (cmd === 'npm' && args[0] === 'ping')  return { status: 0, stdout: '', stderr: '' };
     if (cmd === 'npm' && args[0] === 'list')  return {
       status: 0,
@@ -152,14 +158,15 @@ describe('claude-code setup — auth step', () => {
     expect(terminalLogin).not.toHaveBeenCalled();
   });
 
-  it('reports failed with --yes when credentials missing', async () => {
+  it('keeps QR and the clickable link but omits private chat when confirmation and cancellation are unavailable', async () => {
     tryLoadConfigMock.mockReturnValue(null);
     const res = await run();
     expect(res.exitCode).toBe(1);
-    expect(res.stdout.join(' ')).toMatch(/credentials-missing/i);
-    expect(res.stdout.join(' ')).toContain('switchbot auth qr');
-    expect(res.stdout.join(' ')).toContain('trusted private chat');
-    expect(res.stdout.join(' ')).toContain('--no-wait --json');
+    const output = res.stdout.join(' ');
+    expect(output).toMatch(/credentials-missing/i);
+    expect(output).toContain('switchbot auth qr');
+    expect(output).toContain('click the official sign-in link');
+    expect(output).not.toMatch(/auth login|trusted private chat|--no-wait/);
     expect(terminalLogin).not.toHaveBeenCalled();
   });
 

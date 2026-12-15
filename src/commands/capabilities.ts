@@ -140,6 +140,7 @@ const ACTION_LOCAL = meta(true, false, false, 'action', 'local', 20);
 const ACTION_REMOTE = meta(true, true, false, 'action', 'deviceDependent', 900);
 const ACTION_REMOTE_WITH_KEY = meta(true, true, true, 'action', 'deviceDependent', 900);
 const DESTRUCTIVE_LOCAL = meta(true, false, false, 'destructive', 'local', 20);
+const CREDENTIAL_RECOVERY = meta(true, true, false, 'destructive', 'local', 500);
 const DESTRUCTIVE_REMOTE = meta(true, true, false, 'destructive', 'deviceDependent', 1200);
 const READ_NONE = meta(false, false, false, 'read', 'none', 50);
 
@@ -150,7 +151,7 @@ export const COMMAND_META: Record<string, CommandMeta> = {
   'auth keychain set': DESTRUCTIVE_LOCAL,
   'auth keychain delete': DESTRUCTIVE_LOCAL,
   'auth keychain migrate': DESTRUCTIVE_LOCAL,
-  'auth keychain recover': DESTRUCTIVE_LOCAL,
+  'auth keychain recover': CREDENTIAL_RECOVERY,
   'auth login': DESTRUCTIVE_LOCAL,
   'auth qr': DESTRUCTIVE_LOCAL,
   'cache show': READ_LOCAL,
@@ -163,6 +164,7 @@ export const COMMAND_META: Record<string, CommandMeta> = {
   'catalog refresh': ACTION_LOCAL,
   'completion': READ_LOCAL,
   'config set-token': DESTRUCTIVE_LOCAL,
+  'config recover': CREDENTIAL_RECOVERY,
   'config show': READ_LOCAL,
   'config list-profiles': READ_LOCAL,
   'config agent-profile': ACTION_LOCAL,

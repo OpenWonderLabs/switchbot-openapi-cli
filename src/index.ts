@@ -21,7 +21,7 @@ const program = buildProgram();
 program.hook('preAction', async (_, command) => {
   // Repair must be able to run even if reading the revision itself fails.
   if (command.parent?.name() === 'cache' && command.name() === 'clear') return;
-  if (command.parent?.name() === 'keychain' && command.name() === 'recover') return;
+  if (command.name() === 'recover' && (command.parent?.name() === 'keychain' || command.parent?.name() === 'config')) return;
   try {
     if (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) readCredentialScope();
     await primeCredentials(getActiveProfile() ?? 'default');

@@ -210,7 +210,7 @@ describe('primeCredentials', () => {
     expect(tryLoadConfig()).toBeNull();
   });
 
-  it('keeps offline commands and credential repair available when the replacement keychain is unavailable', () => {
+  it('permits offline use and file repair without silently switching a protected profile to that file', async () => {
     saveConfig('account-A', 'secret-A');
     publishCredentialRevision(readCredentialScope(), true);
     const offline = spawnSync(process.execPath, ['--import', 'tsx', 'src/index.ts', '--json', 'catalog', 'show', 'Bot'], {
@@ -222,7 +222,15 @@ describe('primeCredentials', () => {
     expect(JSON.parse(offline.stdout)).toMatchObject({ schemaVersion: expect.any(String), data: expect.anything() });
 
     changeAccount();
+    selectMock.mockResolvedValue(createFileBackend());
+    await expect(primeCredentials('default')).rejects.toThrow(/keychain/i);
+    expect(loadConfig).toThrow(/keychain/i);
+    process.argv.push('--config', path.join(home, '.switchbot', 'config.json'));
     expect(loadConfig().token).toBe('account-B');
+    process.argv = ['node', 'switchbot'];
+    selectMock.mockResolvedValue({ name: 'keychain', get: async () => ({ token: 'account-A', secret: 'secret-A' }) });
+    await primeCredentials('default');
+    expect(loadConfig().token).toBe('account-A');
   });
 
   it('does not wait for a stalled keychain when complete env credentials are present', async () => {

@@ -11,9 +11,10 @@ export function configPathHint(): string {
   return getConfigPath() ? 'Set SWITCHBOT_CONFIG to your original --config path first. ' : '';
 }
 
-export function signInHint(): string {
+export function signInHint(includeAgent = true): string {
   const command = `${credentialCommand()} auth qr`;
-  return `${configPathHint()}In a private terminal, run \`${command}\`. Scan with the SwitchBot App or click the official sign-in link below the countdown. ` +
-    `In a trusted private chat, ask your agent to sign in. It can run \`${command} --no-wait --json\` and show the QR code and official link directly. ` +
+  const terminal = `${configPathHint()}In a private terminal, run \`${command}\`. Scan with the SwitchBot App or click the official sign-in link below the countdown.`;
+  if (!includeAgent) return terminal;
+  return `${terminal} In a trusted private chat, ask your agent to sign in. It can run \`${command} --no-wait --json\` and show the QR code and official link directly. ` +
     'Never display them in a group, public or shared chat. Confirm before saving credentials.';
 }

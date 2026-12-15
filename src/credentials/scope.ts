@@ -86,7 +86,19 @@ export function readCredentialRevision(stateDir: string): string {
   return revision;
 }
 
-type PendingRevision = { revision: string; state: 'verification_required' | 'committed'; store?: string; profile?: string };
+type PendingRevision = {
+  revision: string;
+  state: 'verification_required' | 'committed';
+  store?: string;
+  profile?: string;
+  scopeId?: string;
+  deleted?: boolean;
+};
+
+/** Profile and --config aliases can share a marker but never a cache. */
+export function recoveryScopeId(destination: CredentialDestination): string {
+  return hash(`${destination.cacheDir}\0${destination.file}`);
+}
 const revisionPattern = /^(keychain:)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 export function readPendingRevision(stateDir: string): PendingRevision | undefined {
@@ -100,7 +112,11 @@ export function readPendingRevision(stateDir: string): PendingRevision | undefin
     const pending = revisionPattern.test(raw)
       ? { revision: raw, state: 'verification_required' }
       : JSON.parse(raw);
-    if (!revisionPattern.test(pending?.revision) || !['verification_required', 'committed'].includes(pending?.state)) throw new Error();
+    if (!revisionPattern.test(pending?.revision) || !['verification_required', 'committed'].includes(pending?.state) ||
+        (pending.scopeId !== undefined && (typeof pending.scopeId !== 'string' || !/^[a-f0-9]{64}$/.test(pending.scopeId))) ||
+        (pending.profile !== undefined && (typeof pending.profile !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(pending.profile))) ||
+        (pending.store !== undefined && !['keychain', 'credman', 'secret-service', 'file'].includes(pending.store)) ||
+        (pending.deleted !== undefined && typeof pending.deleted !== 'boolean')) throw new Error();
     return pending;
   } catch {
     throw new CredentialStateError('Invalid or unreadable pending credential revision. Verify the account and permissions before continuing.');
@@ -155,7 +171,7 @@ function writePendingRevision(stateDir: string, pending: PendingRevision): void 
   }
 }
 
-export function stageCredentialRevision(stateDir: string, requireKeychain: boolean, owner: { store?: string; profile?: string } = {}): string {
+export function stageCredentialRevision(stateDir: string, requireKeychain: boolean, owner: Omit<PendingRevision, 'revision' | 'state'> = {}): string {
   const id = randomUUID();
   const revision = requireKeychain ? `keychain:${id}` : id;
   writePendingRevision(stateDir, { ...owner, revision, state: 'verification_required' });
@@ -191,7 +207,7 @@ export function publishPendingRevision(stateDir: string): string {
 export function publishCredentialRevision(scope: CredentialScope, requireKeychain = false): string {
   const dir = requireKeychain && !scope.explicit ? scope.cacheDir : scope.stateDir;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  stageCredentialRevision(dir, requireKeychain);
+  stageCredentialRevision(dir, requireKeychain, { scopeId: recoveryScopeId(scope) });
   markCredentialCommitted(dir);
   publishPendingRevision(dir);
   return destinationRevision(scope);

@@ -8,6 +8,8 @@ import { printJson, isJsonMode, exitWithError } from '../utils/output.js';
 import { getEffectiveCatalog } from '../devices/catalog.js';
 import { configFilePath, listProfiles, readProfileMeta, tryLoadConfig } from '../config.js';
 import { readCredentialScope } from '../credentials/scope.js';
+import { loadMqttAccount } from '../mqtt/account.js';
+import { SwitchBotMqttClient } from '../mqtt/client.js';
 import { describeCache, resetListCache, loadCache } from '../devices/cache.js';
 import { DAILY_QUOTA, todayUsage } from '../utils/quota.js';
 import { AGENT_BOOTSTRAP_SCHEMA_VERSION } from './agent-bootstrap.js';
@@ -845,11 +847,8 @@ async function checkMqttProbe(): Promise<Check> {
   // Does not subscribe — just connects + disconnects to verify the
   // credential + TLS handshake works end-to-end. Hard 5s timeout so
   // a misbehaving broker never wedges the doctor command.
-  const { fetchMqttCredential } = await import('../mqtt/credential.js');
-  const { SwitchBotMqttClient } = await import('../mqtt/client.js');
-
-  const creds = tryLoadConfig();
-  if (!creds) {
+  const account = loadMqttAccount();
+  if (!account) {
     return {
       name: 'mqtt',
       status: 'warn',
@@ -857,25 +856,35 @@ async function checkMqttProbe(): Promise<Check> {
     };
   }
 
-  const deadline = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error('probe timeout after 5000ms')), 5000),
-  );
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('probe timeout after 5000ms')), 5000);
+  });
   try {
-    const cred = await Promise.race([fetchMqttCredential(creds.token, creds.secret), deadline]);
+    const cred = await Promise.race([account.provision(), deadline]);
+    account.assertCurrent();
     const client = new SwitchBotMqttClient(cred);
-    await Promise.race([client.connect(), deadline]);
-    await client.disconnect();
+    const disconnect = account.monitor(client);
+    try {
+      await Promise.race([client.connect(), deadline]);
+    } finally {
+      await disconnect();
+    }
+    account.assertCurrent();
     return {
       name: 'mqtt',
       status: 'ok',
       detail: { probe: 'connected', brokerUrl: cred.brokerUrl, region: cred.region },
     };
   } catch (err) {
+    account.assertCurrent();
     return {
       name: 'mqtt',
       status: 'warn',
       detail: { probe: 'failed', reason: err instanceof Error ? err.message : String(err) },
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

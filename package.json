@@ -62,7 +62,7 @@
     "smoke:keychain": "node --import tsx scripts/smoke-keychain.mjs",
     "test": "vitest run",
     "test:interface-contracts": "node scripts/test-interface-contracts.mjs",
-    "test:account-lifecycle": "vitest run tests/credentials tests/install tests/commands/scan-login.test.ts tests/auth/scan-session.test.ts tests/commands/credential-diagnostics.test.ts tests/commands/reset.test.ts tests/mcp/profile-events.test.ts tests/devices/cache-scoping.test.ts tests/devices/account-cache-lifecycle.test.ts tests/lib/idempotency.test.ts tests/lib/request-context.test.ts tests/commands/auth.test.ts tests/commands/config.test.ts tests/commands/mcp-profile-http.test.ts tests/commands/mcp-safety-lifecycle.test.ts",
+    "test:account-lifecycle": "vitest run tests/credentials tests/install tests/commands/scan-login.test.ts tests/auth/scan-session.test.ts tests/commands/credential-diagnostics.test.ts tests/commands/cache.test.ts tests/commands/reset.test.ts tests/commands/mqtt-account.test.ts tests/mcp/profile-events.test.ts tests/devices/cache-scoping.test.ts tests/devices/account-cache-lifecycle.test.ts tests/lib/idempotency.test.ts tests/lib/request-context.test.ts tests/commands/auth.test.ts tests/commands/config.test.ts tests/commands/mcp-profile-http.test.ts tests/commands/mcp-safety-lifecycle.test.ts",
     "test:workspaces": "npm test --workspaces --if-present",
     "test:all": "npm test && npm run test:workspaces",
     "test:watch": "vitest",

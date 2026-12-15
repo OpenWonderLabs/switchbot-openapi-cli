@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { registerAuthCommand } from '../../src/commands/auth.js';
+import { registerConfigCommand } from '../../src/commands/config.js';
+import { registerCacheCommand } from '../../src/commands/cache.js';
+import { loadConfig, tryLoadConfig } from '../../src/config.js';
 import { registerResetCommand } from '../../src/commands/reset.js';
 import { commitCredentialChange, deleteStoredCredentials, recoverCredentialChange, recoverNativeCredentialChange } from '../../src/credentials/change.js';
 import { captureCredentialTarget, saveCredentialTarget } from '../../src/credentials/target.js';
@@ -72,6 +75,137 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+// Simulate losing the process after the config rename but before the second
+// pending-marker rename. The first durable marker must survive the failure.
+async function interruptFileSave(flags: string[]) {
+  const rename = fs.renameSync;
+  let markers = 0;
+  const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (String(to).endsWith('.credential-pending') && ++markers === 2) throw new Error('fixture disk full');
+    rename(from, to);
+  });
+  try {
+    const result = await runCli(registerConfigCommand, [...flags, 'config', 'set-token', next.token, next.secret, '--json']);
+    expect(markers).toBe(2);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout.join('')).error).toMatchObject({
+      state: 'verification_required', message: expect.stringContaining('config recover'),
+    });
+  } finally { spy.mockRestore(); }
+}
+
+describe('interrupted credential recovery', () => {
+  it('explains how to use a newly saved file without dropping native protection', async () => {
+    publishCredentialRevision(readCredentialScope(), true);
+    const result = await runCli(registerConfigCommand, ['config', 'set-token', next.token, next.secret]);
+    expect(result.exitCode).toBeNull();
+    expect(result.stderr.join('')).toMatch(/still requires the OS keychain.*--config/);
+    expect(readCredentialScope().requireKeychain).toBe(true);
+    expect(JSON.parse(fs.readFileSync(profileFilePath('default'), 'utf8'))).toMatchObject(next);
+  });
+
+  it.each(['explicit', 'profile'])('verifies the %s file under lock and publishes only for the original cache', async mode => {
+    const file = profileFilePath('default');
+    const explicit = ['--config', file];
+    const profile = ['--profile', 'default'];
+    const flags = mode === 'explicit' ? explicit : profile;
+    const alias = mode === 'explicit' ? profile : explicit;
+    publishCredentialRevision(readCredentialScope(), true);
+    const before = readCredentialScope();
+    await interruptFileSave(flags);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject(next);
+    __resetPrimedCredentials();
+    process.argv = ['node', 'switchbot', ...explicit];
+    expect(loadConfig).toThrow(/incomplete/);
+    expect(tryLoadConfig).toThrow(/incomplete/);
+    const clear = await runCli(registerCacheCommand, [...flags, 'cache', 'clear', '--json']);
+    expect(clear.exitCode).toBe(1);
+    expect(JSON.parse(clear.stdout[0]).error.state).toBe('verification_required');
+    expect((await runCli(registerAuthCommand, ['auth', 'keychain', 'recover', '--json'])).exitCode).toBe(1);
+    expect((await runCli(registerConfigCommand, [...alias, 'config', 'recover', '--json'])).exitCode).toBe(1);
+    expect(boundary.verify).not.toHaveBeenCalled();
+    boundary.verify.mockImplementationOnce(async () => {
+      expect(() => recoverCredentialChange()).toThrow(/in progress/);
+      return { ok: true };
+    });
+    const recovered = await runCli(registerConfigCommand, [...flags, 'config', 'recover', '--json']);
+    expect(recovered.exitCode).toBeNull();
+    expect(JSON.parse(recovered.stdout[0]).data).toEqual({ recovered: true });
+    expect(recovered.stdout.join('')).not.toContain(home);
+    expect(boundary.verify).toHaveBeenCalledWith(next);
+    expect(loadConfig().token).toBe(next.token);
+    const current = readCredentialScope('default', true);
+    expect(current.requireKeychain).toBe(true);
+    expect(current.revision).not.toBe(before.revision);
+    expect((await runCli(registerConfigCommand, [...flags, 'config', 'recover'])).stdout.join('')).toMatch(/no .*file.*needs recovery/i);
+    expect(boundary.verify).toHaveBeenCalledOnce();
+  });
+
+  it('blocks partial, invalid, rejected and concurrently changed files; accepts verified absence', async () => {
+    const file = path.join(home, 'portable.json');
+    const flags = ['--config', file];
+    await interruptFileSave(flags);
+    const recover = () => runCli(registerConfigCommand, [...flags, 'config', 'recover', '--json']);
+    for (const data of [{ token: next.token }, { secret: next.secret }, { token: '', secret: '' }, { unrelated: true }]) {
+      write(file, data);
+      const failure = await recover();
+      expect(failure.exitCode).toBe(1);
+      expect(JSON.parse(failure.stdout[0]).error.state).toBe('verification_required');
+    }
+    expect(boundary.verify).not.toHaveBeenCalled();
+    write(file, next);
+    boundary.verify.mockResolvedValueOnce({ ok: false });
+    expect((await recover()).exitCode).toBe(1);
+    boundary.verify.mockImplementationOnce(async () => { write(file, old); return { ok: true }; });
+    expect((await recover()).exitCode).toBe(1);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(old);
+    fs.unlinkSync(file);
+    const result = await runCli(registerConfigCommand, [...flags, 'config', 'recover']);
+    expect(result.exitCode).toBeNull();
+    expect(result.stdout.join('')).toMatch(/verified.*restart/i);
+    expect(boundary.verify).toHaveBeenCalledTimes(2);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('does not offer a pending native account to plugins and reports synchronization or no recovery', async () => {
+    store.delete.mockImplementation(async () => { fields.token = null; throw new Error('second field failed'); });
+    await expect(deleteStoredCredentials(readCredentialScope(), store, 'default')).rejects.toThrow(/verification/);
+    fields = { ...next };
+    const lookup = await runCli(registerAuthCommand, ['auth', 'keychain', 'get', '--json']);
+    expect(lookup.exitCode).toBe(1);
+    expect(JSON.parse(lookup.stdout[0]).error.message).toMatch(/incomplete/);
+    expect(store.get).not.toHaveBeenCalled();
+    const recover = () => runCli(registerAuthCommand, ['auth', 'keychain', 'recover']);
+    expect((await recover()).stdout.join('')).toMatch(/verified and synchronized.*restart/i);
+    expect((await recover()).stdout.join('')).toMatch(/no native credential change needs recovery/i);
+    expect(boundary.verify).toHaveBeenCalledOnce();
+    const success = await runCli(registerAuthCommand, ['auth', 'keychain', 'get', '--json']);
+    expect(JSON.parse(success.stdout[0]).data.present).toBe(true);
+  });
+
+  it('reports deletion, not a save, when native verification succeeds but the cache stays busy', async () => {
+    const scope = readCredentialScope();
+    store.delete.mockImplementation(async () => { fields = { token: null, secret: null }; throw new Error('lost result'); });
+    await expect(deleteStoredCredentials(scope, store, 'default')).rejects.toThrow(/verification/);
+    const cache = path.join(scope.cacheDir, 'status.json');
+    write(cache, { fixture: true });
+    const unlink = fs.unlinkSync;
+    const spy = vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
+      if (file === cache) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      unlink(file);
+    });
+    const clear = () => runCli(registerCacheCommand, ['cache', 'clear', '--json']);
+    for (const result of [await runCli(registerAuthCommand, ['auth', 'keychain', 'recover', '--json']), await clear()]) {
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout[0]).error).toMatchObject({ state: 'deleted_unsynced', message: expect.stringMatching(/credentials deleted/i) });
+    }
+    spy.mockRestore();
+    expect(JSON.parse((await clear()).stdout[0]).data.credentialsSynchronized).toBe(true);
+    expect(fs.existsSync(cache)).toBe(false);
+    expect(boundary.verify).not.toHaveBeenCalled();
+  });
 });
 
 describe('credential write ownership regressions', () => {

@@ -52,6 +52,15 @@ vi.mock('../../src/config.js', async (importOriginal) => {
   return { ...actual, tryLoadConfig: tryLoadConfigMock };
 });
 
+function mockQrHelp() {
+  spawnSyncRepairMock
+    .mockReturnValueOnce({ status: 0, stdout: JSON.stringify({ data: { name: 'auth', subcommands: [{ name: 'login' }, { name: 'qr' }] } }) })
+    .mockReturnValueOnce({ status: 0, stdout: JSON.stringify({ data: {
+      name: 'qr',
+      options: ['--no-wait', '--status [sessionId]', '--confirm <sessionId>', '--cancel <sessionId>'].map(flags => ({ flags })),
+    } }) });
+}
+
 function makeBaseChecks() {
   return [
     { name: 'node',        status: 'ok' as const, detail: 'Node 22.x' },
@@ -262,6 +271,7 @@ describe('Codex QR authentication', () => {
     { args: [], pipe: 2 },
   ])('does not sign in with $args or a redirected stream ($pipe)', async ({ args, pipe }) => {
     if (pipe >= 0) Object.defineProperty(streams[pipe], 'isTTY', { configurable: true, value: false });
+    mockQrHelp();
     const config = path.join(home, 'account.json');
     const { exitCode, stdout, stderr } = await run('setup', '--config', config, ...args);
     expect(exitCode).toBe(1);
@@ -274,7 +284,60 @@ describe('Codex QR authentication', () => {
     expect(output).toContain('SWITCHBOT_CONFIG');
     expect(output).not.toContain(config);
     expect(terminalLogin).not.toHaveBeenCalled();
-    expect(spawnSyncRepairMock).not.toHaveBeenCalled();
+    expect(spawnSyncRepairMock.mock.calls.map(([cmd, args]) => [cmd, ...args])).toEqual([
+      ['switchbot', 'auth', '--help', '--json'],
+      ['switchbot', 'auth', 'qr', '--help', '--json'],
+    ]);
+  });
+
+  it.each(['setup', 'repair'] as const)('%s recommends scoped browser login when npx shadows a legacy CLI', async command => {
+    const installed = path.join(home, 'bin');
+    const temporary = path.join(home, '_npx', 'abc', 'node_modules', '.bin');
+    vi.stubEnv('PATH', [temporary, installed].join(path.delimiter));
+    vi.stubEnv('npm_command', 'exec');
+    spawnSyncRepairMock.mockImplementation((_cmd, _args, { env }) => {
+      const name = env.PATH === installed ? 'login' : 'qr';
+      return { status: 0, stdout: JSON.stringify({ name: 'auth', subcommands: [{ name }] }) };
+    });
+
+    const { exitCode, stdout } = await run(command, '--profile', 'work', '--json');
+    expect(exitCode).toBe(1);
+    const step = command === 'setup' ? 'auth' : 're-auth';
+    const outcome = JSON.parse(stdout.join('')).data.outcomes.find((o: { step: string }) => o.step === step);
+    const { reason, hint } = JSON.parse(outcome.message);
+    expect(reason).toBe('credentials-missing');
+    expect(hint).toContain('switchbot --profile work auth login');
+    expect(hint).toContain('private terminal');
+    expect(hint).not.toMatch(/auth qr|--no-wait/);
+    expect(terminalLogin).not.toHaveBeenCalled();
+    expect(spawnSyncRepairMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { status: 0, stdout: 'private broken output' },
+    { status: 1, stdout: '{"subcommands":[{"name":"login"}]}', stderr: 'private diagnostic' },
+  ])('recommends an upgrade without guessing or exposing unreadable help (exit $status)', async probe => {
+    spawnSyncRepairMock.mockReturnValue(probe);
+    const { exitCode, stdout, stderr } = await run('repair', '--yes');
+    expect(exitCode).toBe(1);
+    const output = [...stdout, ...stderr].join(' ');
+    expect(output).toContain('npm install -g @switchbot/openapi-cli@latest');
+    expect(output).toContain('switchbot auth --help');
+    expect(output).not.toMatch(/auth qr|auth login|--no-wait|private broken output|private diagnostic/);
+    expect(terminalLogin).not.toHaveBeenCalled();
+  });
+
+  it('requires an upgrade rather than risking a legacy login to the wrong config destination', async () => {
+    spawnSyncRepairMock.mockReturnValue({ status: 0, stdout: '{"subcommands":[{"name":"login"}]}' });
+    const config = path.join(home, 'private.json');
+    const { exitCode, stdout, stderr } = await run('repair', '--config', config, '--profile', 'ignored', '--yes');
+    expect(exitCode).toBe(1);
+    const output = [...stdout, ...stderr].join(' ');
+    expect(output).toContain('npm install -g @switchbot/openapi-cli@latest');
+    expect(output).toContain('switchbot --config "$SWITCHBOT_CONFIG" auth --help');
+    expect(output).not.toMatch(/auth qr|auth login|--no-wait|--profile ignored/);
+    expect(output).not.toContain(config);
+    expect(terminalLogin).not.toHaveBeenCalled();
   });
 
   it('does not start a second login when a credential change is already pending', async () => {
@@ -866,6 +929,7 @@ describe('switchbot codex setup', () => {
     });
     // credentials missing
     tryLoadConfigMock.mockReturnValue(null);
+    mockQrHelp();
     // doctor-verify still runs (4 base + 3 codex)
     runDoctorChecksMock.mockResolvedValueOnce(makeBaseChecks());
     checkCodexCliMock.mockReturnValue({ name: 'codex-cli', status: 'ok', detail: 'ok' });

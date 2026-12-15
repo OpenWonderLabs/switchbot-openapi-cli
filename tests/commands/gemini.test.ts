@@ -2,6 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runCli } from '../helpers/cli.js';
 import { registerGeminiCommand } from '../../src/commands/gemini.js';
 
+const spawnSyncMock = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  spawnSync: spawnSyncMock,
+}));
+
 const terminalLogin = vi.hoisted(() => vi.fn());
 vi.mock('../../src/auth/terminal-scan-login.js', () => ({ runTerminalScanLogin: terminalLogin }));
 const tryLoadConfig = vi.hoisted(() => vi.fn());
@@ -67,10 +73,16 @@ describe('gemini setup credentials', () => {
   beforeEach(() => {
     tryLoadConfig.mockReset();
     terminalLogin.mockReset();
+    spawnSyncMock.mockReset();
   });
 
   it('does not start sign-in or disclose the config path in machine-readable output', async () => {
     tryLoadConfig.mockReturnValue(null);
+    spawnSyncMock
+      .mockReturnValueOnce({ status: 0, stdout: '{"name":"auth","subcommands":[{"name":"qr"}]}' })
+      .mockReturnValueOnce({ status: 0, stdout: JSON.stringify({
+        name: 'qr', options: ['--no-wait', '--status [sessionId]', '--confirm <sessionId>', '--cancel <sessionId>'].map(flags => ({ flags })),
+      }) });
     const result = await runCli(registerGeminiCommand, [
       'gemini', 'setup', '--config', '/private/account.json', '--json', '--skip', 'check-network,install-switchbot-cli',
     ]);
@@ -89,6 +101,7 @@ describe('gemini setup credentials', () => {
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout.join('')).data.alreadyConfigured).toBe(true);
     expect(terminalLogin).not.toHaveBeenCalled();
+    expect(spawnSyncMock).not.toHaveBeenCalled();
   });
 });
 

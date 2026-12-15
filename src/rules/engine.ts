@@ -405,6 +405,8 @@ export interface RulesEngineOptions {
   mqttClient: SwitchBotMqttClient;
   /** Credential exposed so we know the default shadow topic to subscribe to. */
   mqttCredential: MqttCredential;
+  /** A queued trigger or awaited condition must not dispatch under a replacement account. */
+  isAccountCurrent?: () => boolean;
   /** Optional HTTP client for executeCommand — omit in tests. */
   httpClient?: AxiosInstance;
   /** When true, treat every rule as dry_run regardless of policy. */
@@ -526,6 +528,7 @@ export class RulesEngine {
     }
 
     if (this.rules.some((r) => isMqttTrigger(r.when))) {
+      if (this.opts.isAccountCurrent?.() === false) return;
       const topic = this.opts.mqttCredential.topics.status;
       this.opts.mqttClient.subscribe(topic);
       this.unsubscribeMessage = this.opts.mqttClient.onMessage((_topic, payload) => {
@@ -778,7 +781,10 @@ export class RulesEngine {
    * promise lets awaited callsites (ingestMqttForTest) observe completion.
    */
   private enqueue(task: () => Promise<void>): Promise<void> {
-    const next = this.pendingChain.then(() => task().catch(() => undefined));
+    const next = this.pendingChain.then(() => {
+      if (this.opts.isAccountCurrent?.() === false) return;
+      return task().catch(() => undefined);
+    });
     this.pendingChain = next;
     return next;
   }
@@ -813,6 +819,7 @@ export class RulesEngine {
         : undefined;
       if (!matchesMqttTrigger(rule.when, event, resolvedFilter)) continue;
       await this.dispatchRule(rule, event);
+      if (this.opts.isAccountCurrent?.() === false) return;
       if (this.opts.maxFirings !== undefined && this.stats.eventsProcessed >= 0 && this.firesTotal() >= this.opts.maxFirings) {
         await this.stop();
         return;
@@ -876,6 +883,7 @@ export class RulesEngine {
       globalLlmMaxCallsPerHour: this.opts.automation?.llm_budget?.max_calls_per_hour,
       eventWindowFetcher: this.opts.eventWindowFetcher ?? this.eventWindowFetcher,
     });
+    if (this.opts.isAccountCurrent?.() === false) return;
     if (!cond.matched) {
       // If conditions are not met, the trigger is no longer "continuously stable" —
       // reset the hysteresis clock so intermittent satisfaction never accumulates.
@@ -1037,6 +1045,7 @@ export class RulesEngine {
     let fired = false;
     let allDry = true;
     for (const action of rule.then) {
+      if (this.opts.isAccountCurrent?.() === false) return;
       let result: { ok: boolean; error?: string; blocked?: boolean; dryRun?: boolean; deviceId?: string };
       if (isNotifyAction(action)) {
         const nr = await executeNotifyAction(action, {

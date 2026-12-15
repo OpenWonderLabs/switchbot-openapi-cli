@@ -8,7 +8,8 @@ import { stringArg } from '../utils/arg-parsers.js';
 import { intArg } from '../utils/arg-parsers.js';
 import { saveConfig, showConfig, getConfigSummary, listProfiles, readProfileMeta } from '../config.js';
 import { isJsonMode, printJson, exitWithError } from '../utils/output.js';
-import { commitCredentialChange, CredentialSyncError } from '../credentials/change.js';
+import { commitCredentialChange, CredentialMutationUncertainError, CredentialSyncError, recoverFileCredentialChange } from '../credentials/change.js';
+import { verifyCredentials } from '../auth/verify.js';
 import { readCredentialScope } from '../credentials/scope.js';
 import chalk from 'chalk';
 
@@ -131,6 +132,13 @@ export function readCredentialsFile(filePath: string): { token: string; secret: 
     throw new Error(`credential file ${filePath} must contain two lines: token, then secret`);
   }
   return { token: lines[0].trim(), secret: lines[1].trim() };
+}
+
+function fileCredentialError(error: unknown): never {
+  exitWithError({
+    code: 1, kind: 'runtime', message: error instanceof Error ? error.message : 'Credential file operation failed.',
+    ...(error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError ? { extra: { state: error.state } } : {}),
+  });
 }
 
 export function registerConfigCommand(program: Command): void {
@@ -265,8 +273,11 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
         });
       }
 
+      let guarded: boolean;
       try {
-        await commitCredentialChange(readCredentialScope(), 'file', () => saveConfig(token, secret, {
+        const scope = readCredentialScope();
+        guarded = scope.requireKeychain;
+        await commitCredentialChange(scope, 'file', () => saveConfig(token, secret, {
           label: options.label,
           description: options.description,
           limits: options.dailyCap ? { dailyCap: Number.parseInt(options.dailyCap, 10) } : undefined,
@@ -274,16 +285,16 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
             ? { flags: options.defaultFlags.split(',').map(s => s.trim()).filter(Boolean) }
             : undefined,
         }));
-      } catch (error) {
-        exitWithError({
-          code: 1, kind: 'runtime', message: error instanceof Error ? error.message : 'Failed to save credentials.',
-          ...(error instanceof CredentialSyncError && { extra: { state: 'saved_unsynced' } }),
-        });
-      }
+      } catch (error) { fileCredentialError(error); }
+      const notice = 'This profile still requires the OS keychain. To use the file instead, select it explicitly with --config.';
       if (isJsonMode()) {
-        printJson({ ok: true, message: 'credentials saved' });
+        printJson({ ok: true, message: 'credentials saved', ...(guarded && { hint: notice }) });
       } else {
         console.log(chalk.green('✓ Credentials saved'));
+        if (guarded) {
+          console.error(notice);
+          return;
+        }
         // Keychain-first hint: proactively suggest storing in OS keychain when
         // the user is on a supported platform and saved to file (default path).
         try {
@@ -305,6 +316,18 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
           // Keychain probe failed — silently skip the tip
         }
       }
+    });
+
+  config
+    .command('recover')
+    .description('Verify an interrupted file credential change using the original --profile or --config')
+    .action(async () => {
+      let recovered: boolean;
+      try {
+        recovered = await recoverFileCredentialChange(async credentials => (await verifyCredentials(credentials)).ok);
+      } catch (error) { fileCredentialError(error); }
+      if (isJsonMode()) printJson({ recovered });
+      else console.log(recovered ? 'Credential file verified and synchronized. Restart affected clients.' : 'No credential file change needs recovery.');
     });
 
   config

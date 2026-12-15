@@ -1,7 +1,7 @@
 import { Command } from 'commander';
 import { enumArg } from '../utils/arg-parsers.js';
-import { recoverCredentialChange } from '../credentials/change.js';
-import { printJson, isJsonMode, handleError, UsageError } from '../utils/output.js';
+import { CredentialMutationUncertainError, CredentialSyncError, recoverCredentialChange } from '../credentials/change.js';
+import { exitWithError, printJson, isJsonMode, handleError, UsageError } from '../utils/output.js';
 import {
   clearCache,
   clearStatusCache,
@@ -133,6 +133,9 @@ touch does not invalidate; use 'cache clear' to force a refresh.
         console.log(`Cleared: ${cleared.join(', ')}`);
         if (synchronized) console.log('Credential refresh completed. Restart affected processes and verify the account.');
       } catch (error) {
+        if (error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError) {
+          exitWithError({ code: 1, kind: 'runtime', message: error.message, extra: { state: error.state } });
+        }
         handleError(error);
       }
     });

@@ -22,22 +22,54 @@ describe.each([
   ['linux', createLinuxBackend, 1], ['macos', createMacOsBackend, 44], ['windows', createWindowsBackend, 2],
 ] as const)('%s strict field reads (mock helper)', (platform, create, missing) => {
   const encode = (text: string) => platform === 'windows' ? Buffer.from(text).toString('base64') : text;
-  it('distinguishes a present token from a missing secret', async () => {
-    spawn.mockImplementationOnce(() => reply(0, encode('fixture-token'))).mockImplementationOnce(() => reply(missing));
-    expect(await create().read('work')).toEqual({ token: 'fixture-token', secret: null });
+  const unreadable = Symbol('unreadable');
+  type Outcome = string | null | typeof unreadable;
+
+  // Route by the actual lookup, not call order: reading the token twice must
+  // not simulate a successful secret read. Record any mutation separately.
+  function mockFields(fields: { token: Outcome; secret: Outcome }) {
+    const calls: string[] = [];
+    spawn.mockImplementation((command, args, options) => {
+      let account: string | undefined;
+      if (command === 'secret-tool' && args[0] === 'lookup') account = args[args.indexOf('account') + 1];
+      if (command === 'security' && args[0] === 'find-generic-password') account = args[args.indexOf('-a') + 1];
+      if (command === 'powershell.exe' && Buffer.from(args.at(-1), 'base64').toString('utf16le').includes('::CredReadW($target')) {
+        account = options.env.SWITCHBOT_CRED_TARGET.replace(/^com\.openclaw\.switchbot:/, '');
+      }
+      if (account !== 'work:token' && account !== 'work:secret') {
+        calls.push('unexpected helper operation');
+        return reply(5);
+      }
+      const field = account === 'work:token' ? 'token' : 'secret';
+      calls.push(field);
+      const value = fields[field];
+      if (value === unreadable) return reply(5, 'PRIVATE stdout', 'PRIVATE stderr');
+      return value === null ? reply(missing) : reply(0, encode(value));
+    });
+    return calls;
+  }
+
+  describe.each(['fixture-token', '', null])('with token %j', token => {
+    it.each(['fixture-secret', '', null])('distinguishes secret %j from missing or empty', async secret => {
+      mockFields({ token, secret });
+      expect(await create().read('work')).toEqual({ token, secret });
+    });
   });
-  it('retains a present empty field, distinct from missing', async () => {
-    spawn.mockImplementationOnce(() => reply(0)).mockImplementationOnce(() => reply(missing));
-    expect(await create().read('work')).toEqual({ token: '', secret: null });
-  });
-  it('rejects read errors without including backend output', async () => {
-    spawn.mockImplementation(() => reply(5, '', 'PRIVATE backend payload'));
-    await expect(create().read('work')).rejects.toThrow(/^Cannot read the credential destination/);
-  });
-  it('does not begin a native write after an unreadable snapshot', async () => {
-    spawn.mockImplementation(() => reply(5));
-    await expect(create().set('work', { token: 'next', secret: 'next' })).rejects.toThrow(/Cannot read/);
-    expect(spawn).toHaveBeenCalledOnce();
+
+  it.each(['token', 'secret'] as const)('rejects an unreadable %s without exposing helper output or starting writes', async field => {
+    const calls = mockFields({ token: 'fixture-token', secret: 'fixture-secret', [field]: unreadable });
+    const reads = field === 'token' ? ['token'] : ['token', 'secret'];
+    const store = create();
+    const read = store.read('work');
+    await expect(read).rejects.toThrow(/^Cannot read the credential destination/);
+    await expect(read).rejects.not.toThrow(/PRIVATE|fixture-token/);
+    expect(calls).toEqual(reads);
+
+    calls.length = 0;
+    const write = store.set('work', { token: 'next', secret: 'next' });
+    await expect(write).rejects.toThrow(/^Cannot read the credential destination/);
+    await expect(write).rejects.not.toThrow(/PRIVATE|fixture-token/);
+    expect(calls).toEqual(reads);
   });
   it('rejects a helper terminated without an exit code', async () => {
     spawn.mockImplementation(() => reply(null));

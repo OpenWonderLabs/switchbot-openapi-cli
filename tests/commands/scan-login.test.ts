@@ -249,18 +249,47 @@ async function stopFixtureProcess(pid: number): Promise<void> {
   if (alive()) throw new Error(`Fixture process ${pid} did not terminate`);
 }
 
-beforeEach(() => {
+// Vitest reports matcher inputs, diffs and nested causes as well as messages.
+// Keep the original assertions, but never hand their errors (or parser, URL or
+// filesystem errors containing private input) to the reporter.
+async function runPrivate(run: () => void | Promise<void>) {
+  try {
+    await run();
+  } catch (error) {
+    const kind = error instanceof Error && ['AssertionError', 'SyntaxError', 'TypeError'].includes(error.name)
+      ? error.name : 'Error';
+    const location = error instanceof Error && error.stack?.match(/[/\\]scan-login\.test\.ts:(\d+:\d+)\)?$/m)?.[1];
+    throw new Error(`QR fixture ${kind}${location ? ` at scan-login.test.ts:${location}` : ''} (private details omitted)`);
+  }
+}
+
+function qrTest(name: string, run: () => Promise<void>, timeout?: number) {
+  it(name, () => runPrivate(run), timeout);
+}
+qrTest.each = <T>(cases: readonly T[]) =>
+  (name: string, run: (row: T) => Promise<void>, timeout?: number) =>
+    it.for(cases)(name, { timeout }, row => runPrivate(() => run(row)));
+
+function startPhase(command: string, pid?: number) {
+  const record = { command, pid, started: performance.now(), elapsedMs: 0, state: 'running' };
+  trace.push(record);
+  return record;
+}
+
+beforeEach(() => runPrivate(() => {
+  trace.length = 0;
   home = mkdtempSync(join(tmpdir(), 'switchbot-scan-test-'));
   config = join(home, 'config.json');
   urlFile = join(home, 'private-page');
-  trace.length = 0;
+}));
+afterEach(({ task }) => runPrivate(async () => {
+  // onTestFailed runs after cleanup, when the worker ledger is already gone.
+  const live = task.result?.state === 'fail' ? fixtureProcesses() : undefined;
   onTestFailed(() => {
-    // No argv, paths, QR contents, grants, stdout or stderr in diagnostics.
-    const commands = trace.map(({ started, ...record }) => ({ ...record, elapsedMs: record.elapsedMs || performance.now() - started }));
-    console.error('QR fixture lifecycle:', JSON.stringify({ commands, liveFixturePids: fixtureProcesses() }));
+    const commands = trace.map(({ command, pid, started, elapsedMs, state }) =>
+      ({ command, pid, state, elapsedMs: elapsedMs || performance.now() - started }));
+    console.error('QR fixture lifecycle:', JSON.stringify({ commands, liveFixturePids: live ?? fixtureProcesses() }));
   });
-});
-afterEach(async () => {
   await Promise.all(clients.splice(0).map(client => client.close()));
   const active = children.splice(0).filter(child => child.exitCode === null && child.signalCode === null && child.pid);
   await Promise.all(active.map(child => stopFixtureProcess(child.pid!)));
@@ -268,7 +297,7 @@ afterEach(async () => {
   // Vitest. Their private fixture ledger lets cleanup wait before removing HOME.
   await Promise.all(fixtureProcesses().map(stopFixtureProcess));
   rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-});
+}));
 
 function processOptions(mode = '') {
   return {
@@ -296,19 +325,22 @@ function cli(args: string[], mode = '', timeoutMs = 8_000) {
   children.push(child);
   const command = args.includes('qr') ? 'auth qr ' + (['--status', '--confirm', '--cancel', '--no-wait'].find(flag => args.includes(flag)) ?? 'start')
     : ['install', 'reset', 'devices', 'config', 'mcp'].find(name => args.includes(name)) ?? 'cli';
-  const started = performance.now();
-  const record = { command, pid: child.pid, started, elapsedMs: 0, state: 'running' };
-  trace.push(record);
+  const record = startPhase(command, child.pid);
   let out = '';
   let err = '';
   child.stdout.on('data', chunk => { out += chunk; });
   child.stderr.on('data', chunk => { err += chunk; });
   return new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => {
     const timeout = setTimeout(() => { record.state = 'timed_out'; child.kill('SIGKILL'); }, timeoutMs);
-    child.once('error', error => { clearTimeout(timeout); record.state = 'spawn_error'; reject(error); });
+    child.once('error', () => {
+      clearTimeout(timeout);
+      record.state = 'spawn_error';
+      reject(new Error(`QR fixture command ${command} failed to spawn`));
+    });
     child.once('close', code => {
       clearTimeout(timeout);
-      record.elapsedMs = performance.now() - started;
+      record.elapsedMs = performance.now() - record.started;
+      if (record.state === 'spawn_error') return;
       if (record.state === 'timed_out') reject(new Error(`QR fixture command ${command} (pid ${child.pid}) timed out after ${timeoutMs}ms`));
       else { record.state = `exit_${code}`; resolve({ code, out, err }); }
     });
@@ -339,7 +371,15 @@ function terminal(
   let text = '';
   child.stdout.on('data', chunk => { text += chunk; });
   child.stderr.on('data', chunk => { text += chunk; });
-  const done = once(child, 'close').then(([code]) => code);
+  const record = startPhase('auth qr terminal', child.pid);
+  const done = once(child, 'close').then(([code]) => {
+    record.elapsedMs = performance.now() - record.started;
+    record.state = `exit_${code}`;
+    return code;
+  }, () => {
+    record.state = 'spawn_error';
+    throw new Error('QR fixture terminal failed to spawn');
+  });
   return {
     done, output: () => text,
     async link(timeout = 4_000) {
@@ -366,7 +406,9 @@ async function localClient(args: string[] = [], mode = '') {
   const transport = new StdioClientTransport({ ...processOptions(mode), args: cliArgs('mcp', 'serve', '--local-auth', ...args), stderr: 'pipe' });
   const client = new Client({ name: 'scan-login-test', version: '1.0.0' });
   clients.push(client);
+  const record = startPhase('mcp');
   await client.connect(transport);
+  record.pid = transport.pid ?? undefined;
   return client;
 }
 
@@ -412,7 +454,7 @@ describe('trusted agent QR login', () => {
 
   async function background(mode: string, ...flags: string[]) {
     const result = await cli(['--json', 'auth', 'qr', '--no-wait', ...flags], mode);
-    expect(result.code, result.out + result.err).toBe(0);
+    expect(result.code).toBe(0);
     expect(result.out + result.err).not.toMatch(/fixture-private|fixture-scan|53424f54|53454352|example\.test/);
     expect(result.out + result.err).not.toContain(home);
     expect(existsSync(urlFile)).toBe(false);
@@ -425,7 +467,7 @@ describe('trusted agent QR login', () => {
   async function waitForState(id: string, state: string) {
     return vi.waitFor(async () => {
       const result = await qr('--status', id);
-      expect(result.code, result.err).toBe(0);
+      expect(result.code).toBe(0);
       expect(result.out).not.toMatch(/qrPng|verificationUrl|fixture-|sp\.oauth|127\.0\.0\.1/);
       const data = JSON.parse(result.out).data;
       expect(data).toMatchObject({ sessionId: id, state });
@@ -433,7 +475,23 @@ describe('trusted agent QR login', () => {
     }, { timeout: 6_000, interval: 150 });
   }
 
-  it('terminates a stalled CLI command with a bounded, redacted phase diagnostic', async () => {
+  qrTest('omits private data from failing QR assertions, diffs and parser diagnostics', async () => {
+    const markers = ['iVBOR-private-image', 'https://private.example/login', 'private-grant', 'private-session', home];
+    const output = markers.join(' ');
+    for (const fail of [
+      () => { expect(output).not.toContain(home); },
+      () => { expect({ content: output }).toEqual({ content: '' }); },
+      () => { JSON.parse(output); },
+    ]) {
+      const error = await runPrivate(fail).then(() => null, reason => reason);
+      expect(error instanceof Error).toBe(true);
+      expect(/^QR fixture (AssertionError|SyntaxError) at scan-login\.test\.ts:\d+:\d+/.test(error.message)).toBe(true);
+      const diagnostic = JSON.stringify(error, Object.getOwnPropertyNames(error));
+      expect(markers.some(value => diagnostic.includes(JSON.stringify(value).slice(1, -1)))).toBe(false);
+    }
+  });
+
+  qrTest('terminates a stalled CLI command with a bounded, redacted phase diagnostic', async () => {
     await expect(cli(['auth', 'qr', '--status', 'private-fixture-session'], 'hang-cli', 500)).rejects.toThrow(/auth qr --status.*timed out after 500ms/);
     expect(trace.at(-1)?.state).toBe('timed_out');
     expect(children.at(-1)?.signalCode).not.toBeNull();
@@ -441,22 +499,22 @@ describe('trusted agent QR login', () => {
     expect(JSON.stringify(trace)).not.toContain(home);
   });
 
-  it.each(['confirm', 'cancel'] as const)('handles a lost filesystem %s notification without leaving a worker running', async action => {
+  qrTest.each(['confirm', 'cancel'] as const)('handles a lost filesystem %s notification without leaving a worker running', async action => {
     const start = await background('drop-control-events');
     await waitForState(start.sessionId, 'awaiting_confirmation');
     const result = await qr(`--${action}`, start.sessionId);
-    expect(result.code, result.err).toBe(0);
+    expect(result.code).toBe(0);
     expect(JSON.parse(result.out).data.state).toBe(action === 'confirm' ? 'connected' : 'cancelled');
     expect(existsSync(config)).toBe(action === 'confirm');
     await vi.waitFor(() => expect(fixtureProcesses()).toEqual([]), { timeout: 3_000 });
   }, 15_000);
 
-  it('rejects a pending native QR save after install commits the same profile', async () => {
+  qrTest('rejects a pending native QR save after install commits the same profile', async () => {
     const start = await background('keychain', '--profile', 'work');
     const input = join(home, 'install-input.txt');
     writeFileSync(input, 'installed-token\ninstalled-secret\n');
     const install = await cli(['--profile', 'work', '--json', 'install', '--agent', 'none', '--token-file', input, '--skip', 'scaffold-policy,symlink-skill'], 'keychain');
-    expect(install.code, install.out + install.err).toBe(0);
+    expect(install.code).toBe(0);
     await vi.waitFor(async () => {
       const result = await qr('--profile', 'work', '--status', start.sessionId);
       expect(JSON.parse(result.out).data.state).toBe('awaiting_confirmation');
@@ -468,7 +526,7 @@ describe('trusted agent QR login', () => {
     expect(readFileSync(join(home, 'work-secret'), 'utf8')).toBe('installed-secret');
   }, 15_000);
 
-  it('treats one native field as replacement and rejects a changed field on confirmation', async () => {
+  qrTest('treats one native field as replacement and rejects a changed field on confirmation', async () => {
     writeFileSync(join(home, 'work-token'), 'partial-token');
     const start = await background('partial-native', '--profile', 'work');
     expect(start.replacing).toBe(true);
@@ -483,7 +541,7 @@ describe('trusted agent QR login', () => {
     expect(readFileSync(join(home, 'work-secret'), 'utf8')).toBe('external-secret');
   }, 12_000);
 
-  it('refuses to start QR authorization when the native destination cannot be read', async () => {
+  qrTest('refuses to start QR authorization when the native destination cannot be read', async () => {
     const result = await cli(['--profile', 'work', '--json', 'auth', 'qr', '--no-wait'], 'unreadable-native');
     expect(result.code).toBe(1);
     expect(JSON.parse(result.out).error).toMatchObject({ kind: 'runtime', message: expect.stringMatching(/credential destination/i) });
@@ -491,7 +549,7 @@ describe('trusted agent QR login', () => {
     expect(existsSync(join(home, 'work-token'))).toBe(false);
   });
 
-  it('keeps the image private, waits for explicit confirmation, and invalidates a replaced login', async () => {
+  qrTest('keeps the image private, waits for explicit confirmation, and invalidates a replaced login', async () => {
     const png = join(home, 'sign in.png');
     expect(JSON.parse((await qr('--status')).out).data.state).toBe('idle');
     const { sessionId, verificationUrl, qrPng, target } = await background('scanned', '--output', png);
@@ -509,7 +567,7 @@ describe('trusted agent QR login', () => {
     expect(wrong.code).toBe(1);
     expect(existsSync(config)).toBe(false);
     const done = await qr('--confirm', sessionId);
-    expect(done.code, done.out).toBe(0);
+    expect(done.code).toBe(0);
     expect(JSON.parse(done.out).data).toMatchObject({ state: 'connected', target: 'config' });
     expect(existsSync(png)).toBe(false);
     expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
@@ -522,7 +580,7 @@ describe('trusted agent QR login', () => {
   // bounded and observable above; allow 30s total under shared Windows CI load.
   }, 30_000);
 
-  it('provides an inline PNG and a live official link but never writes on the callback alone', async () => {
+  qrTest('provides an inline PNG and a live official link but never writes on the callback alone', async () => {
     const previous = JSON.stringify({ token: 'old', secret: 'old' });
     writeFileSync(config, previous);
     const start = await background('linked');
@@ -537,12 +595,12 @@ describe('trusted agent QR login', () => {
     expect(pending.approvalMethod).toBe('browser');
     expect(readFileSync(config, 'utf8')).toBe(previous);
     const done = await qr('--confirm', start.sessionId);
-    expect(done.code, done.out).toBe(0);
+    expect(done.code).toBe(0);
     expect(JSON.parse(done.out).data.state).toBe('connected');
     expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
   }, 12_000);
 
-  it('can cancel without loopback and does not remove a user replacement image', async () => {
+  qrTest('can cancel without loopback and does not remove a user replacement image', async () => {
     const png = join(home, 'login.png');
     const start = await background('no-loopback', '--output', png, '--profile=work');
     expect(start.profile).toBe('work');
@@ -550,16 +608,16 @@ describe('trusted agent QR login', () => {
     expect(start.message).toMatch(/unavailable/);
     writeFileSync(png, 'new content');
     const result = await qr('--cancel', start.sessionId, '--profile', 'work');
-    expect(result.code, result.out).toBe(0);
+    expect(result.code).toBe(0);
     expect(JSON.parse(result.out).data.state).toBe('cancelled');
     expect(readFileSync(png, 'utf8')).toBe('new content');
     expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(false);
   }, 8_000);
 
-  it('expires an output-only session, removes the PNG and refuses late confirmation', async () => {
+  qrTest('expires an output-only session, removes the PNG and refuses late confirmation', async () => {
     const png = join(home, 'expire.png');
     const result = await cli(['--json', 'auth', 'qr', '--output', png], 'expired');
-    expect(result.code, result.out).toBe(0);
+    expect(result.code).toBe(0);
     const { sessionId } = JSON.parse(result.out).data;
     await waitForState(sessionId, 'expired');
     expect(existsSync(png)).toBe(false);
@@ -567,7 +625,7 @@ describe('trusted agent QR login', () => {
     expect(existsSync(config)).toBe(false);
   }, 10_000);
 
-  it('does not overwrite a subsequent account change or emit credentials in the receipt', async () => {
+  qrTest('does not overwrite a subsequent account change or emit credentials in the receipt', async () => {
     const start = await background('scanned');
     expect((await cli(['config', 'set-token', 'other-token', 'other-secret'])).code).toBe(0);
     await waitForState(start.sessionId, 'awaiting_confirmation');
@@ -578,7 +636,7 @@ describe('trusted agent QR login', () => {
     expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('other-token');
   }, 10_000);
 
-  it('distinguishes a completed save awaiting cache refresh from a rejected login', async () => {
+  qrTest('distinguishes a completed save awaiting cache refresh from a rejected login', async () => {
     const start = await background('sync-error');
     await waitForState(start.sessionId, 'awaiting_confirmation');
     const result = await qr('--confirm', start.sessionId);
@@ -588,14 +646,14 @@ describe('trusted agent QR login', () => {
     await waitForState(start.sessionId, 'saved_unsynced');
   }, 10_000);
 
-  it('rejects a plain pipe without an explicit JSON presentation', async () => {
+  qrTest('rejects a plain pipe without an explicit JSON presentation', async () => {
     const result = await cli(['auth', 'qr', '--no-wait']);
     expect(result.code).toBe(2);
     expect(result.out + result.err).not.toMatch(/iVBOR|sp\.oauth|127\.0\.0\.1/);
     expect(existsSync(urlFile)).toBe(false);
   });
 
-  it('never overwrites an existing output and does not disclose its path', async () => {
+  qrTest('never overwrites an existing output and does not disclose its path', async () => {
     const png = join(home, 'private.png');
     writeFileSync(png, 'original');
     const result = await qr('--no-wait', '--output', png);
@@ -606,17 +664,17 @@ describe('trusted agent QR login', () => {
     expect(existsSync(config)).toBe(false);
   }, 8_000);
 
-  it.each([
+  qrTest.each([
     ['--no-wait', '--ascii'], ['--browser', '--output', 'code.png'], ['--status', '--no-wait'],
     ['--output', 'file.json'], ['--confirm', 'not-an-id'], ['--status', '--cancel', 'bad-id'],
-  ])('rejects incompatible or unsafe options beginning with %s', async (...args) => {
+  ])('rejects incompatible or unsafe options (case %#)', async args => {
     const result = await qr(...args);
     expect(result.code).toBe(2);
     expect(JSON.parse(result.out).error.kind).toBe('usage');
     expect(existsSync(urlFile)).toBe(false);
   });
 
-  it('tells image-capable MCP clients when to display sign-in and when not to start', async () => {
+  qrTest('tells image-capable MCP clients when to display sign-in and when not to start', async () => {
     const client = await localClient(['--agent-qr']);
     const login = (await client.listTools()).tools.find(tool => tool.name === 'auth_login');
     for (const guidance of [client.getInstructions(), login?.description]) {
@@ -629,7 +687,7 @@ describe('trusted agent QR login', () => {
     expect(existsSync(urlFile)).toBe(false);
   });
 
-  it('shows the replacement warning with the QR even without a callback, and keeps old credentials on refusal', async () => {
+  qrTest('shows the replacement warning with the QR even without a callback, and keeps old credentials on refusal', async () => {
     const previous = JSON.stringify({ token: 'original-token', secret: 'original-secret' });
     writeFileSync(config, previous);
     const client = await localClient(['--agent-qr'], 'callback-busy');
@@ -654,7 +712,7 @@ describe('trusted agent QR login', () => {
     expect(readFileSync(config, 'utf8')).toBe(previous);
   }, 8_000);
 
-  it('uses SwitchBot for both the agent QR and app exchange despite a legacy IFTTT override', async () => {
+  qrTest('uses SwitchBot for both the agent QR and app exchange despite a legacy IFTTT override', async () => {
     const client = await localClient(['--agent-qr'], 'legacy-service');
     const start = await loginAction(client, 'start');
     expect(start.structuredContent).toMatchObject({ state: 'waiting_scan', sessionId: expect.any(String) });
@@ -669,7 +727,7 @@ describe('trusted agent QR login', () => {
     expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
   }, 8_000);
 
-  it('allows a trusted MCP to show the presentation once, approve, then list devices', async () => {
+  qrTest('allows a trusted MCP to show the presentation once, approve, then list devices', async () => {
     const client = await localClient(['--agent-qr', '--profile', 'work'], 'linked');
     const initial = await loginAction(client, 'start');
     expect(initial.isError).not.toBe(true);
@@ -698,7 +756,7 @@ describe('trusted agent QR login', () => {
     expect(devices.structuredContent).toMatchObject({ deviceList: [{ deviceId: 'SCANNED-DEVICE' }] });
   }, 10_000);
 
-  it('cancels only the selected MCP login and rejects stale requests', async () => {
+  qrTest('cancels only the selected MCP login and rejects stale requests', async () => {
     const client = await localClient(['--agent-qr'], 'callback-busy');
     const first = await loginAction(client, 'start');
     expect(first.structuredContent).not.toHaveProperty('verificationUrl');
@@ -710,8 +768,8 @@ describe('trusted agent QR login', () => {
     expect(existsSync(config)).toBe(false);
   });
 
-  it.each([['--agent-qr'], ['--agent-qr', '--local-auth', '--tools', 'readonly'], ['--agent-qr', '--local-auth', '--port', '9999']])(
-    'rejects inline MCP login outside trusted writable stdio: %s', async (...args) => {
+  qrTest.each([['--agent-qr'], ['--agent-qr', '--local-auth', '--tools', 'readonly'], ['--agent-qr', '--local-auth', '--port', '9999']])(
+    'rejects inline MCP login outside trusted writable stdio (case %#)', async args => {
       const result = await cli(['--json', 'mcp', 'serve', ...args]);
       expect(result.code).toBe(2);
       expect(JSON.parse(result.out).error.kind).toBe('usage');
@@ -720,7 +778,7 @@ describe('trusted agent QR login', () => {
 });
 
 describe('direct SwitchBot scan login', () => {
-  it('requires private human confirmation before authorizing the CLI to list devices', async () => {
+  qrTest('requires private human confirmation before authorizing the CLI to list devices', async () => {
     const login = cli(['--json', 'auth', 'qr'], 'scanned');
     const page = await privatePage();
     const qr = await fetch(page);
@@ -744,17 +802,17 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(config)).toBe(false);
     expect((await confirm(page)).status).toBe(200);
     const result = await login;
-    expect(result.code, result.err).toBe(0);
+    expect(result.code).toBe(0);
     expect(JSON.parse(result.out).data).toMatchObject({ state: 'connected', target: 'config' });
     expect(JSON.parse(result.out).data).not.toHaveProperty('profile');
     expect(result.out).not.toContain(config);
     expect(result.out).not.toContain(page);
     const devices = await cli(['--json', 'devices', 'list']);
-    expect(devices.code, devices.err).toBe(0);
+    expect(devices.code).toBe(0);
     expect(JSON.parse(devices.out).data.deviceList[0].deviceId).toBe('SCANNED-DEVICE');
   }, 12_000);
 
-  it('supports the official link on the private page without sending it over ordinary MCP', async () => {
+  qrTest('supports the official link on the private page without sending it over ordinary MCP', async () => {
     const client = await localClient([], 'linked');
     const started = await loginAction(client, 'start');
     expect(JSON.stringify(started)).not.toMatch(/sp\.oauth|iVBOR|127\.0\.0\.1/);
@@ -773,7 +831,7 @@ describe('direct SwitchBot scan login', () => {
     expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'connected' });
   }, 10_000);
 
-  it('keeps the private page scannable without an OAuth callback port', async () => {
+  qrTest('keeps the private page scannable without an OAuth callback port', async () => {
     const login = cli(['--json', 'auth', 'qr', '--browser'], 'callback-busy');
     const page = await privatePage();
     const html = await (await fetch(page)).text();
@@ -783,7 +841,7 @@ describe('direct SwitchBot scan login', () => {
     expect((await login).code).toBe(0);
   }, 10_000);
 
-  it('connects a fresh stdio MCP server and lists devices without reconnecting', async () => {
+  qrTest('connects a fresh stdio MCP server and lists devices without reconnecting', async () => {
     const client = await localClient(['--config', config, '--profile', 'work']);
     const { tools } = await client.listTools();
     expect(tools.find(tool => tool.name === 'auth_login')).toMatchObject({
@@ -815,11 +873,11 @@ describe('direct SwitchBot scan login', () => {
     expect(devices.isError).not.toBe(true);
     expect(devices.structuredContent).toMatchObject({ deviceList: [{ deviceId: 'SCANNED-DEVICE' }] });
     const replace = await cli(['config', 'set-token', 'new-token', 'new-secret']);
-    expect(replace.code, replace.err).toBe(0);
+    expect(replace.code).toBe(0);
     expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'changed' });
   }, 12_000);
 
-  it.each(['profile replacement', 'config reset'])('invalidates a connected --config login on %s', async change => {
+  qrTest.each(['profile replacement', 'config reset'])('invalidates a connected --config login on %s', async change => {
     const replace = change === 'profile replacement';
     const file = replace ? join(home, '.switchbot', 'profiles', 'work.json') : config;
     const client = await localClient(['--config', file]);
@@ -830,7 +888,7 @@ describe('direct SwitchBot scan login', () => {
     const result = await cli(replace
       ? ['--profile', 'work', 'config', 'set-token', 'new-token', 'new-secret']
       : ['--config', file, 'reset', '--yes']);
-    expect(result.code, result.err).toBe(0);
+    expect(result.code).toBe(0);
     if (replace) expect(JSON.parse(readFileSync(file, 'utf8')).token).toBe('new-token');
     else expect(existsSync(file)).toBe(false);
     const status = await loginAction(client, 'status');
@@ -838,15 +896,15 @@ describe('direct SwitchBot scan login', () => {
     expect(JSON.stringify(status)).not.toContain(home);
   }, 12_000);
 
-  it('invalidates only the affected profile and keeps stdio usable after credential deletion', async () => {
+  qrTest('invalidates only the affected profile and keeps stdio usable after credential deletion', async () => {
     const client = await localClient(['--profile', 'work']);
     await loginAction(client, 'start');
     expect((await confirm(await privatePage())).status).toBe(200);
     const other = await cli(['--profile', 'home', 'config', 'set-token', 'other-token', 'other-secret']);
-    expect(other.code, other.err).toBe(0);
+    expect(other.code).toBe(0);
     expect((await loginAction(client, 'status')).structuredContent).toMatchObject({ state: 'connected', profile: 'work' });
     const remove = await cli(['--profile', 'work', 'auth', 'keychain', 'delete', '--yes']);
-    expect(remove.code, remove.err).toBe(0);
+    expect(remove.code).toBe(0);
     const status = await loginAction(client, 'status');
     expect(status.structuredContent).toMatchObject({ state: 'changed', profile: 'work' });
     expect(status.structuredContent).not.toHaveProperty('backend');
@@ -856,17 +914,17 @@ describe('direct SwitchBot scan login', () => {
     expect((await loginAction(client, 'start')).structuredContent).toMatchObject({ state: 'waiting_scan' });
   }, 12_000);
 
-  it('refuses a confirmation if another login replaced the same account while waiting', async () => {
+  qrTest('refuses a confirmation if another login replaced the same account while waiting', async () => {
     const login = cli(['--json', 'auth', 'qr']);
     const page = await privatePage();
     const replace = await cli(['config', 'set-token', 'new-token', 'new-secret']);
-    expect(replace.code, replace.err).toBe(0);
+    expect(replace.code).toBe(0);
     expect((await confirm(page)).status).toBe(502);
     expect(JSON.parse((await login).out).error.message).toMatch(/credentials changed/i);
     expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('new-token');
   }, 10_000);
 
-  it('confirms the escaped config path privately without reporting the overridden profile', async () => {
+  qrTest('confirms the escaped config path privately without reporting the overridden profile', async () => {
     const file = join(home, 'lab&work.json');
     const login = cli(['--json', 'auth', 'qr', '--browser', '--profile=work', '--config', file]);
     const page = await privatePage();
@@ -883,7 +941,7 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(false);
   }, 10_000);
 
-  it('reports a saved QR login rather than a rejected login on sync failure', async () => {
+  qrTest('reports a saved QR login rather than a rejected login on sync failure', async () => {
     const login = cli(['--json', 'auth', 'qr'], 'sync-error');
     await confirm(await privatePage());
     const result = await login;
@@ -895,7 +953,7 @@ describe('direct SwitchBot scan login', () => {
     expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
   }, 10_000);
 
-  it('refuses to overwrite external edits on the private page', async () => {
+  qrTest('refuses to overwrite external edits on the private page', async () => {
     const login = cli(['--json', 'auth', 'qr', '--browser']);
     const page = await privatePage();
     const replacement = JSON.stringify({ token: 'external-token', secret: 'external-secret' });
@@ -907,7 +965,7 @@ describe('direct SwitchBot scan login', () => {
     expect(readFileSync(config, 'utf8')).toBe(replacement);
   }, 10_000);
 
-  it.each([['login'], ['keychain', 'migrate']])('reports a pending credential change as one runtime error for auth %s', async (...args) => {
+  qrTest.each([['login'], ['keychain', 'migrate']])('reports a pending credential change as one runtime error for auth (case %#)', async args => {
     const dir = join(home, '.switchbot');
     mkdirSync(dir);
     const previous = JSON.stringify({ token: 'previous-token', secret: 'previous-secret' });
@@ -927,7 +985,7 @@ describe('direct SwitchBot scan login', () => {
     expect(readFileSync(join(dir, 'config.json'), 'utf8')).toBe(previous);
   });
 
-  it('reports a durable save separately from a revision failure and blocks stale MCP tools', async () => {
+  qrTest('reports a durable save separately from a revision failure and blocks stale MCP tools', async () => {
     const client = await localClient([], 'sync-error');
     await loginAction(client, 'start');
     const response = await confirm(await privatePage());
@@ -943,7 +1001,7 @@ describe('direct SwitchBot scan login', () => {
     });
   }, 10_000);
 
-  it.each([
+  qrTest.each([
     { args: ['auth', 'qr', '--browser', '--config='], reason: 'non-empty' },
     { args: ['auth', 'qr', '--config', '  '], reason: 'non-empty' },
     { args: ['mcp', 'serve', '--local-auth', '--config='], reason: 'non-empty' },
@@ -951,7 +1009,7 @@ describe('direct SwitchBot scan login', () => {
     { args: ['--profile', 'a', 'auth', 'qr', '--profile=b'], reason: 'only one --profile' },
     { args: ['--profile=a', 'mcp', 'serve', '--local-auth', '--profile', 'a'], reason: 'only one --profile' },
     { args: ['auth', 'qr', '--profile=devices'], reason: 'subcommand name' },
-  ])('rejects invalid targets before starting $args', async ({ args, reason }) => {
+  ])('rejects invalid targets before starting (case %#)', async ({ args, reason }) => {
     const result = await cli(['--json', ...args]);
     expect(result.code).toBe(2);
     expect(JSON.parse(result.out).error).toMatchObject({ kind: 'usage', message: expect.stringContaining(reason) });
@@ -959,13 +1017,13 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(join(home, '.switchbot', 'config.json'))).toBe(false);
   });
 
-  it.each([
+  qrTest.each([
     { args: ['auth', 'qr', '--json', '--config', '/private/devices.json'], reason: 'reserved' },
     { args: ['auth', 'login', '--json', '--config=/private/.credential-pending'], reason: 'reserved' },
     { args: ['--config=/private/one.json', 'mcp', 'serve', '--json', '--config', '/private/two.json'], reason: 'only one --config' },
     { args: ['devices', 'list', '--json', '--config', '--config=/private/three.json'], reason: 'looks like another option' },
     { args: ['auth', 'qr', '--json', '--profile', '/private/not-a-profile'], reason: 'Invalid profile name' },
-  ])('reports the usage error without the private target in $args', async ({ args, reason }) => {
+  ])('reports the usage error without the private target (case %#)', async ({ args, reason }) => {
     const result = await cli(args);
     expect(result.code).toBe(2);
     expect(JSON.parse(result.out).error).toMatchObject({ kind: 'usage', code: 2, message: expect.stringContaining(reason) });
@@ -973,7 +1031,7 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(urlFile)).toBe(false);
   });
 
-  it.each(['devices.json', 'status.json', '.credential-revision', 'device-meta.json'])('rejects reserved --config name %s without touching its contents', async file => {
+  qrTest.each(['devices.json', 'status.json', '.credential-revision', 'device-meta.json'])('rejects reserved --config name %s without touching its contents', async file => {
     const target = join(home, file);
     writeFileSync(target, 'unrelated data');
     const result = await cli(['auth', 'qr', '--config', target]);
@@ -984,7 +1042,7 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(urlFile)).toBe(false);
   });
 
-  it('refuses to replace credentials hidden by environment overrides', async () => {
+  qrTest('refuses to replace credentials hidden by environment overrides', async () => {
     const result = await cli(['--json', 'auth', 'qr'], 'env');
     expect(result.code).toBe(1);
     expect(JSON.parse(result.out).error.message).toContain('SWITCHBOT_TOKEN and SWITCHBOT_SECRET');
@@ -993,7 +1051,7 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(config)).toBe(false);
   });
 
-  it('blocks QR login before requesting a code for a keychain-only profile but permits an explicit config file', async () => {
+  qrTest('blocks QR login before requesting a code for a keychain-only profile but permits an explicit config file', async () => {
     const root = join(home, '.switchbot');
     const state = join(root, 'cache', createHash('sha256').update('work').digest('hex'));
     mkdirSync(state, { recursive: true });
@@ -1018,14 +1076,14 @@ describe('direct SwitchBot scan login', () => {
     const login = cli([...args, '--config', config]);
     expect((await confirm(await privatePage())).status).toBe(200);
     const result = await login;
-    expect(result.code, result.out).toBe(0);
+    expect(result.code).toBe(0);
     expect(JSON.parse(result.out).data).toMatchObject({ state: 'connected', target: 'config' });
     expect(JSON.parse(readFileSync(config, 'utf8'))).toMatchObject({ token: '53424f54', secret: '53454352' });
     expect(readFileSync(file, 'utf8')).toBe(previous);
     expect(readFileSync(marker, 'utf8')).toBe(revision);
   }, 10_000);
 
-  it('does not start a login from a dry-run session', async () => {
+  qrTest('does not start a login from a dry-run session', async () => {
     const client = await localClient(['--dry-run']);
     const result = await loginAction(client, 'start');
     expect(result.isError).toBe(true);
@@ -1034,7 +1092,7 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(config)).toBe(false);
   });
 
-  it('allows cancelling from the private page without saving', async () => {
+  qrTest('allows cancelling from the private page without saving', async () => {
     const login = cli(['--json', 'auth', 'qr']);
     const page = await privatePage();
     const cancel = await fetch(`${page}/cancel`, { method: 'POST', headers: { Origin: new URL(page).origin } });
@@ -1045,7 +1103,7 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(config)).toBe(false);
   });
 
-  it.each(['expired', 'cancelled', 'verification'])('keeps the old account when QR login ends with %s', async (mode) => {
+  qrTest.each(['expired', 'cancelled', 'verification'])('keeps the old account when QR login ends with %s', async (mode) => {
     const original = JSON.stringify({ token: 'old-token', secret: 'old-secret' });
     writeFileSync(config, original);
     const login = cli(['--json', 'auth', 'qr'], mode);
@@ -1056,7 +1114,7 @@ describe('direct SwitchBot scan login', () => {
     expect(readFileSync(config, 'utf8')).toBe(original);
   }, 10_000);
 
-  it.each([{ mode: 'a pipe', flags: [] }, { mode: 'JSON output', flags: ['--json'] }])('rejects terminal QR output with $mode', async ({ flags }) => {
+  qrTest.each([{ mode: 'a pipe', flags: [] }, { mode: 'JSON output', flags: ['--json'] }])('rejects terminal QR output with $mode', async ({ flags }) => {
     const result = await cli([...flags, 'auth', 'qr', '--ascii']);
     expect(result.code).toBe(2);
     expect(result.out + result.err).toContain('--ascii requires an interactive terminal');
@@ -1064,14 +1122,14 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(config)).toBe(false);
   });
 
-  it('rejects --browser with --ascii before launching anything', async () => {
+  qrTest('rejects --browser with --ascii before launching anything', async () => {
     const result = await cli(['--json', 'auth', 'qr', '--browser', '--ascii']);
     expect(result.code).toBe(2);
     expect(JSON.parse(result.out).error).toMatchObject({ kind: 'usage', message: expect.stringContaining('--browser') });
     expect(existsSync(urlFile)).toBe(false);
   });
 
-  it.each(['open-throw', 'open-error', 'open-exit', 'expired'])('offers private alternatives when the browser does not open: %s', async mode => {
+  qrTest.each(['open-throw', 'open-error', 'open-exit', 'expired'])('offers private alternatives when the browser does not open: %s', async mode => {
     const result = await cli(['--json', 'auth', 'qr', '--browser'], mode);
     expect(result.code).toBe(1);
     expect(JSON.parse(result.out).error).toMatchObject({
@@ -1081,13 +1139,8 @@ describe('direct SwitchBot scan login', () => {
     expect(existsSync(config)).toBe(false);
   });
 
-  it('offers terminal recovery in MCP without disclosing the failed launch URL', async () => {
-    const transport = new StdioClientTransport({
-      ...processOptions('open-throw'), args: cliArgs('--profile', 'work', 'mcp', 'serve', '--local-auth'), stderr: 'pipe',
-    });
-    const client = new Client({ name: 'scan-login-test', version: '1.0.0' });
-    clients.push(client);
-    await client.connect(transport);
+  qrTest('offers terminal recovery in MCP without disclosing the failed launch URL', async () => {
+    const client = await localClient(['--profile', 'work'], 'open-throw');
     const result = await loginAction(client, 'start');
     expect(result.structuredContent).toMatchObject({
       state: 'failed', message: expect.stringContaining('switchbot auth qr --ascii --profile work'),
@@ -1095,7 +1148,7 @@ describe('direct SwitchBot scan login', () => {
     expect(JSON.stringify(result)).not.toMatch(/--no-open|127\.0\.0\.1|fixture-private-qr-token|base64/);
   });
 
-  it('keeps piped commands in private browser mode', async () => {
+  qrTest('keeps piped commands in private browser mode', async () => {
     const login = cli(['auth', 'qr']);
     expect((await confirm(await privatePage())).status).toBe(200);
     const result = await login;
@@ -1105,7 +1158,7 @@ describe('direct SwitchBot scan login', () => {
     expect(result.out + result.err).not.toMatch(/127\.0\.0\.1|fixture-private-qr-token|base64|[▀▄█]/);
   }, 10_000);
 
-  it('rejects private QR tools on HTTP and read-only MCP servers', async () => {
+  qrTest('rejects private QR tools on HTTP and read-only MCP servers', async () => {
     const http = await cli(['--json', 'mcp', 'serve', '--port', '9999', '--local-auth']);
     expect(http.code).toBe(2);
     expect(JSON.parse(http.out).error).toMatchObject({ kind: 'usage', code: 2 });
@@ -1116,7 +1169,7 @@ describe('direct SwitchBot scan login', () => {
     expect(readonly.out).toContain('cannot be used with the readonly tool profile');
   }, 10_000);
 
-  it.each(['tools', 'list-tools'])('advertises login only with --local-auth in mcp %s', async command => {
+  qrTest.each(['tools', 'list-tools'])('advertises login only with --local-auth in mcp %s', async command => {
     const args = ['--json', 'mcp', command, '--tools', 'default'];
     const standard = await cli(args);
     expect(JSON.parse(standard.out).data.tools.map((tool: { name: string }) => tool.name)).not.toContain('auth_login');
@@ -1149,7 +1202,7 @@ describe('direct SwitchBot scan login', () => {
     expect(JSON.parse(readonly.out).error.kind).toBe('usage');
   }, 10_000);
 
-  it('rejects the removed QR --no-open option before starting a session', async () => {
+  qrTest('rejects the removed QR --no-open option before starting a session', async () => {
     const result = await cli(['--json', 'auth', 'qr', '--no-open']);
     expect(result.code).toBe(2);
     expect(JSON.parse(result.out).error).toMatchObject({ kind: 'usage', message: expect.stringMatching(/unknown option.*--no-open/i) });
@@ -1160,9 +1213,9 @@ describe('direct SwitchBot scan login', () => {
   describe.runIf(process.platform === 'linux' && existsSync('/usr/bin/script'))('interactive terminal', () => {
     const workFile = () => join(home, '.switchbot', 'profiles', 'work.json');
 
-    it('creates a temporary PNG without --json and scopes every follow-up command to the same profile and session', async () => {
+    qrTest('creates a temporary PNG without --json and scopes every follow-up command to the same profile and session', async () => {
       const tty = terminal('', 'linked', 'work', 'before', '--output "$HOME/private.png"');
-      expect(await tty.done, tty.output()).toBe(0);
+      expect(await tty.done).toBe(0);
       expect(tty.output()).toContain('https://sp.oauth.switchbot.net/login?');
       const id = tty.output().match(/switchbot --profile work auth qr --cancel ([a-f0-9-]{36})/)?.[1];
       expect(id).toBeTruthy();
@@ -1177,7 +1230,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(workFile())).toBe(false);
     }, 10_000);
 
-    it.each(['open-throw', 'open-error', 'open-exit'])('keeps the private page usable after %s and saves to the named profile', async mode => {
+    qrTest.each(['open-throw', 'open-error', 'open-exit'])('keeps the private page usable after %s and saves to the named profile', async mode => {
       const tty = terminal('--browser', mode);
       const page = await tty.link();
       expect(tty.output()).toContain('Open this address privately on the same machine:');
@@ -1191,7 +1244,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(join(home, '.switchbot', 'config.json'))).toBe(false);
     }, 10_000);
 
-    it('offers the same unvisited page if the launcher silently succeeds', async () => {
+    qrTest('offers the same unvisited page if the launcher silently succeeds', async () => {
       const tty = terminal('--browser', 'linked');
       const page = await privatePage();
       expect(await tty.link(8_000)).toBe(page);
@@ -1203,7 +1256,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(workFile())).toBe(false);
     }, 10_000);
 
-    it.each(['--json', '</dev/null', '2>"$HOME/stderr.log"'])('keeps launch failures private with %s', async flags => {
+    qrTest.each(['--json', '</dev/null', '2>"$HOME/stderr.log"'])('keeps launch failures private (case %#)', async flags => {
       const tty = terminal('--browser', 'open-throw', 'work', 'before', flags);
       expect(await tty.done).toBe(1);
       const log = join(home, 'stderr.log');
@@ -1216,7 +1269,7 @@ describe('direct SwitchBot scan login', () => {
     const defaultFile = () => join(home, '.switchbot', 'config.json');
     const previous = JSON.stringify({ token: 'previous-token', secret: 'previous-secret' });
 
-    it('accepts Enter during the 10-second profile choice on first login', async () => {
+    qrTest('accepts Enter during the 10-second profile choice on first login', async () => {
       const tty = terminal('', '', '');
       await tty.answer('', /type a profile name/);
       expect(await tty.done).toBe(0);
@@ -1225,7 +1278,7 @@ describe('direct SwitchBot scan login', () => {
       expect(JSON.parse(readFileSync(defaultFile(), 'utf8')).token).toBe('53424f54');
     }, 8_000);
 
-    it('selects default after ten seconds but does not authorize until Enter', async () => {
+    qrTest('selects default after ten seconds but does not authorize until Enter', async () => {
       const tty = terminal('', '', '');
       await vi.waitFor(() => expect(tty.output()).toContain('Press Enter to authorize OpenAPI access:'), { timeout: 14_000 });
       expect(tty.output()).toContain('Selecting default in 9s');
@@ -1236,7 +1289,7 @@ describe('direct SwitchBot scan login', () => {
       expect(tty.output()).toContain('connected for profile "default"');
     }, 18_000);
 
-    it.each(['work', 'YES', 'no', 'NO'])('uses the typed profile %s only after separate confirmation', async name => {
+    qrTest.each(['work', 'YES', 'no', 'NO'])('uses the typed profile %s only after separate confirmation', async name => {
       const tty = terminal('', '', '');
       await tty.answer(name, /type a profile name/);
       await tty.answer('', new RegExp('Profile: ' + name));
@@ -1246,7 +1299,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(defaultFile())).toBe(false);
     }, 8_000);
 
-    it.each(['   ', ' work', 'work '])('rejects a nonempty invalid profile %j without authorizing', async name => {
+    qrTest.each(['   ', ' work', 'work '])('rejects a nonempty invalid profile %j without authorizing', async name => {
       const tty = terminal('', '', '');
       await tty.answer(name, /type a profile name/);
       expect(await tty.done).toBe(1);
@@ -1255,7 +1308,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(workFile())).toBe(false);
     }, 8_000);
 
-    it('does not treat whitespace as consent to authorize a selected profile', async () => {
+    qrTest('does not treat whitespace as consent to authorize a selected profile', async () => {
       const tty = terminal('', '', '');
       await tty.answer('work', /type a profile name/);
       await tty.answer('   ', /Profile: work/);
@@ -1265,7 +1318,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(defaultFile())).toBe(false);
     }, 8_000);
 
-    it('rejects a typed subcommand name rather than creating an inaccessible profile', async () => {
+    qrTest('rejects a typed subcommand name rather than creating an inaccessible profile', async () => {
       const tty = terminal('', '', '');
       await tty.answer('devices', /type a profile name/);
       expect(await tty.done).toBe(1);
@@ -1274,7 +1327,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(defaultFile())).toBe(false);
     }, 8_000);
 
-    it('rejects a profile path instead of saving to default', async () => {
+    qrTest('rejects a profile path instead of saving to default', async () => {
       const tty = terminal('', '', '');
       await tty.answer('../work', /type a profile name/);
       expect(await tty.done).toBe(1);
@@ -1283,7 +1336,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(join(home, '.switchbot', 'work.json'))).toBe(false);
     }, 8_000);
 
-    it.each(['new', 'existing'])('protects a %s --config file changed externally during sign-in', async state => {
+    qrTest.each(['new', 'existing'])('protects a %s --config file changed externally during sign-in', async state => {
       if (state === 'existing') writeFileSync(config, JSON.stringify({ token: 'first', secret: 'original' }));
       const tty = terminal('', 'config', '');
       await vi.waitFor(() => expect(tty.output()).toContain('Scan with the SwitchBot App'), { timeout: 5_000 });
@@ -1293,7 +1346,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(config, 'utf8')).toBe(previous);
     }, 8_000);
 
-    it.each(['token', 'secret'])('protects a primed file profile when its %s changes outside the CLI', async field => {
+    qrTest.each(['token', 'secret'])('protects a primed file profile when its %s changes outside the CLI', async field => {
       mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
       writeFileSync(workFile(), previous);
       const tty = terminal('', 'linked');
@@ -1308,7 +1361,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(workFile(), 'utf8')).toBe(edited);
     }, 8_000);
 
-    it('cancels the profile countdown on Ctrl+C without writing', async () => {
+    qrTest('cancels the profile countdown on Ctrl+C without writing', async () => {
       const tty = terminal('', '', '');
       await vi.waitFor(() => expect(tty.output()).toContain('Selecting default in 10s'), { timeout: 5_000 });
       tty.interrupt();
@@ -1317,7 +1370,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(defaultFile())).toBe(false);
     }, 8_000);
 
-    it('cancels replacement after ten seconds and keeps the current account', async () => {
+    qrTest('cancels replacement after ten seconds and keeps the current account', async () => {
       mkdirSync(join(home, '.switchbot'));
       writeFileSync(defaultFile(), previous);
       const tty = terminal('', '', '');
@@ -1328,7 +1381,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
     }, 16_000);
 
-    it.each(['', 'y', 'YES'])('replaces the implicit default with one affirmative reply %j', async reply => {
+    qrTest.each(['', 'y', 'YES'])('replaces the implicit default with one affirmative reply %j', async reply => {
       mkdirSync(join(home, '.switchbot'));
       writeFileSync(defaultFile(), previous);
       const tty = terminal('', '', '');
@@ -1338,7 +1391,7 @@ describe('direct SwitchBot scan login', () => {
       expect(JSON.parse(readFileSync(defaultFile(), 'utf8')).token).toBe('53424f54');
     }, 8_000);
 
-    it.each(['work', 'YES', 'no'])('switches away from existing default credentials to %s only after another confirmation', async name => {
+    qrTest.each(['work', 'YES', 'no'])('switches away from existing default credentials to %s only after another confirmation', async name => {
       mkdirSync(join(home, '.switchbot'));
       writeFileSync(defaultFile(), previous);
       const tty = terminal('', '', '');
@@ -1351,7 +1404,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
     }, 8_000);
 
-    it('does not apply a pasted YES to the replacement prompt for a different profile', async () => {
+    qrTest('does not apply a pasted YES to the replacement prompt for a different profile', async () => {
       mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
       writeFileSync(defaultFile(), previous);
       writeFileSync(workFile(), previous);
@@ -1364,7 +1417,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
     }, 8_000);
 
-    it.each(['profile ', 'profile  work', 'profile work '])('rejects an empty or padded alternate profile %j', async value => {
+    qrTest.each(['profile ', 'profile  work', 'profile work '])('rejects an empty or padded alternate profile %j', async value => {
       mkdirSync(join(home, '.switchbot'));
       writeFileSync(defaultFile(), previous);
       const tty = terminal('', '', '');
@@ -1375,7 +1428,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(workFile())).toBe(false);
     }, 8_000);
 
-    it('requires explicit replacement consent for a typed existing profile', async () => {
+    qrTest('requires explicit replacement consent for a typed existing profile', async () => {
       mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
       writeFileSync(workFile(), previous);
       const tty = terminal('', '', '');
@@ -1386,7 +1439,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(defaultFile())).toBe(false);
     }, 8_000);
 
-    it('still requires Enter for an implicit keychain account', async () => {
+    qrTest('still requires Enter for an implicit keychain account', async () => {
       const tty = terminal('', 'keychain', '');
       await tty.answer('', /Replace existing credentials.*Enter = YES/);
       expect(await tty.done).toBe(0);
@@ -1395,7 +1448,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(join(home, 'default-token'), 'utf8')).toBe('53424f54');
     }, 8_000);
 
-    it.each(['before', 'after', 'equals'] as const)('saves only to the explicit --config file without prompting (%s)', async placement => {
+    qrTest.each(['before', 'after', 'equals'] as const)('saves only to the explicit --config file without prompting (%s)', async placement => {
       const combined = placement === 'before';
       if (combined) {
         mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
@@ -1412,7 +1465,7 @@ describe('direct SwitchBot scan login', () => {
       if (combined) expect(readFileSync(workFile(), 'utf8')).toBe(previous);
     }, 8_000);
 
-    it.each(['n', 'no', 'Ctrl+C', '   ', ' yes ', 'work'])('ignores Enter before the prompt and keeps existing credentials on %j', async action => {
+    qrTest.each(['n', 'no', 'Ctrl+C', '   ', ' yes ', 'work'])('ignores Enter before the prompt and keeps existing credentials on %j', async action => {
       mkdirSync(join(home, '.switchbot'));
       writeFileSync(defaultFile(), previous);
       const tty = terminal('', 'scanned', '');
@@ -1425,7 +1478,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(defaultFile(), 'utf8')).toBe(previous);
     }, 8_000);
 
-    it.each(['after', 'equals'] as const)('saves to explicit default without another prompt (%s)', async placement => {
+    qrTest.each(['after', 'equals'] as const)('saves to explicit default without another prompt (%s)', async placement => {
       mkdirSync(join(home, '.switchbot'));
       writeFileSync(defaultFile(), previous);
       const tty = terminal('', 'scanned', 'default', placement);
@@ -1439,7 +1492,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(workFile())).toBe(false);
     }, 8_000);
 
-    it.each(['cancelled', 'verification'])('keeps an explicit profile intact on %s failure', async mode => {
+    qrTest.each(['cancelled', 'verification'])('keeps an explicit profile intact on %s failure', async mode => {
       mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
       writeFileSync(workFile(), previous);
       const tty = terminal('--ascii', mode, 'work', 'after');
@@ -1448,7 +1501,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(workFile(), 'utf8')).toBe(previous);
     }, 8_000);
 
-    it('saves a new named profile supplied before auth qr without a terminal prompt', async () => {
+    qrTest('saves a new named profile supplied before auth qr without a terminal prompt', async () => {
       const tty = terminal('', 'scanned');
       await vi.waitFor(() => expect(tty.output()).toContain('Scan with the SwitchBot App'), { timeout: 5_000 });
       expect(existsSync(urlFile)).toBe(false);
@@ -1462,7 +1515,7 @@ describe('direct SwitchBot scan login', () => {
       expect(JSON.parse(readFileSync(workFile(), 'utf8')).secret).toBe('53454352');
     }, 10_000);
 
-    it('updates the clock below the QR and completes via the displayed SwitchBot OAuth URL', async () => {
+    qrTest('updates the clock below the QR and completes via the displayed SwitchBot OAuth URL', async () => {
       const tty = terminal('', 'linked');
       const url = await tty.oauthLink();
       const initial = tty.output();
@@ -1490,7 +1543,7 @@ describe('direct SwitchBot scan login', () => {
       expect(JSON.parse(readFileSync(workFile(), 'utf8')).token).toBe('53424f54');
     }, 10_000);
 
-    it('rejects an invalid OAuth state without preventing terminal QR sign-in', async () => {
+    qrTest('rejects an invalid OAuth state without preventing terminal QR sign-in', async () => {
       const tty = terminal('--ascii', 'scanned');
       const url = await tty.oauthLink();
       const callback = new URL(url.searchParams.get('redirect_uri')!);
@@ -1503,7 +1556,7 @@ describe('direct SwitchBot scan login', () => {
       expect(tty.output()).toContain('connected for profile "work"');
     }, 8_000);
 
-    it('keeps scanning and counting down when the OAuth callback cannot bind', async () => {
+    qrTest('keeps scanning and counting down when the OAuth callback cannot bind', async () => {
       const tty = terminal('--ascii', 'no-loopback');
       expect(await tty.done).toBe(0);
       expect(tty.output()).toContain('Expires in 00:30');
@@ -1512,7 +1565,7 @@ describe('direct SwitchBot scan login', () => {
       expect(tty.output()).toContain('connected for profile "work"');
     }, 8_000);
 
-    it('preserves the private config target when the OAuth callback port is busy', async () => {
+    qrTest('preserves the private config target when the OAuth callback port is busy', async () => {
       const tty = terminal('--ascii', 'callback-busy', 'work', 'after', '--config="$HOME/config.json"');
       expect(await tty.done).toBe(0);
       expect(tty.output()).toMatch(/[▀▄█][\s\S]*port 53245.*Continue with QR.*Ctrl\+C to cancel.*Set SWITCHBOT_CONFIG.*switchbot auth qr --browser --config "\$SWITCHBOT_CONFIG"/);
@@ -1522,7 +1575,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(workFile())).toBe(false);
     }, 8_000);
 
-    it('opens a browser only on explicit request in a capable terminal', async () => {
+    qrTest('opens a browser only on explicit request in a capable terminal', async () => {
       const tty = terminal('--browser');
       expect((await confirm(await privatePage())).status).toBe(200);
       expect(await tty.done).toBe(0);
@@ -1531,7 +1584,7 @@ describe('direct SwitchBot scan login', () => {
       expect(tty.output()).not.toMatch(/[▀▄█]|127\.0\.0\.1/);
     }, 10_000);
 
-    it.each(['small', 'dumb'])('gives actionable guidance instead of jumping from a %s terminal', async mode => {
+    qrTest.each(['small', 'dumb'])('gives actionable guidance instead of jumping from a %s terminal', async mode => {
       const tty = terminal('', mode);
       expect(await tty.done).toBe(mode === 'small' ? 1 : 2);
       expect(tty.output()).toContain('switchbot auth qr --browser --profile work');
@@ -1540,7 +1593,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(workFile())).toBe(false);
     });
 
-    it.each(['declined', 'expired', 'interrupt-verify'])('does not save when %s', async mode => {
+    qrTest.each(['declined', 'expired', 'interrupt-verify'])('does not save when %s', async mode => {
       const tty = terminal('--ascii', mode, mode === 'declined' ? '' : 'work');
       if (mode === 'expired') {
         await tty.oauthLink();
@@ -1555,7 +1608,7 @@ describe('direct SwitchBot scan login', () => {
       expect(existsSync(defaultFile())).toBe(false);
     }, 10_000);
 
-    it('prevents a second CLI from changing the same profile between native writes', async () => {
+    qrTest('prevents a second CLI from changing the same profile between native writes', async () => {
       const tty = terminal('', 'hold-write');
       const firstToken = join(home, 'work-token');
       await vi.waitFor(() => expect(existsSync(firstToken)).toBe(true), { timeout: 5_000 });
@@ -1575,12 +1628,12 @@ describe('direct SwitchBot scan login', () => {
       expect((await change('work')).code).toBe(0);
     }, 14_000);
 
-    it.each([
+    qrTest.each([
       ['--config="  "', 'non-empty'],
       ['--profile=home', 'only one --profile'],
       ['--config="$HOME/one.json" --config "$HOME/two.json"', 'only one --config'],
       ['--json --config="$HOME/devices.json"', 'reserved'],
-    ])('rejects ambiguous terminal targets: %s', async (flags, reason) => {
+    ])('rejects ambiguous terminal targets (case %#)', async ([flags, reason]) => {
       mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
       writeFileSync(workFile(), previous);
       const tty = terminal('', '', 'work', 'after', flags);
@@ -1591,7 +1644,7 @@ describe('direct SwitchBot scan login', () => {
       expect(readFileSync(workFile(), 'utf8')).toBe(previous);
     });
 
-    it('reports the real commit when interrupted inside the native keychain write', async () => {
+    qrTest('reports the real commit when interrupted inside the native keychain write', async () => {
       const tty = terminal('--ascii', 'interrupt-write');
       expect(await tty.done).toBe(0);
       expect(tty.output()).toContain('connected for profile "work"');

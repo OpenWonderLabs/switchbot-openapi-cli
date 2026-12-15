@@ -20,6 +20,11 @@ function cliWithInput(args: string[], input?: string) {
 }
 const cli = (...args: string[]) => cliWithInput(args);
 
+it.each(['config recover', 'auth keychain recover'])('blocks %s before verification in dry-run mode', command => {
+  const result = cli('--dry-run', ...command.split(' '));
+  expect(result).toMatchObject({ code: 2, error: { kind: 'usage', message: expect.stringContaining('--dry-run') } });
+});
+
 it('previews policy changes even when Commander consumed the global flag', () => {
   const file = join(home, 'policy.yaml');
   const original = 'version: "0.2"\naliases:\n  lamp: "28372F4C9C4C"\nautomation:\n  enabled: false\n  rules: []\n';

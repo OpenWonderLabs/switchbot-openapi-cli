@@ -146,6 +146,18 @@ describe('auth keychain describe', () => {
 });
 
 describe('auth keychain get', () => {
+  it('does not report a stale account if the profile changes during a keychain lookup', async () => {
+    const store = makeStore({ name: 'keychain' });
+    store.get.mockImplementationOnce(async () => {
+      publishCredentialRevision(readCredentialScope(), true);
+      return { token: 'old-token', secret: 'old-secret' };
+    });
+    selectMock.mockResolvedValue(store);
+    const result = await runCli(['auth', 'keychain', 'get', '--json']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout[0]).error.message).toMatch(/credentials changed/i);
+  });
+
   it('exits 1 when the active profile has no credentials', async () => {
     selectMock.mockResolvedValue(makeStore({ getResult: null }));
     const res = await runCli(['auth', 'keychain', 'get']);

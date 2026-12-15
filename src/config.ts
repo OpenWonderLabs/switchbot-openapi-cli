@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile } from './lib/request-context.js';
 import { profileFilePath, writeCredentials } from './credentials/files.js';
+import { readCredentialScope } from './credentials/scope.js';
 import { exitWithError } from './utils/output.js';
 import { credentialCommand, signInHint } from './install/auth-hint.js';
 import { getPrimedCredentials, clearPrimedCredentials, KeychainCredentialsUnavailableError } from './credentials/prime.js';
@@ -63,7 +64,9 @@ export function loadConfig(): SwitchBotConfig {
   // After env, try the OS keychain (via the priming cache populated at
   // command start). When --config is passed we skip the keychain so the
   // override remains authoritative.
-  if (!getConfigPath()) {
+  if (getConfigPath()) {
+    readCredentialScope();
+  } else {
     const primed = getPrimedCredentials(getActiveProfile() ?? 'default');
     if (primed) return primed;
   }
@@ -102,7 +105,9 @@ export function tryLoadConfig(): SwitchBotConfig | null {
   const envSecret = process.env.SWITCHBOT_SECRET;
   if (envToken && envSecret) return { token: envToken, secret: envSecret };
 
-  if (!getConfigPath()) {
+  if (getConfigPath()) {
+    readCredentialScope();
+  } else {
     try {
       const primed = getPrimedCredentials(getActiveProfile() ?? 'default');
       if (primed) return primed;

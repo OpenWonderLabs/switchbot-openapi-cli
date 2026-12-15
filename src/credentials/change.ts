@@ -4,22 +4,25 @@ import lockfile from 'proper-lockfile';
 import { clearCache, clearStatusCache } from '../devices/cache.js';
 import { clearPrimedCredentials, KeychainCredentialsUnavailableError } from './prime.js';
 import { readStoreFields, sameFields, type CredentialStore, type CredentialBundle } from './keychain.js';
-import { canonicalPath } from './files.js';
+import { canonicalPath, readConfigForUpdate } from './files.js';
 import {
   credentialDestination, CredentialScopeChangedError, destinationRevision, discardPendingRevision,
   markCredentialCommitted, publishPendingRevision, readCredentialRevision, readPendingRevision,
-  stageCredentialRevision, type CredentialScope,
+  profileCacheDir, recoveryScopeId, stageCredentialRevision, type CredentialDestination, type CredentialScope,
 } from './scope.js';
 
 export class CredentialSyncError extends Error {
+  readonly state: 'deleted_unsynced' | 'saved_unsynced';
   constructor(deleted = false) {
     super(`Credentials ${deleted ? 'deleted' : 'saved'}, but account cache synchronization failed. Stop other SwitchBot processes, run switchbot cache clear with the same destination, then restart and verify the account before continuing.`);
+    this.state = deleted ? 'deleted_unsynced' : 'saved_unsynced';
   }
 }
 
 export class CredentialMutationUncertainError extends Error {
+  readonly state = 'verification_required';
   constructor() {
-    super('Credential change incomplete: the destination requires verification. Old clients are blocked; ordinary cache clear cannot recover an unverified store. Verify or restore the same destination, then use auth keychain recover for that native profile.');
+    super('Credential change incomplete: the destination requires verification. Stop affected processes. Use config recover for a file or auth keychain recover for a native store with the original destination. Ordinary cache clear cannot recover an unverified store.');
     this.name = 'CredentialMutationUncertainError';
   }
 }
@@ -71,8 +74,6 @@ export interface CredentialChangeChecks {
   unchanged?: () => boolean | Promise<boolean>;
   /** A native transaction also changes its fallback file (migration/reset). */
   changesFile?: boolean;
-  /** File-only cleanup must retain the native guard even for an implicit profile. */
-  preserveNative?: boolean;
   nativeGuard?: boolean;
   owner?: { store: string; profile: string };
 }
@@ -86,6 +87,8 @@ export async function commitCredentialChange<T>(
 ) {
   const options = typeof checks === 'function' ? { beginCommit: checks } : checks;
   const keychain = backend === 'keychain' || backend === 'keychain-delete';
+  const deleted = backend === 'deleted' || backend === 'keychain-delete';
+  const owner = { ...(keychain ? options.owner : { store: 'file' }), scopeId: recoveryScopeId(scope), deleted };
   const dirs = [...new Set([scope.stateDir, ...(keychain ? [scope.cacheDir] : [])])].sort();
   const locks: ReturnType<typeof lockDestination>[] = [];
   const revisionDirs = [...new Set([keychain ? scope.cacheDir : scope.stateDir,
@@ -110,10 +113,11 @@ export async function commitCredentialChange<T>(
     const originalFile = !keychain && !options.unchanged ? readFileBytes(scope.file) : undefined;
     const guards = revisionDirs.map(dir => {
       if (keychain && dir === scope.cacheDir) return options.nativeGuard ?? (backend === 'keychain' || !!fs.lstatSync(scope.file, { throwIfNoEntry: false }));
-      return (options.preserveNative || scope.explicit || scope.cacheDir !== scope.stateDir) && readCredentialRevision(dir).startsWith('keychain:');
+      // Updating a file cannot authorize switching away from a protected native account.
+      return readCredentialRevision(dir).startsWith('keychain:');
     });
     options.beginCommit?.();
-    for (let i = 0; i < revisionDirs.length; i++) stageCredentialRevision(revisionDirs[i], !!guards[i], options.owner);
+    for (let i = 0; i < revisionDirs.length; i++) stageCredentialRevision(revisionDirs[i], !!guards[i], owner);
     try {
       result = await write();
       written = true;
@@ -137,7 +141,7 @@ export async function commitCredentialChange<T>(
     try {
       assertLocks();
       if (backend === 'keychain-delete' && !fs.lstatSync(scope.file, { throwIfNoEntry: false })) {
-        stageCredentialRevision(scope.cacheDir, false, options.owner);
+        stageCredentialRevision(scope.cacheDir, false, owner);
       }
       for (const dir of revisionDirs) markCredentialCommitted(dir);
       committed = true;
@@ -156,39 +160,76 @@ export async function commitCredentialChange<T>(
       try { lock.release(); } catch { incomplete = true; }
     }
   }
-  if (written && (!revision || incomplete)) throw new CredentialSyncError(backend === 'deleted' || backend === 'keychain-delete');
+  if (written && (!revision || incomplete)) throw new CredentialSyncError(deleted);
   return { revision: revision!, result, devices, status };
 }
 
-/** Explicit recovery verifies the native store under the same locks. No secrets
- * or original snapshots are written to disk, including after a process crash. */
-export async function recoverNativeCredentialChange(profile: string, store: CredentialStore, verify: (credentials: CredentialBundle) => Promise<boolean>): Promise<boolean> {
+type VerifyCredentials = (credentials: CredentialBundle) => Promise<boolean>;
+type NativeOwner = { profile: string; store: CredentialStore };
+
+export async function recoverNativeCredentialChange(profile: string, store: CredentialStore, verify: VerifyCredentials): Promise<boolean> {
   if (store.name === 'file') throw new CredentialMutationUncertainError();
-  const destination = credentialDestination(profile, true);
-  const dirs = [...new Set([destination.stateDir, destination.cacheDir])].sort();
+  return verifyPendingChange(credentialDestination(profile, true), verify, { profile, store });
+}
+
+export function recoverFileCredentialChange(verify: VerifyCredentials): Promise<boolean> {
+  return verifyPendingChange(credentialDestination(), verify);
+}
+
+function recoveryDirs(destination: CredentialDestination): string[] {
+  return destination.explicit || destination.stateDir === destination.cacheDir
+    ? [destination.stateDir] : [destination.stateDir, destination.cacheDir].sort();
+}
+
+function assertRecoveryScope(destination: CredentialDestination, scopeId: string | undefined) {
+  if (scopeId !== recoveryScopeId(destination)) {
+    throw new Error('Cannot match the pending change to this destination. Use the original --profile or --config; inspect older records without ownership information manually.');
+  }
+}
+
+/** Only verified fields or confirmed absence can promote an uncertain write.
+ * Neither the credential pair nor a fingerprint of it is persisted. */
+async function verifyPendingChange(destination: CredentialDestination, verify: VerifyCredentials, native?: NativeOwner): Promise<boolean> {
+  const dir = native ? destination.cacheDir : destination.stateDir;
+  if (!readPendingRevision(dir)) return false;
+  const dirs = recoveryDirs(destination);
   const locks: ReturnType<typeof lockDestination>[] = [];
   try {
-    for (const dir of dirs) locks.push(lockDestination(dir));
-    const pending = readPendingRevision(destination.cacheDir);
+    for (const name of dirs) locks.push(lockDestination(name));
+    const pending = readPendingRevision(dir);
     if (!pending) return false;
-    if (pending.store !== store.name || pending.profile !== profile ||
-        dirs.some(dir => dir !== destination.cacheDir && readPendingRevision(dir))) throw new CredentialMutationUncertainError();
-    const initial = await readStoreFields(store, profile);
-    const empty = initial.token === null && initial.secret === null;
-    if (!empty && (!initial.token || !initial.secret || !await verify({ token: initial.token, secret: initial.secret }))) throw new CredentialMutationUncertainError();
-    if (!sameFields(initial, await readStoreFields(store, profile))) throw new CredentialScopeChangedError();
-    for (const lock of locks) lock.assert();
-    if (canonicalPath(destination.sourceFile) !== destination.file ||
-        JSON.stringify(readPendingRevision(destination.cacheDir)) !== JSON.stringify(pending)) throw new CredentialScopeChangedError();
-    const scope = { ...destination, revision: '', requireKeychain: !empty };
-    stageCredentialRevision(destination.cacheDir, !empty || !!fs.lstatSync(destination.file, { throwIfNoEntry: false }), { store: store.name, profile });
-    markCredentialCommitted(destination.cacheDir);
-    clearPrimedCredentials(undefined, scope);
-    const devices = clearCache(scope);
-    const status = clearStatusCache(scope);
-    if (devices === 'failed' || status === 'failed') throw new CredentialSyncError(empty);
-    for (const lock of locks) lock.assert();
-    publishPendingRevision(destination.cacheDir);
+    if (pending.store !== (native?.store.name ?? 'file') || (native && pending.profile !== native.profile) ||
+        dirs.some(other => other !== dir && readPendingRevision(other))) throw new CredentialMutationUncertainError();
+    // Older native markers bind both profile and backend; older file markers
+    // cannot distinguish the profile cache from the explicit file cache.
+    if (!native || pending.scopeId !== undefined) assertRecoveryScope(destination, pending.scopeId);
+    if (pending.state === 'committed') throw new CredentialSyncError(pending.deleted);
+    const read = async () => {
+      if (native) return readStoreFields(native.store, native.profile);
+      const { token, secret } = readConfigForUpdate(destination.file);
+      return { token: token ?? null, secret: secret ?? null };
+    };
+    let empty: boolean;
+    try {
+      const initial = await read();
+      empty = initial.token === null && initial.secret === null;
+      if (!empty && (!initial.token || !initial.secret || !await verify({ token: initial.token, secret: initial.secret }))) {
+        throw new CredentialMutationUncertainError();
+      }
+      if (!sameFields(initial, await read())) throw new CredentialScopeChangedError();
+      for (const lock of locks) lock.assert();
+      if (canonicalPath(destination.sourceFile) !== destination.file ||
+          JSON.stringify(readPendingRevision(dir)) !== JSON.stringify(pending)) throw new CredentialScopeChangedError();
+      const guarded = native ? !empty || !!fs.lstatSync(destination.file, { throwIfNoEntry: false }) : pending.revision.startsWith('keychain:');
+      stageCredentialRevision(dir, guarded, {
+        store: pending.store, profile: pending.profile, scopeId: recoveryScopeId(destination), deleted: empty,
+      });
+      markCredentialCommitted(dir);
+    } catch (error) {
+      if (error instanceof CredentialScopeChangedError) throw error;
+      throw new CredentialMutationUncertainError();
+    }
+    finishRecovery(destination, [dir], locks, empty);
     return true;
   } finally { for (const lock of locks.reverse()) lock.release(); }
 }
@@ -201,25 +242,46 @@ function readFileBytes(file: string): string | null {
   }
 }
 
+function finishRecovery(destination: CredentialDestination, dirs: string[], locks: ReturnType<typeof lockDestination>[], deleted: boolean) {
+  const scope = { ...destination, revision: '', requireKeychain: false };
+  clearPrimedCredentials(undefined, scope);
+  try {
+    const devices = clearCache(scope);
+    const status = clearStatusCache(scope);
+    if (devices === 'failed' || status === 'failed') throw new CredentialSyncError(deleted);
+    for (const lock of locks) lock.assert();
+    for (const dir of dirs) publishPendingRevision(dir);
+  } catch {
+    // Do not expose failed cache paths, or invite another credential write.
+    throw new CredentialSyncError(deleted);
+  }
+}
+
 /** Only committed changes may be recovered by clearing both account caches. */
 export function recoverCredentialChange(): boolean {
   const destination = credentialDestination();
-  const dirs = [...new Set([destination.stateDir, ...(!destination.explicit ? [destination.cacheDir] : [])])].sort();
+  const dirs = recoveryDirs(destination);
   if (!dirs.some(dir => readPendingRevision(dir))) return false;
   const locks: ReturnType<typeof lockDestination>[] = [];
   try {
     for (const dir of dirs) locks.push(lockDestination(dir));
-    const pending = dirs.filter(dir => readPendingRevision(dir));
-    if (pending.some(dir => readPendingRevision(dir)?.state !== 'committed')) throw new CredentialMutationUncertainError();
+    const pending: string[] = [];
+    let deleted = false;
+    for (const dir of dirs) {
+      const record = readPendingRevision(dir);
+      if (!record) continue;
+      if (record.state !== 'committed') throw new CredentialMutationUncertainError();
+      // Before scope IDs, only native markers unambiguously identified a cache.
+      const legacyNative = !record.scopeId && !destination.explicit && dir === destination.cacheDir &&
+        record.profile && record.store && record.store !== 'file' && profileCacheDir(record.profile) === dir;
+      if (!legacyNative) assertRecoveryScope(destination, record.scopeId);
+      pending.push(dir);
+      deleted = !!record.deleted;
+    }
+    if (!pending.length) return false;
     if (canonicalPath(destination.sourceFile) !== destination.file) throw new CredentialScopeChangedError();
-    const scope = { ...destination, revision: '', requireKeychain: false };
-    clearPrimedCredentials(undefined, scope);
-    const devices = clearCache(scope);
-    const status = clearStatusCache(scope);
-    if (devices === 'failed' || status === 'failed') throw new CredentialSyncError();
-    for (const lock of locks) lock.assert();
-    for (const dir of pending) publishPendingRevision(dir);
-    return pending.length > 0;
+    finishRecovery(destination, pending, locks, deleted);
+    return true;
   } finally {
     for (const lock of locks.reverse()) lock.release();
   }

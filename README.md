@@ -179,8 +179,9 @@ Use the same machine, profile or config throughout. See the
 
 Interactive `codex setup`, `codex repair`, `claude-code setup` and `gemini setup`
 offer QR sign-in when credentials are missing. Non-interactive setup gives
-instructions instead of starting a login. On older CLIs without `auth qr`,
-use `switchbot auth login` or upgrade.
+instructions instead of starting a login. If the installed CLI lacks `auth qr`,
+use `switchbot auth login` for a profile. Upgrade first for an explicit
+`--config` destination or if the installed CLI cannot confirm support.
 
 For agents, start with `switchbot agent-bootstrap --compact`. An empty cache
 means the inventory is unknown; use `devices list` before choosing a target.
@@ -339,7 +340,8 @@ path and is not the bundle route. See [host verification boundaries](./docs/host
 Priority: complete env vars → OS keychain → `~/.switchbot/config.json`.
 `--config <path>` bypasses the keychain but not complete environment credentials.
 `config set-token` writes the file; an existing keychain entry still takes
-precedence unless `--config` is used.
+precedence. A protected profile remains locked if the keychain is unavailable,
+even after a file update. Use `--config` to select the file explicitly.
 
 ```bash
 switchbot auth qr                              # scan or click the official login link
@@ -384,20 +386,27 @@ field differs from a read error; external edits or changed revisions require a
 new explicit operation. Install rollback only restores the version it still owns.
 Back up and repair invalid JSON before trying to save again.
 
-`saved_unsynced` means the credentials were saved but refresh failed.
-Stop affected processes and run a full `switchbot cache clear` with the same
-`--config` or `--profile`. This completes a pending credential refresh,
-including the native keychain requirement. Clearing just `--list` or `--status`
-does not repair it. Restart and verify the account. Do not repeat the login blindly.
+`saved_unsynced` or `deleted_unsynced` means the save or deletion completed but
+refresh failed. Stop affected processes and run a full `switchbot cache clear`
+with the original `--config` or `--profile`. Do not switch between them even if
+they refer to the same file. Clearing only `--list` or `--status` cannot complete
+a refresh. Restart and verify the account. Do not repeat the login blindly.
 
-`verification_required` means a native write/delete has an uncertain result.
-Keep affected processes stopped and repair a partial pair in the OS store.
-Run `switchbot --profile <name> auth keychain recover` explicitly: under the same
-lock it checks each field, verifies a complete pair against OpenAPI (or confirms
-both fields absent), rereads it, then clears both caches and publishes the revision.
+`verification_required` means a write or deletion was interrupted. Keep affected
+processes stopped and check the original destination. Repair any partial pair
+before running the matching command:
+
+```bash
+switchbot --config ./work.json config recover      # explicitly selected file
+switchbot --profile work config recover            # profile's credential file
+switchbot --profile work auth keychain recover     # native keychain
+```
+
+Recovery verifies a complete pair against OpenAPI (or confirms both fields
+absent), rereads it under the same lock, and clears both caches before resuming.
 A partial pair, unreadable store, wrong backend or changed scope remains blocked.
-Ordinary `cache clear` cannot publish this state. Pending state from older writers
-without ownership information requires manual inspection; it is not automatically accepted.
+Ordinary `cache clear` cannot publish an unverified change. Older pending records
+without ownership information require manual inspection.
 
 `auth keychain migrate --delete-file` requires a regular, unshared profile source.
 Symlinks and shared targets are refused before native writes. Copy-only migration
@@ -408,10 +417,10 @@ is kept and reported as a partial migration with exit 1.
 Direct edits to credential files, environment variables, or an external
 keychain tool do not publish this invalidation. Stop affected long-running
 processes, run `switchbot [--profile <name> | --config <path>] cache clear`,
-then restart them with the intended credentials. MCP stops serving old MQTT
-events when the startup account changes, even within one profile. Restart
-the server or rules daemon to subscribe with the new account. Audit, policy,
-and event-history files are not cleared.
+then restart them with the intended credentials. MCP, `events mqtt-tail` and
+live rules stop processing old MQTT events when the startup account changes,
+even within one profile. Restart the affected command or server to subscribe
+with the new account. Audit, policy, and event-history files are not cleared.
 [Details and safety boundaries](./docs/agent-guide.md#profiles-and-credential-refresh).
 
 If a profile requires a native keychain, restore or unlock it before signing

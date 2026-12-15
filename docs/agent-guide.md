@@ -204,6 +204,8 @@ The tool can replace credentials for the selected profile or explicit config fil
    account tools. Have the user stop affected processes and run a full
    `switchbot cache clear` for the same destination to complete the refresh.
    Do not use `--list` or `--status`. Restart and verify the account.
+   For `verification_required`, do not retry sign-in or clear the marker.
+   Ask the user to verify the original store as described below.
    `changed` means a later credential update invalidated that result. Verify the
    intended account before proceeding. For `idle`, `expired`, `cancelled` or
    `failed`, obtain a new request before starting a fresh login.
@@ -285,13 +287,15 @@ Deletion migration rejects linked/shared source files and checks identity/conten
 again immediately before cleanup; a copy-only migration does not invalidate an
 unchanged shared file's account scope.
 
-A pending native mutation is distinct from a committed cache refresh. An uncertain
-or partial write/delete leaves `verification_required`; old REST clients and MQTT
-subscriptions stop using that scope. Only an explicit `auth keychain recover` for
-the same profile can verify a complete pair (OpenAPI) or both fields absent under
-the lock, reread it, and publish. A partial/unreadable store stays blocked.
-`cache clear` can only complete a committed change, after both caches clear.
-Do not automatically retry a credential mutation or delete a pending marker.
+An interrupted write or deletion can leave `verification_required`. Old REST
+clients, MQTT streams and live rules must stop using that scope. Have the user
+stop affected processes, inspect the original store and run `config recover`
+for a file or `auth keychain recover` for a native entry. Preserve the original
+`--config` or `--profile`, even if both select the same file. Recovery verifies
+a complete pair against OpenAPI or confirms both fields are absent, rereads
+under the lock and clears both caches. A partial or unreadable store stays blocked.
+A full `cache clear` can only complete a committed change (`saved_unsynced` or
+`deleted_unsynced`). Do not automatically retry a mutation or delete a marker.
 Unreadable revision/pending state returns one redacted runtime JSON error, exit 1.
 
 Native-keychain replacements require the keychain to be available on the next
@@ -301,7 +305,8 @@ native store before signing in; never switch to `--config` on the user's
 behalf to work around a locked keychain.
 Unchanged credentials still use the five-second keychain cache. Complete
 environment credentials take precedence; `--config` bypasses the keychain.
-`config set-token` updates the file, so an existing keychain entry still wins.
+`config set-token` updates the file without disabling the native keychain
+requirement. Selecting that file instead requires an explicit `--config`.
 External environment/keychain/file edits do not publish a revision: stop
 long-running processes, clear the affected scope's cache, and restart them.
 
