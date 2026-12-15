@@ -5,8 +5,14 @@ import { randomUUID } from 'node:crypto';
 import type { SwitchBotConfig } from '../config.js';
 import { assertValidProfileName } from '../lib/request-context.js';
 
+/** Win32 Credential Manager matches generic targets case-insensitively. */
+export function credentialProfileName(profile: string): string {
+  return process.platform === 'win32' ? profile.toLowerCase() : profile;
+}
+
 export function profileFilePath(profile: string): string {
   assertValidProfileName(profile);
+  profile = credentialProfileName(profile);
   const root = path.join(os.homedir(), '.switchbot');
   return profile === 'default' ? path.join(root, 'config.json') : path.join(root, 'profiles', `${profile}.json`);
 }

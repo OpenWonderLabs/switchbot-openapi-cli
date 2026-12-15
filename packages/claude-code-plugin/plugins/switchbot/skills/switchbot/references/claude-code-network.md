@@ -14,7 +14,9 @@ The MCP server requires outbound HTTPS to `api.switch-bot.com`. Check:
 
 Network failures are not a reason to log in again. If credentials are missing
 or rejected, follow the skill's **Credentials** guidance. For private terminal
-sign-in, ask the user to run:
+sign-in, keep the same `--profile` or `--config` on both commands. Upgrade
+first if CLI support is unknown or `--config` requires a newer CLI with QR
+support. When QR is available, ask the user to run:
 
 ```bash
 switchbot auth qr

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { getConfigPath } from '../utils/flags.js';
 import { getActiveProfile } from '../lib/request-context.js';
-import { canonicalPath, profileFilePath } from './files.js';
+import { canonicalPath, credentialProfileName, profileFilePath } from './files.js';
 
 export interface CredentialDestination {
   key: string;
@@ -13,6 +13,7 @@ export interface CredentialDestination {
   sourceFile: string;
   file: string;
   explicit: boolean;
+  legacyCacheDir?: string;
 }
 
 export interface CredentialScope extends CredentialDestination {
@@ -27,9 +28,13 @@ function hash(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export function profileCacheDir(profile: string): string {
+function cacheDirForName(name: string): string {
   const root = path.join(os.homedir(), '.switchbot');
-  return profile === 'default' ? root : path.join(root, 'cache', hash(profile));
+  return name === 'default' ? root : path.join(root, 'cache', hash(name));
+}
+
+export function profileCacheDir(profile: string): string {
+  return cacheDirForName(credentialProfileName(profile));
 }
 
 /** Never read or remove project files named devices.json/status.json as caches. */
@@ -44,7 +49,7 @@ function fileCacheDir(file: string): string {
 /** A file and its profile share a lock and revision, not their cache: only the profile can use a native keychain. */
 function fileStateDir(file: string): string {
   const root = profileCacheDir('default');
-  const relative = path.relative(canonicalPath(root), file);
+  const relative = credentialProfileName(path.relative(canonicalPath(root), file));
   if (relative === 'config.json') return root;
   if (path.dirname(relative) === 'profiles' && relative.endsWith('.json')) {
     const name = path.basename(relative, '.json');
@@ -59,7 +64,9 @@ export function credentialDestination(profile = getActiveProfile() ?? 'default',
   const file = canonicalPath(sourceFile);
   const cacheDir = override ? fileCacheDir(file) : profileCacheDir(profile);
   const stateDir = !override && file === sourceFile ? cacheDir : fileStateDir(file);
-  return { key: cacheDir, cacheDir, stateDir, file, sourceFile, explicit: !!override };
+  const destination: CredentialDestination = { key: cacheDir, cacheDir, stateDir, file, sourceFile, explicit: !!override };
+  if (!override && credentialProfileName(profile) !== profile) destination.legacyCacheDir = cacheDirForName(profile);
+  return destination;
 }
 
 export class CredentialStateError extends Error {
@@ -132,9 +139,15 @@ export function hasPendingRevision(stateDir: string): boolean {
  * remove the profile's keychain requirement or import another profile's. */
 export function destinationRevision(destination: CredentialDestination): string {
   const shared = readCredentialRevision(destination.stateDir);
-  if (destination.explicit || destination.stateDir === destination.cacheDir) return shared;
-  const native = readCredentialRevision(destination.cacheDir);
-  const prefix = native.startsWith('keychain:') ? 'keychain:' : '';
+  if (destination.explicit) return shared;
+  const linked = destination.stateDir !== destination.cacheDir;
+  const native = linked ? readCredentialRevision(destination.cacheDir) : shared;
+  // Older Windows versions hashed the original spelling. Never let the move
+  // to a shared scope silently reactivate a protected profile's backup file.
+  const guarded = native.startsWith('keychain:') || (destination.legacyCacheDir &&
+    readCredentialRevision(destination.legacyCacheDir).startsWith('keychain:'));
+  if (!linked) return guarded && !native.startsWith('keychain:') ? `keychain:${native}` : native;
+  const prefix = guarded ? 'keychain:' : '';
   return prefix + hash(`${native}\0${destination.file}\0${shared}`);
 }
 

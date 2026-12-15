@@ -53,6 +53,17 @@ function seedCache(dir: string): string[] {
 }
 
 describe('reset --dry-run', () => {
+  it.runIf(process.platform === 'win32')('plans each Windows profile only once, including aliases of default', async () => {
+    write(profileFilePath('office'));
+    const preview = async (profile: string) => {
+      const res = await runCli(registerResetCommand, ['--profile', profile, '--dry-run', '--json', 'reset']);
+      expect(res.exitCode).toBeNull();
+      return JSON.parse(res.stdout.join('')).data.wouldDelete.filter((label: string) => /^(Credentials|Config file)/.test(label));
+    };
+    expect(await preview('OFFICE')).toEqual(['Credentials (OFFICE)', 'Config file (config.json)']);
+    expect(await preview('DEFAULT')).toEqual(['Credentials (DEFAULT)', 'Credentials (office)']);
+  });
+
   it('lists items that would be deleted without touching filesystem', async () => {
     const file = write(profileFilePath('default'));
     const prior = readCredentialScope();
@@ -211,6 +222,44 @@ describe('reset --json', () => {
       expect.objectContaining({ key: 'status', status: 'absent' }),
     ]));
     expect(fs.existsSync(path.join(root, 'devices.json'))).toBe(false);
+  });
+
+  it('marks only the deleted default file when its cache cannot be cleared', async () => {
+    const file = write(profileFilePath('default'), JSON.stringify({ token: 'fixture-token', secret: 'fixture-secret' }));
+    fs.mkdirSync(path.join(readCredentialScope().cacheDir, 'status.json'), { recursive: true });
+
+    const res = await runCli(registerResetCommand, ['--profile', 'office', '--json', 'reset', '--yes']);
+    expect(res.exitCode).toBe(1);
+    expect(fs.existsSync(file)).toBe(false);
+    const { results } = JSON.parse(res.stdout.join('')).error;
+    expect(results).toMatchObject([
+      { key: 'config-file', status: 'failed', state: 'deleted_unsynced', error: expect.stringMatching(/credentials deleted.*cache clear/i) },
+      { key: 'creds:office', status: 'removed' },
+    ]);
+    expect(results[1]).not.toHaveProperty('state');
+    expect([...res.stdout, ...res.stderr].join('')).not.toMatch(/fixture-token|fixture-secret/);
+  });
+
+  it('marks only the partially deleted native profile as requiring verification', async () => {
+    const fields: { token: string | null; secret: string } = { token: 'fixture-token', secret: 'fixture-secret' };
+    selectMock.mockResolvedValue({
+      name: 'keychain',
+      read: async () => ({ ...fields }),
+      delete: async () => {
+        fields.token = null;
+        throw new Error(`native helper failed: ${fields.secret}`);
+      },
+    });
+
+    const res = await runCli(registerResetCommand, ['--profile', 'office', '--json', 'reset', '--yes']);
+    expect(res.exitCode).toBe(1);
+    const { results } = JSON.parse(res.stdout.join('')).error;
+    expect(results).toMatchObject([
+      { key: 'config-file', status: 'absent' },
+      { key: 'creds:office', status: 'failed', state: 'verification_required', error: expect.stringContaining('auth keychain recover') },
+    ]);
+    expect(results[0]).not.toHaveProperty('state');
+    expect([...res.stdout, ...res.stderr].join('')).not.toMatch(/native helper failed|fixture-token|fixture-secret/);
   });
 
   it('does not silently substitute the file store for a protected keychain during reset', async () => {

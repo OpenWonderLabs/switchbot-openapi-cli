@@ -519,12 +519,14 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
         try {
           const syncError = localLogin?.syncError();
           if (syncError) return mcpError('runtime', 1, syncError);
-          await primeCredentials(getActiveProfile() ?? 'default');
-          // loadConfig() exits a CLI process on missing credentials. Keep the
-          // stdio connection alive so the user can complete or repeat login.
+          const profile = getActiveProfile();
+          await primeCredentials(profile ?? 'default');
           if (localLogin && !tryLoadConfig()) {
             return mcpError('runtime', 1, 'No SwitchBot credentials. Complete auth_login before using account tools.');
           }
+          // Keep the selected HTTP/stdio profile through signing. Await here
+          // so a late config failure also becomes a structured tool error.
+          return await withRequestContext({ profile, transport: 'mcp' }, () => callback(args, extra));
         } catch (error) {
           return apiErrorToMcpError(error);
         }

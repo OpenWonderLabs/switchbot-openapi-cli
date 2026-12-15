@@ -103,7 +103,9 @@ describe('MCP bootstrap', () => {
       for (const advice of [mcp.stderr, setup.stdout]) {
         assert.match(advice, reason);
         assert.match(advice, /switchbot auth qr[\s\S]*private terminal/);
-        assert.match(advice, /switchbot auth login.*private terminal/);
+        assert.match(advice, /same --profile or --config/);
+        assert.match(advice, /switchbot auth --help.*switchbot auth login.*profiles only.*private terminal/);
+        assert.match(advice, /[Uu]pgrade.*--config.*QR.*unknown/);
         assert.match(advice, /private chat.*show the QR and official link directly/);
         assert.match(advice, /Never.*group.*public/);
         assert.match(advice, /Confirm before saving/);

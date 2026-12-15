@@ -327,8 +327,11 @@ repairing credentials, retry explicitly. HTTP authentication, profile-selection,
 and unknown-profile lookup failures remain transport errors.
 
 Implicit and explicit `default` use the same legacy cache paths. Named
-profiles use the full SHA-256 of their name for credential/cache isolation;
-obsolete short-hash inventory/status caches are ignored, not migrated.
+profiles use the full SHA-256 of their name for credential/cache isolation.
+On Windows, credential profile names are case-insensitive: `Work` and `work`
+share a credential destination, lock and cache. Use the original spelling
+when upgrading an existing profile. Other platforms retain case distinctions.
+Obsolete short-hash inventory/status caches are ignored, not migrated.
 Refresh inventory with `switchbot --profile <name> devices list`.
 `--config` isolates each file's caches under a sibling `.switchbot-cache`
 directory. Old sibling cache files are ignored. Stop older MCP servers and

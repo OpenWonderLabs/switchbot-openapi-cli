@@ -1213,21 +1213,27 @@ describe('direct SwitchBot scan login', () => {
   describe.runIf(process.platform === 'linux' && existsSync('/usr/bin/script'))('interactive terminal', () => {
     const workFile = () => join(home, '.switchbot', 'profiles', 'work.json');
 
-    qrTest('creates a temporary PNG without --json and scopes every follow-up command to the same profile and session', async () => {
+    qrTest.each(['save', 'replace'])('scopes private PNG commands and warns before %s without --json', async operation => {
+      const original = JSON.stringify({ token: 'original', secret: 'original-secret' });
+      if (operation === 'replace') {
+        mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+        writeFileSync(workFile(), original);
+      }
       const tty = terminal('', 'linked', 'work', 'before', '--output "$HOME/private.png"');
       expect(await tty.done).toBe(0);
       expect(tty.output()).toContain('https://sp.oauth.switchbot.net/login?');
       const id = tty.output().match(/switchbot --profile work auth qr --cancel ([a-f0-9-]{36})/)?.[1];
       expect(id).toBeTruthy();
       expect(tty.output()).toContain(`switchbot --profile work auth qr --status ${id}`);
-      expect(tty.output()).toContain(`switchbot --profile work auth qr --confirm ${id}`);
+      expect(tty.output()).toContain(`Only after signing in yourself, ${operation} credentials: switchbot --profile work auth qr --confirm ${id}`);
       const file = join(home, 'private.png');
       expect(readFileSync(file).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
       const result = await cli(['--profile', 'work', 'auth', 'qr', '--cancel', id!]);
       expect(result.code).toBe(0);
       expect(result.out).toContain('cancelled');
       expect(existsSync(file)).toBe(false);
-      expect(existsSync(workFile())).toBe(false);
+      if (operation === 'replace') expect(readFileSync(workFile(), 'utf8')).toBe(original);
+      else expect(existsSync(workFile())).toBe(false);
     }, 10_000);
 
     qrTest.each(['open-throw', 'open-error', 'open-exit'])('keeps the private page usable after %s and saves to the named profile', async mode => {

@@ -132,7 +132,12 @@ Inspect the active backend with `switchbot auth keychain describe --json`. Reset
 3. Include `expiresAt`, the destination (profile name or selected config, never its path) and whether saving would replace credentials. Ask the user to scan in the SwitchBot App or open the link on the CLI computer, then report back. Warn against forwarding. Keep `sessionId` private, never expose tokens or secrets, and **end the turn**. Do not delete an image before delivery or poll while the user signs in.
 4. On return, run `switchbot auth qr --status <sessionId> --json` or MCP `action=status`. Only in `awaiting_confirmation`, after the user confirms they personally signed in and explicitly approves saving or replacing at that destination, run `switchbot auth qr --confirm <sessionId> --json` or `action=confirm`. A scan alone is not consent. On refusal use `--cancel <sessionId>` or `action=cancel`. Pass the same `sessionId` to each MCP action. Never retry automatically. Only after `connected`, verify with `list_devices` or `switchbot devices list --json`.
 
-**Private terminal fallback.** Direct the user to run `switchbot auth qr` themselves in a private terminal. `--browser` opens a private page; `--ascii` forces terminal display. Explicit `--profile` or `--config` saves immediately after terminal sign-in. If QR is unsupported, use `switchbot auth login` privately. Never run interactive login for the user. Default MCP has no `auth_login`; do not expand permissions. If only `--local-auth` is enabled and the CLI is unavailable, a private user can request the local page instead; confirm there and check `action=status`.
+**Private terminal fallback.** Never run interactive login for the user. Keep the requested `--profile` or `--config` on every command, including verification. Never substitute the default destination.
+
+- If supported, ask the user to run `switchbot auth qr` in a private terminal. `--browser` opens a private page; `--ascii` forces terminal display. Explicit `--profile` or `--config` saves immediately after terminal sign-in.
+- If `switchbot auth --help` lists `login` but not `qr`, use `switchbot auth login` **for profiles only**. With `--config` and no QR support, or if login support is unknown, upgrade the CLI first. A failed sign-in is not a capability check. Follow the CLI's recovery instructions, not another login.
+
+Default MCP has no `auth_login`; do not expand permissions. If only `--local-auth` is enabled for the requested destination and the CLI is unavailable, a private user can request the local page instead; confirm there and check `action=status`.
 
 ---
 

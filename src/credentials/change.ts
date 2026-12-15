@@ -4,7 +4,7 @@ import lockfile from 'proper-lockfile';
 import { clearCache, clearStatusCache } from '../devices/cache.js';
 import { clearPrimedCredentials, KeychainCredentialsUnavailableError } from './prime.js';
 import { readStoreFields, sameFields, type CredentialStore, type CredentialBundle } from './keychain.js';
-import { canonicalPath, readConfigForUpdate } from './files.js';
+import { canonicalPath, credentialProfileName, readConfigForUpdate } from './files.js';
 import {
   credentialDestination, CredentialScopeChangedError, destinationRevision, discardPendingRevision,
   markCredentialCommitted, publishPendingRevision, readCredentialRevision, readPendingRevision,
@@ -114,7 +114,7 @@ export async function commitCredentialChange<T>(
     const guards = revisionDirs.map(dir => {
       if (keychain && dir === scope.cacheDir) return options.nativeGuard ?? (backend === 'keychain' || !!fs.lstatSync(scope.file, { throwIfNoEntry: false }));
       // Updating a file cannot authorize switching away from a protected native account.
-      return readCredentialRevision(dir).startsWith('keychain:');
+      return (dir === scope.cacheDir && scope.requireKeychain) || readCredentialRevision(dir).startsWith('keychain:');
     });
     options.beginCommit?.();
     for (let i = 0; i < revisionDirs.length; i++) stageCredentialRevision(revisionDirs[i], !!guards[i], owner);
@@ -198,7 +198,8 @@ async function verifyPendingChange(destination: CredentialDestination, verify: V
     for (const name of dirs) locks.push(lockDestination(name));
     const pending = readPendingRevision(dir);
     if (!pending) return false;
-    if (pending.store !== (native?.store.name ?? 'file') || (native && pending.profile !== native.profile) ||
+    if (pending.store !== (native?.store.name ?? 'file') ||
+        (native && (!pending.profile || credentialProfileName(pending.profile) !== credentialProfileName(native.profile))) ||
         dirs.some(other => other !== dir && readPendingRevision(other))) throw new CredentialMutationUncertainError();
     // Older native markers bind both profile and backend; older file markers
     // cannot distinguish the profile cache from the explicit file cache.

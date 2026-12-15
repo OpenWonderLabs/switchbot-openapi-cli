@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { makeRunAuthSetup } from '../bin/auth.js';
 
 function makeOkCliCheck(version = '3.9.0') {
@@ -122,21 +124,41 @@ describe('runAuthSetup', () => {
     });
   }
 
-  it('propagates a cancelled QR sign-in without logout or a second login', async () => {
-    const { spawn, calls } = makeSpawn(130);
-    const run = makeRunAuthSetup({
-      checkCli: makeOkCliCheck(),
-      checkCredentials: makeFailCredCheck('credentials-invalid'),
-      terminal,
-      exec: authHelp('login', 'qr'),
-      runInherit: spawn,
+  for (const [exitCode, diagnostic] of [
+    [130, 'Sign-in cancelled.'],
+    [1, 'Credentials saved, but account cache synchronization failed. Run switchbot cache clear.'],
+    [1, 'Credential change incomplete: the destination requires verification. Use auth keychain recover.'],
+  ]) {
+    it(`preserves the QR outcome without recommending another login: ${diagnostic}`, async () => {
+      const { spawn, calls } = makeSpawn(exitCode);
+      const run = makeRunAuthSetup({
+        checkCli: makeOkCliCheck(),
+        checkCredentials: makeFailCredCheck('credentials-invalid'),
+        terminal,
+        exec: authHelp('login', 'qr'),
+        runInherit: (cmd, args) => {
+          process.stderr.write(`${diagnostic}\n`);
+          return spawn(cmd, args);
+        },
+      });
+      const result = await captureStderr(run);
+      assert.equal(result.code, exitCode);
+      assert.deepEqual(calls, [{ cmd: 'switchbot', args: ['auth', 'qr'] }]);
+      assert.ok(result.output.includes(diagnostic));
+      assert.doesNotMatch(result.output, /auth (login|qr|logout)|Login failed|retry|Setup complete/i);
     });
-    const result = await captureStderr(run);
-    assert.equal(result.code, 130);
-    assert.deepEqual(calls, [{ cmd: 'switchbot', args: ['auth', 'qr'] }]);
-    assert.match(result.output, /Login failed/);
-    assert.doesNotMatch(result.output, /auth login/);
-  });
+  }
+
+  for (const args of [['--config', 'private.json'], ['--profile=office']]) {
+    it(`does not silently use the active profile for ${args[0]}`, () => {
+      const helper = fileURLToPath(new URL('../bin/auth.js', import.meta.url));
+      const result = spawnSync(process.execPath, [helper, ...args], { encoding: 'utf8', env: { PATH: '' } });
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /--profile.*--config.*private terminal/);
+      assert.match(result.stderr, /upgrade.*QR/i);
+      assert.doesNotMatch(result.stderr, /private\.json|office|auth login|switchbot auth qr/);
+    });
+  }
 
   it('keeps legacy recovery instructions compatible after browser login fails', async () => {
     const { spawn, calls } = makeSpawn(1);
@@ -165,6 +187,8 @@ describe('runAuthSetup', () => {
     const result = await captureStderr(run);
     assert.equal(result.code, 1);
     assert.match(result.output, /switchbot auth --help.*private terminal/);
+    assert.match(result.output, /upgrade/i);
+    assert.doesNotMatch(result.output, /auth (login|qr)/);
     assert.deepEqual(calls, []);
   });
 

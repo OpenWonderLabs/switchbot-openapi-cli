@@ -23,7 +23,7 @@ import readline from 'node:readline';
 import { resolvePolicyPath } from '../policy/load.js';
 import { skillLinkPathFor, type AgentName } from '../install/default-steps.js';
 import { selectCredentialStore } from '../credentials/keychain.js';
-import { deleteStoredCredentials } from '../credentials/change.js';
+import { CredentialMutationUncertainError, CredentialSyncError, deleteStoredCredentials } from '../credentials/change.js';
 import { readCredentialScope } from '../credentials/scope.js';
 import { isJsonMode, printJson } from '../utils/output.js';
 import { getActiveProfile } from '../lib/request-context.js';
@@ -67,6 +67,7 @@ interface ActionOutcome {
   status: ActionStatus;
   detail?: string;
   error?: string;
+  state?: CredentialSyncError['state'] | CredentialMutationUncertainError['state'];
 }
 
 export function registerUninstallCommand(program: Command): void {
@@ -178,6 +179,7 @@ Examples:
               status: 'failed',
               detail: `profile=${profile}`,
               error: err instanceof Error ? err.message : String(err),
+              ...(err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError ? { state: err.state } : {}),
             };
           }
         },

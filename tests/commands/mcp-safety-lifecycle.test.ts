@@ -137,6 +137,36 @@ describe('MCP Light Bars live parameter validation', () => {
   });
 });
 
+it('survives losing --config between the inventory and scene requests of one account overview', async () => {
+  vi.stubEnv('SWITCHBOT_TOKEN', '');
+  vi.stubEnv('SWITCHBOT_SECRET', '');
+  const file = path.join(tmp, 'config.json');
+  saveConfig('fixture-token', 'fixture-secret');
+  const dispatched: string[] = [];
+  axios.defaults.adapter = async config => {
+    dispatched.push(config.url!);
+    // No revision change: it is the signing read, not a scope check or
+    // tool-entry preflight, that discovers the missing credential file.
+    fs.unlinkSync(file);
+    return { status: 200, statusText: 'OK', headers: {}, config,
+      data: { statusCode: 100, body: { deviceList: [], infraredRemoteList: [] } } };
+  };
+  const { client, server } = await connectMcp();
+  try {
+    const result = await client.callTool({ name: 'account_overview', arguments: {} });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { error: { kind: 'runtime', code: 1, message: expect.stringContaining('--config') } },
+    });
+    expect(dispatched).toEqual(['/v1.1/devices']);
+    const catalog = await client.callTool({ name: 'search_catalog', arguments: { query: 'Bot', limit: 1 } });
+    expect(catalog.structuredContent).toMatchObject({ total: 1 });
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 describe('MCP resolved device type safety', () => {
   it('keeps offline catalog, history and policy tools usable while replacement credentials are locked', async () => {
     vi.stubEnv('SWITCHBOT_TOKEN', '');

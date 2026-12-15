@@ -1,6 +1,7 @@
 import fs from 'node:fs';
-import { canonicalPath, parseConfigForUpdate, writeConfigFile } from './files.js';
-import { commitCredentialChange } from './change.js';
+import path from 'node:path';
+import { canonicalPath, parseConfigForUpdate, profileFilePath, writeConfigFile } from './files.js';
+import { commitCredentialChange, CredentialMutationUncertainError, CredentialSyncError } from './change.js';
 import { captureCredentialTarget, assertCredentialTarget, targetUnchanged } from './target.js';
 import { CredentialScopeChangedError, type CredentialScope } from './scope.js';
 import { CredentialReadError, type CredentialStore } from './keychain.js';
@@ -11,6 +12,26 @@ export class MigrationSourceMissingError extends Error {
   constructor() { super('Source credential file not found. Select a profile with a readable credential file.'); }
 }
 
+// A symlink pointing *at* the selected file does not increase its hard-link
+// count. Check the other profile entries on every ownership check, including
+// the final one after the native write and immediately before removal.
+function hasProfileAlias(source: fs.Stats): boolean {
+  const config = profileFilePath('default');
+  const profiles = path.join(path.dirname(config), 'profiles');
+  const pointsToSource = (file: string) => {
+    const target = fs.statSync(file, { throwIfNoEntry: false });
+    return target?.dev === source.dev && target.ino === source.ino;
+  };
+  try {
+    if (fs.lstatSync(config, { throwIfNoEntry: false })?.isSymbolicLink() && pointsToSource(config)) return true;
+    if (!fs.statSync(profiles, { throwIfNoEntry: false })) return false;
+    return fs.readdirSync(profiles, { withFileTypes: true }).some(entry =>
+      entry.isSymbolicLink() && /\.json$/i.test(entry.name) && pointsToSource(path.join(profiles, entry.name)));
+  } catch {
+    throw new CredentialReadError();
+  }
+}
+
 function readSource(scope: CredentialScope, deleting: boolean) {
   let stat: fs.Stats;
   try { stat = fs.lstatSync(scope.sourceFile); }
@@ -18,7 +39,7 @@ function readSource(scope: CredentialScope, deleting: boolean) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new MigrationSourceMissingError();
     throw new CredentialReadError();
   }
-  if (deleting && (stat.isSymbolicLink() || stat.nlink !== 1 || scope.stateDir !== scope.cacheDir)) {
+  if (deleting && (stat.isSymbolicLink() || stat.nlink !== 1 || scope.stateDir !== scope.cacheDir || hasProfileAlias(stat))) {
     throw new Error('Refusing deletion migration through a symbolic link or shared account file. Use a regular source file owned by this profile.');
   }
   const file = canonicalPath(scope.sourceFile);
@@ -48,6 +69,7 @@ export async function migrateCredentials(profile: string, store: CredentialStore
   };
   let cleanup: MigrationSourceCleanup = 'kept';
   let cleanupFailed = false;
+  let recoveryError: CredentialSyncError | CredentialMutationUncertainError | undefined;
   await commitCredentialChange(scope, 'keychain', async () => {
     await store.set(profile, { token, secret }, target.fields);
     if (deleteFile) {
@@ -73,6 +95,10 @@ export async function migrateCredentials(profile: string, store: CredentialStore
     // have one revision. Copy-only migration publishes only the native scope.
     changesFile: deleteFile,
     owner: { store: store.name, profile },
+  }).catch((error: unknown) => {
+    // A failed publication does not undo the native copy or complete source cleanup.
+    if (!cleanupFailed || !(error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError)) throw error;
+    recoveryError = error;
   });
-  return { sourceFile: scope.sourceFile, cleanup: cleanup as MigrationSourceCleanup, cleanupFailed };
+  return { sourceFile: scope.sourceFile, cleanup: cleanup as MigrationSourceCleanup, cleanupFailed, recoveryError };
 }

@@ -6,17 +6,31 @@ import chalk from 'chalk';
 import { isJsonMode, printJson, exitWithError } from '../utils/output.js';
 import { isDryRun, getConfigPath } from '../utils/flags.js';
 import { selectCredentialStore, readStoreFields, sameFields, type CredentialStore } from '../credentials/keychain.js';
+import { credentialProfileName } from '../credentials/files.js';
 import { listProfiles } from '../config.js';
 import { getActiveProfile } from '../lib/request-context.js';
 import { resetListCache, resetStatusCache } from '../devices/cache.js';
-import { assertCredentialStore, commitCredentialChange } from '../credentials/change.js';
+import { assertCredentialStore, commitCredentialChange, CredentialMutationUncertainError, CredentialSyncError } from '../credentials/change.js';
 import { configCacheDir, profileCacheDir, readCredentialScope, CredentialScopeChangedError } from '../credentials/scope.js';
 import { idempotencyCache } from '../lib/idempotency.js';
 import { resolveDeviceHistoryDir } from '../mcp/device-history.js';
 import { getMetaFilePath } from '../devices/device-meta.js';
 
-type ResetResult = { key: string; label: string; status: 'removed' | 'absent' | 'failed'; error?: string };
+type ResetResult = {
+  key: string;
+  label: string;
+  status: 'removed' | 'absent' | 'failed';
+  error?: string;
+  state?: CredentialSyncError['state'] | CredentialMutationUncertainError['state'];
+};
 type DataItem = { key: string; label: string; path: string };
+
+function credentialFailure(target: Pick<ResetResult, 'key' | 'label'>, err: unknown): ResetResult {
+  return {
+    ...target, status: 'failed', error: err instanceof Error ? err.message : String(err),
+    ...(err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError ? { state: err.state } : {}),
+  };
+}
 
 async function confirm(question: string): Promise<boolean> {
   if (!process.stdin.isTTY) return false;
@@ -100,9 +114,16 @@ function planReset(profile: string, configOverride: string | undefined, keepCred
       { key: `status${suffix}`, label: `Status cache${label}`, path: path.join(cacheDir, 'status.json') },
     );
   }
-  const profiles = configOverride || keepCredentials ? [] : [...new Set([profile, ...listProfiles()])];
-  const fileOnly = !keepCredentials && (configOverride || !profiles.includes('default'));
-  return { profiles, dataItems, fileOnly };
+  const profiles = new Map<string, string>();
+  if (!configOverride && !keepCredentials) {
+    profiles.set(credentialProfileName(profile), profile);
+    for (const discovered of listProfiles()) {
+      const name = credentialProfileName(discovered);
+      if (!profiles.has(name)) profiles.set(name, discovered);
+    }
+  }
+  const fileOnly = !keepCredentials && !profiles.has('default');
+  return { profiles: [...profiles.values()], dataItems, fileOnly };
 }
 
 function statusIcon(status: ResetResult['status']): string {
@@ -192,7 +213,7 @@ With --config, only the selected file and its local data are targeted, not the k
           recordCaches(scope.cacheDir, cleared);
           results.push({ ...target, status: cleared.result });
         } catch (err) {
-          results.push({ ...target, status: 'failed', error: err instanceof Error ? err.message : String(err) });
+          results.push(credentialFailure(target, err));
         }
       }
       if (profiles.length) {
@@ -229,7 +250,7 @@ With --config, only the selected file and its local data are targeted, not the k
             recordCaches(scope.cacheDir, cleared);
             results.push({ ...target, status: 'removed' });
           } catch (err) {
-            results.push({ ...target, status: 'failed', error: err instanceof Error ? err.message : String(err) });
+            results.push(credentialFailure(target, err));
           }
         }
       }

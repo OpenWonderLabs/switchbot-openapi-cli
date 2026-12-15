@@ -106,6 +106,40 @@ describe('switchbot uninstall credential removal', () => {
     expect(readCredentialScope(profile, true)).toEqual(prior);
   });
 
+  it.each([
+    ['deleted_unsynced', /credentials deleted.*cache clear/i],
+    ['verification_required', /config recover/i],
+  ] as const)('reports %s only on the affected credential outcome', async (state, message) => {
+    const store = createFileBackend();
+    await store.set(profile, credentials);
+    if (state === 'deleted_unsynced') {
+      fs.mkdirSync(path.join(readCredentialScope(profile, true).cacheDir, 'status.json'), { recursive: true });
+    } else {
+      const remove = store.delete;
+      store.delete = async target => {
+        await remove(target);
+        throw new Error(`lost acknowledgement: ${credentials.secret}`);
+      };
+    }
+    vi.spyOn(keychain, 'selectCredentialStore').mockResolvedValue(store);
+
+    const res = await runCommand(registerUninstallCommand, [
+      '--json', '--profile', profile, 'uninstall', '--agent', 'none', '--yes',
+    ]);
+    expect(res.exitCode).toBe(3);
+    expect(await store.get(profile)).toBeNull();
+    const { data } = JSON.parse(res.stdout.join(''));
+    expect(data).toMatchObject({
+      ok: false,
+      outcomes: [
+        { action: 'remove-credentials', status: 'failed', state, error: expect.stringMatching(message) },
+        { action: 'remove-policy', status: 'skipped' },
+      ],
+    });
+    expect(data.outcomes[1]).not.toHaveProperty('state');
+    expect([...res.stdout, ...res.stderr].join('')).not.toMatch(/lost acknowledgement|fixture-token|fixture-secret/);
+  });
+
   it('reports contention without deleting the credentials of the competing writer', async () => {
     const store = createFileBackend();
     vi.spyOn(keychain, 'selectCredentialStore').mockResolvedValue(store);

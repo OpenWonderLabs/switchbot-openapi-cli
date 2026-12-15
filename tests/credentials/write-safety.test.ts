@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { registerAuthCommand } from '../../src/commands/auth.js';
@@ -13,7 +14,10 @@ import { migrateCredentials } from '../../src/credentials/migrate.js';
 import { profileFilePath } from '../../src/credentials/files.js';
 import { createFileBackend } from '../../src/credentials/backends/file.js';
 import { publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
-import { __resetPrimedCredentials } from '../../src/credentials/prime.js';
+import { __resetPrimedCredentials, primeCredentials } from '../../src/credentials/prime.js';
+import { loadMqttAccount } from '../../src/mqtt/account.js';
+import { loadCache, updateCacheFromDeviceList } from '../../src/devices/cache.js';
+import { IdempotencyCache } from '../../src/lib/idempotency.js';
 import { stepPromptCredentials, stepWriteKeychain, type InstallContext } from '../../src/install/default-steps.js';
 import { runInstall } from '../../src/install/steps.js';
 import { withRequestContext } from '../../src/lib/request-context.js';
@@ -205,6 +209,60 @@ describe('interrupted credential recovery', () => {
     expect(JSON.parse((await clear()).stdout[0]).data.credentialsSynchronized).toBe(true);
     expect(fs.existsSync(cache)).toBe(false);
     expect(boundary.verify).not.toHaveBeenCalled();
+  });
+});
+
+describe('Windows Credential Manager profile aliases', () => {
+  const platform = process.platform;
+  beforeEach(() => { Object.defineProperty(process, 'platform', { value: 'win32' }); });
+  afterEach(() => { Object.defineProperty(process, 'platform', { value: platform }); });
+
+  it.each(['Work', 'DEFAULT'])('retires %s caches, subscriptions and waiting writers when its alias changes', async profile => {
+    const alias = profile.toLowerCase();
+    const cache = new IdempotencyCache(60_000, 8, readCredentialScope);
+    const stale = await captureCredentialTarget(profile);
+    await primeCredentials(profile);
+    const account = withRequestContext({ profile }, () => {
+      updateCacheFromDeviceList({ deviceList: [{ deviceId: 'old', deviceName: 'Old' }], infraredRemoteList: [] });
+      return loadMqttAccount();
+    });
+    expect(withRequestContext({ profile }, () => account?.isCurrent())).toBe(true);
+    await cache.run('request', async () => 'old', undefined, profile);
+    await saveCredentialTarget(await captureCredentialTarget(alias), next);
+    expect(withRequestContext({ profile }, () => account?.isCurrent())).toBe(false);
+    expect(withRequestContext({ profile }, loadCache)).toBeNull();
+    expect(await cache.run('request', async () => 'new', undefined, profile)).toEqual({ result: 'new', replayed: false });
+    await expect(saveCredentialTarget(stale, old)).rejects.toThrow(/changed/);
+    expect(store.set).toHaveBeenCalledOnce();
+    expect(readCredentialScope(profile).requireKeychain).toBe(true);
+  });
+
+  it('shares the pending lock and native recovery across spellings but not across accounts', async () => {
+    const original = readCredentialScope('Work');
+    const alias = readCredentialScope('work');
+    const overwrite = vi.fn();
+    store.delete.mockImplementation(async () => {
+      await expect(commitCredentialChange(alias, 'keychain', overwrite)).rejects.toThrow(/in progress/);
+      fields.token = null;
+      throw new Error('partial deletion');
+    });
+    await expect(deleteStoredCredentials(original, store, 'Work')).rejects.toThrow(/verification/);
+    expect(overwrite).not.toHaveBeenCalled();
+    expect(() => readCredentialScope('work')).toThrow(/incomplete/);
+    expect(await recoverNativeCredentialChange('other', store, boundary.verify)).toBe(false);
+    fields = { ...next };
+    expect(await recoverNativeCredentialChange('work', store, async value => value.token === next.token)).toBe(true);
+    expect(readCredentialScope('Work').requireKeychain).toBe(true);
+  });
+
+  it('does not unlock an existing mixed-case keychain profile during upgrade', async () => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
+    write(profileFilePath('Work'), old);
+    boundary.select.mockResolvedValue(createFileBackend());
+    await expect(primeCredentials('Work')).rejects.toThrow(/keychain/i);
+    expect(withRequestContext({ profile: 'Work' }, tryLoadConfig)).toBeNull();
   });
 });
 
@@ -429,6 +487,57 @@ describe('credential write ownership regressions', () => {
     expect(result.exitCode).toBe(1);
     expect(store.set).not.toHaveBeenCalled();
     expect(JSON.parse(fs.readFileSync(other, 'utf8'))).toEqual(old);
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    ['personal', 'work'], ['personal', 'default'], ['default', 'work'],
+  ])('rejects migration of a regular %s source also used by %s', async (profile, alias) => {
+    const source = profileFilePath(profile);
+    const link = profileFilePath(alias);
+    write(source, old);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(path.relative(path.dirname(link), source), link);
+    const result = await runCli(registerAuthCommand, ['--profile', profile, 'auth', 'keychain', 'migrate', '--delete-file', '--json']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout.join('')).error.message).toMatch(/shared account file/);
+    expect(store.set).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(link, 'utf8'))).toEqual(old);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the source when another profile starts using it during the native write', async () => {
+    const source = profileFilePath('personal');
+    const link = profileFilePath('work');
+    write(source, { ...old, label: 'keep' });
+    store.set.mockImplementation(async (_profile, value) => {
+      fields = { ...value };
+      fs.symlinkSync(source, link);
+    });
+    const result = await runCli(registerAuthCommand, ['--profile', 'personal', 'auth', 'keychain', 'migrate', '--delete-file', '--json']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout.join('')).error).toMatchObject({ migrated: true, sourceDeleted: false, sourceScrubbed: false });
+    expect(JSON.parse(fs.readFileSync(link, 'utf8'))).toEqual({ ...old, label: 'keep' });
+  });
+
+  it.each(['saved_unsynced', 'verification_required'])('reports partial migration together with %s', async state => {
+    const file = profileFilePath('default');
+    const dir = readCredentialScope().cacheDir;
+    write(file, old);
+    store.set.mockImplementation(async (_profile, value) => {
+      fields = { ...value };
+      write(file, next);
+      if (state === 'saved_unsynced') fs.mkdirSync(path.join(dir, 'status.json'));
+      else fs.rmSync(path.join(dir, '.credential-write.lock'), { recursive: true });
+    });
+    const result = await runCli(registerAuthCommand, ['auth', 'keychain', 'migrate', '--delete-file', '--json']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout.join('')).error).toMatchObject({
+      state, migrated: true, sourceDeleted: false, sourceScrubbed: false,
+      message: expect.stringMatching(/cleanup.*(?:cache clear|verification)/i),
+    });
+    expect(result.stdout.join('')).not.toContain(home);
+    expect(fields).toEqual(old);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(next);
+    expect(() => readCredentialScope()).toThrow(/incomplete/);
   });
 
   it('keeps a source replaced during migration and reports the partial result', async () => {

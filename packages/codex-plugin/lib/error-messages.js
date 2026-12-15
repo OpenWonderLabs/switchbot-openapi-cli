@@ -1,5 +1,5 @@
 // packages/codex-plugin/lib/error-messages.js
-const agentSignIn = 'In a trusted private chat, ask a CLI-enabled agent to sign in. It can show the QR and official link directly. Never in a group, public or shared chat. Confirm before saving.';
+const agentSignIn = 'Keep the same --profile or --config on every command. Upgrade first if QR support is unknown or unavailable for --config. In a trusted private chat, ask a CLI-enabled agent to sign in. It can show the QR and official link directly. Never in a group, public or shared chat. Confirm before saving.';
 
 export const ERRORS = {
   'auth-not-configured': {
@@ -8,9 +8,9 @@ export const ERRORS = {
     hint:   `${agentSignIn} Or use a private terminal. Scan with the SwitchBot App or click the sign-in link on this computer, then restart your MCP client.`,
   },
   'auth-login-failed': {
-    reason: 'Login failed — the CLI returned a non-zero exit code.',
-    fix:    'switchbot auth qr',
-    hint:   'Check your connection. Only start another login if you choose to, in a private terminal.',
+    reason: 'The CLI did not confirm sign-in.',
+    fix:    'Follow the CLI diagnostics for the original --profile or --config.',
+    hint:   'Credentials may already have been saved. Do not repeat sign-in automatically.',
   },
   'token-expired': {
     reason: 'The SwitchBot token has expired.',

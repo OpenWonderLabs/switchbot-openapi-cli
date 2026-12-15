@@ -19,13 +19,13 @@
   "settings": [
     {
       "name": "SwitchBot Token",
-      "description": "Optional. Leave empty and run switchbot auth qr in a private terminal to scan or click the sign-in link. Setting SWITCHBOT_TOKEN overrides stored credentials.",
+      "description": "Optional. Leave empty and run switchbot auth qr in a private terminal with the same --profile or --config. Upgrade first if QR support is unknown or unavailable for --config. Setting SWITCHBOT_TOKEN overrides stored credentials.",
       "envVar": "SWITCHBOT_TOKEN",
       "sensitive": true
     },
     {
       "name": "SwitchBot Secret",
-      "description": "Optional. Leave empty and run switchbot auth qr in a private terminal to scan or click the sign-in link. Setting SWITCHBOT_SECRET overrides stored credentials.",
+      "description": "Optional. Leave empty and run switchbot auth qr in a private terminal with the same --profile or --config. Upgrade first if QR support is unknown or unavailable for --config. Setting SWITCHBOT_SECRET overrides stored credentials.",
       "envVar": "SWITCHBOT_SECRET",
       "sensitive": true
     }

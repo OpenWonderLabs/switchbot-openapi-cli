@@ -77,6 +77,7 @@ describe('checkCredentials', () => {
     assert.equal(result.errorKey, 'credentials-invalid');
     assert.match(result.message, /rejected/i);
     assert.match(result.message, /switchbot auth qr/);
+    assert.match(result.message, /same --profile or --config.*[Uu]pgrade.*QR/);
     assert.doesNotMatch(result.message, /auth logout/);
   });
 

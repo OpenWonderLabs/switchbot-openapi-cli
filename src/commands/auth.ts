@@ -493,22 +493,19 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         });
       }
 
-      let sourceFile: string;
-      let cleanup: 'kept' | 'deleted' | 'scrubbed';
-      let cleanupFailed = false;
+      let result: Awaited<ReturnType<typeof migrateCredentials>>;
       try {
-        const result = await migrateCredentials(profile, store, !!options.deleteFile);
-        sourceFile = result.sourceFile;
-        cleanup = result.cleanup;
-        cleanupFailed = result.cleanupFailed;
+        result = await migrateCredentials(profile, store, !!options.deleteFile);
       } catch (err) {
         if (err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError) loginError(err);
         if (err instanceof MigrationSourceMissingError) exitWithError({ code: 2, kind: 'usage', message: err.message });
         exitWithError({ code: 1, kind: 'runtime', message: err instanceof Error ? err.message : 'Credential migration failed.' });
       }
+      const { sourceFile, cleanup, cleanupFailed, recoveryError } = result;
       if (cleanupFailed) {
-        exitWithError({ code: 1, kind: 'runtime', message: 'Credentials migrated, but the source changed or could not be cleaned; cleanup was not completed. Verify the source before retrying cleanup.',
-          extra: { migrated: true, sourceDeleted: false, sourceScrubbed: false } });
+        const message = 'Credentials migrated, but the source changed or could not be cleaned; cleanup was not completed. Verify the source before retrying cleanup.';
+        exitWithError({ code: 1, kind: 'runtime', message: recoveryError ? `${message} ${recoveryError.message}` : message,
+          extra: { migrated: true, sourceDeleted: false, sourceScrubbed: false, state: recoveryError?.state } });
       }
       if (isJsonMode()) {
         printJson({

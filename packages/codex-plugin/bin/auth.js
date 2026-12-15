@@ -36,7 +36,7 @@ export function makeRunAuth({ checkCli, checkCredentials, runInherit, exec, term
 
     const command = await loginCommand(exec);
     if (!command) {
-      process.stderr.write('[switchbot-codex] Could not determine login support. Run `switchbot auth --help` in a private terminal.\n');
+      process.stderr.write('[switchbot-codex] Could not determine login support. Upgrade the CLI, then run `switchbot auth --help` in a private terminal.\n');
       return 1;
     }
     if (!terminal.stdin.isTTY || !terminal.stdout.isTTY || !terminal.stderr.isTTY) {
@@ -101,6 +101,10 @@ export function makeRunOnInstall({ checkCli, runInherit }) {
 
 const isMain = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  if (process.argv.some(arg => /^--(?:profile|config)(?:=|$)/.test(arg))) {
+    process.stderr.write('[switchbot-codex] This helper checks the active profile only. Use the CLI with the same --profile or --config in a private terminal. Upgrade first if QR support is unknown or unavailable for --config.\n');
+    process.exit(2);
+  }
   const common = {
     checkCli: defaultCheckCli,
     runInherit: defaultRunInherit,

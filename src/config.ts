@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { getConfigPath } from './utils/flags.js';
-import { getActiveProfile } from './lib/request-context.js';
+import { getActiveProfile, requestContext } from './lib/request-context.js';
 import { profileFilePath, writeCredentials } from './credentials/files.js';
 import { readCredentialScope } from './credentials/scope.js';
 import { exitWithError } from './utils/output.js';
@@ -54,6 +54,13 @@ export function listProfiles(): string[] {
     .sort();
 }
 
+function configError(message: string, hint: string): never {
+  // A signing read can fail even after an MCP tool's credential preflight.
+  // Only a standalone CLI command owns the process and its output streams.
+  if (requestContext.getStore()?.transport === 'mcp') throw new Error(message);
+  exitWithError({ code: 1, kind: 'runtime', message, hint });
+}
+
 export function loadConfig(): SwitchBotConfig {
   const envToken = process.env.SWITCHBOT_TOKEN;
   const envSecret = process.env.SWITCHBOT_SECRET;
@@ -75,23 +82,18 @@ export function loadConfig(): SwitchBotConfig {
   if (!fs.existsSync(file)) {
     const profile = getActiveProfile();
     const target = getConfigPath() ? ' for the specified --config file' : profile ? ` for profile "${profile}"` : '';
-    exitWithError({
-      code: 1, kind: 'runtime', message: `No credentials configured${target}.`,
-      hint: `${signInHint()}\nManual alternatives: ${credentialCommand()} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.`,
-    });
+    configError(`No credentials configured${target}.`,
+      `${signInHint()}\nManual alternatives: ${credentialCommand()} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.`);
   }
 
   let cfg: SwitchBotConfig;
   try {
     cfg = JSON.parse(fs.readFileSync(file, 'utf-8')) as SwitchBotConfig;
   } catch {
-    exitWithError({
-      code: 1, kind: 'runtime', message: 'Failed to read config file. Back it up and repair it before signing in.',
-      hint: signInHint(),
-    });
+    configError('Failed to read config file. Back it up and repair it before signing in.', signInHint());
   }
   if (!cfg?.token || !cfg.secret) {
-    exitWithError({ code: 1, kind: 'runtime', message: 'Invalid config format. Check the credential file.', hint: signInHint() });
+    configError('Invalid config format. Check the credential file.', signInHint());
   }
   return cfg;
 }

@@ -363,6 +363,9 @@ was already sent, check its outcome before retrying.
 
 Implicit default and `--profile default` share `~/.switchbot/devices.json`
 and `status.json`. Named profiles use separate full-SHA-256 cache directories.
+On Windows, names that differ only by case (including `Default` and `default`)
+refer to the same credential profile. Stop old processes before upgrading and
+use the original spelling to retain existing keychain protection.
 Older short-hash inventory/status caches are ignored; refresh them with
 `switchbot --profile <name> devices list`. Profile credentials are unchanged.
 `--config` uses a separate `.switchbot-cache` subdirectory per file, even

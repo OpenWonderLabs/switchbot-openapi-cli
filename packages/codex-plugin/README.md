@@ -61,9 +61,11 @@ switchbot auth qr
 switchbot devices list
 ```
 
-The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. An explicit `--profile` (including `default`) or `--config` saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted. If `switchbot auth --help` lists only legacy login, use `switchbot auth login` instead. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
+The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. Keep the same `--profile` or `--config` on both commands. Either option (including `--profile default`) saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted.
 
-The explicit `switchbot-codex-auth` helper checks for existing credentials and uses QR sign-in if advertised by the installed CLI. It falls back to browser login only when the CLI lacks QR support, never after cancellation or failure. Restart Codex after connecting. The default MCP server does not expose `auth_login`.
+If `switchbot auth --help` lists `login` but not `qr`, use `switchbot auth login` **for profiles only**. For `--config` without QR support, or if login support is unknown, upgrade first with `npm install -g @switchbot/openapi-cli@latest`. Never drop the destination flag. Follow any recovery instructions before starting another login. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
+
+The `switchbot-codex-auth` helper checks the active profile. Use the CLI directly for an explicit destination. The helper uses browser login only when the CLI advertises it but not QR, never after cancellation or failure. Restart Codex after connecting. The default MCP server does not expose `auth_login`.
 
 ## Verify End-To-End
 

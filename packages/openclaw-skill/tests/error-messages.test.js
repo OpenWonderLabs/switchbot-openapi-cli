@@ -9,8 +9,11 @@ describe('formatError', () => {
     assert.match(formatError('auth-not-configured'), /switchbot auth qr[\s\S]*private terminal.*Scan.*click/);
   });
 
-  it('keeps retry advice usable for a failed legacy login', () => {
-    assert.match(formatError('auth-login-failed'), /switchbot auth --help.*switchbot auth login.*private terminal/);
+  it('does not suggest another login if credentials may already have been saved', () => {
+    const out = formatError('auth-login-failed');
+    assert.match(out, /CLI diagnostics.*--profile.*--config/);
+    assert.match(out, /already.*saved/);
+    assert.doesNotMatch(out, /auth (qr|login|logout)/);
   });
 
   it('throws for unknown key', () => {

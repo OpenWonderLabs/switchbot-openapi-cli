@@ -194,3 +194,6 @@ Unreadable revision/pending files return a single runtime
 error envelope and exit 1 without native helper output, secret values or stacks.
 Migration cleanup failures return exit 1 with `error.migrated: true` and false
 `sourceDeleted` / `sourceScrubbed`, so consumers can retain the source safely.
+If synchronization also fails, `error.state` additionally identifies the
+required recovery. For multi-step removals, inspect the failed credential
+item's `state` in `error.results[]` (reset) or `data.outcomes[]` (uninstall).

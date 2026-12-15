@@ -21,7 +21,9 @@ switchbot auth qr
 switchbot devices list
 ```
 
-The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. An explicit `--profile` (including `default`) or `--config` saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted. If `switchbot auth --help` lists only legacy login, use `switchbot auth login` instead. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
+The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. Keep the same `--profile` or `--config` on both commands. Either option (including `--profile default`) saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted.
+
+If `switchbot auth --help` lists `login` but not `qr`, use `switchbot auth login` **for profiles only**. For `--config` without QR support, or if login support is unknown, upgrade first with `npm install -g @switchbot/openapi-cli@latest`. Never drop the destination flag. Follow any recovery instructions before starting another login. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
 
 For an agent using the CLI, an explicit sign-in request in the private chat described above is sufficient to show the QR. Do not ask for separate display permission. Never start login just because a diagnostic reports missing credentials. Check `switchbot auth qr --help --json` for support. Keep the same profile or config throughout.
 
@@ -29,7 +31,7 @@ For an agent using the CLI, an explicit sign-in request in the private chat desc
 2. When the user reports completion, check `switchbot auth qr --status <sessionId> --json`. Only in `awaiting_confirmation`, after the user confirms it was them and explicitly approves saving to that destination, run `switchbot auth qr --confirm <sessionId> --json`. To cancel, run `switchbot auth qr --cancel <sessionId> --json`. Never retry login automatically or ask for polling codes, paths, or local pages.
 3. Once `connected`, verify with `switchbot devices list --json`, then restart the MCP host.
 
-Don't widen MCP permissions. For a separately configured stdio server with `--local-auth`, `auth_login` start/status uses a private page where the user confirms. With `--local-auth --agent-qr`, use start instead of a separate CLI session and show its image and optional link under the same private chat rules. Pass its `sessionId` to status, confirm or cancel; verify with `list_devices` after connection.
+Don't widen MCP permissions. Only use MCP for sign-in if the server is configured for the requested destination. For a separately configured stdio server with `--local-auth`, `auth_login` start/status uses a private page where the user confirms. With `--local-auth --agent-qr`, use start instead of a separate CLI session and show its image and optional link under the same private chat rules. Pass its `sessionId` to status, confirm or cancel; verify with `list_devices` after connection.
 
 ## Installation
 
