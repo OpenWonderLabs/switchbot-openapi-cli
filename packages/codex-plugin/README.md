@@ -56,10 +56,10 @@ In a trusted private chat, say **“Sign me in to SwitchBot.”** With CLI acces
 
 In a group, public or shared chat, or if the client cannot privately display images, run this yourself in a **private terminal**:
 
-~~~bash
+```bash
 switchbot auth qr
 switchbot devices list
-~~~
+```
 
 The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. An explicit `--profile` (including `default`) or `--config` saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted. If `switchbot auth --help` lists only legacy login, use `switchbot auth login` instead. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
 

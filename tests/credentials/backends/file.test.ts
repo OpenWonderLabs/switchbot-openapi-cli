@@ -4,21 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { createFileBackend } from '../../../src/credentials/backends/file.js';
 
-let originalHome: string | undefined;
 let tmpHome: string;
 
 beforeEach(() => {
-  originalHome = process.env.HOME;
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'switchbot-file-backend-'));
-  process.env.HOME = tmpHome;
-  // On Windows os.homedir() uses USERPROFILE; keep both in sync for tests.
-  if (process.platform === 'win32') {
-    process.env.USERPROFILE = tmpHome;
-  }
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
 });
 
 afterEach(() => {
-  process.env.HOME = originalHome;
+  vi.unstubAllEnvs();
   fs.rmSync(tmpHome, { recursive: true, force: true });
 });
 
@@ -52,18 +47,18 @@ describe('file backend — default profile round-trip', () => {
     const dir = path.join(tmpHome, '.switchbot');
     const file = path.join(dir, 'config.json');
     await backend.set('default', { token: 'old', secret: 'old' });
-    const rename = fs.renameSync;
-    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-      if (String(to) === fs.realpathSync(file)) throw new Error('disk unavailable');
-      return rename(from, to);
+    const original = fs.readFileSync(file, 'utf8');
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('disk unavailable');
     });
     try {
       await expect(backend.set('default', { token: 'new', secret: 'new' })).rejects.toThrow(/save|write/i);
-      expect(await backend.get('default')).toEqual({ token: 'old', secret: 'old' });
-      expect(fs.readdirSync(dir)).toEqual(['config.json']);
     } finally {
       spy.mockRestore();
     }
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(await backend.get('default')).toEqual({ token: 'old', secret: 'old' });
+    expect(fs.readdirSync(dir)).toEqual(['config.json']);
   });
 
   it('will not overwrite or unlink malformed profile data', async () => {
