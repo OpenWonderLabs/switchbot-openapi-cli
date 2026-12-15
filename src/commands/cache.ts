@@ -1,6 +1,7 @@
 import { Command } from 'commander';
 import { enumArg } from '../utils/arg-parsers.js';
-import { printJson, isJsonMode, handleError, UsageError } from '../utils/output.js';
+import { CredentialMutationUncertainError, CredentialSyncError, recoverCredentialChange } from '../credentials/change.js';
+import { exitWithError, printJson, isJsonMode, handleError, UsageError } from '../utils/output.js';
 import {
   clearCache,
   clearStatusCache,
@@ -33,7 +34,7 @@ Default-profile caches live at ~/.switchbot/:
                  when a status TTL is enabled (via --cache <duration>).
 
 Implicit and explicit --profile default share these files. Named profiles use
-separate cache directories; --config stores them beside its config file.
+separate cache directories; --config uses a per-file .switchbot-cache subdirectory.
 Successful credential changes invalidate the affected scope across processes.
 Cache files contain a private, non-secret credential revision.
 
@@ -44,7 +45,8 @@ Cache modes (global flag, apply to any read):
 
 Subcommands:
   show          Show ages, entry counts, and file locations
-  clear         Delete cache files (specify --key to scope)
+  clear         Delete cache files. A full clear also completes a pending
+                credential refresh. Use the original --profile or --config.
 
 Examples:
   $ switchbot cache show
@@ -118,21 +120,22 @@ touch does not invalidate; use 'cache clear' to force a refresh.
         if (!['list', 'status', 'all'].includes(key)) {
           throw new UsageError(`Unknown --key "${key}". Expected: list, status, all.`);
         }
-        const cleared: string[] = [];
-        if (key === 'list' || key === 'all') {
-          clearCache();
-          cleared.push('list');
-        }
-        if (key === 'status' || key === 'all') {
-          clearStatusCache();
-          cleared.push('status');
+        const synchronized = key === 'all' && recoverCredentialChange();
+        const cleared = key === 'all' ? ['list', 'status'] : [key];
+        if (!synchronized) {
+          if (key !== 'status') clearCache();
+          if (key !== 'list') clearStatusCache();
         }
         if (isJsonMode()) {
-          printJson({ cleared });
+          printJson({ cleared, ...(synchronized && { credentialsSynchronized: true }) });
           return;
         }
         console.log(`Cleared: ${cleared.join(', ')}`);
+        if (synchronized) console.log('Credential refresh completed. Restart affected processes and verify the account.');
       } catch (error) {
+        if (error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError) {
+          exitWithError({ code: 1, kind: 'runtime', message: error.message, extra: { state: error.state } });
+        }
         handleError(error);
       }
     });

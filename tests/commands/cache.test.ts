@@ -4,6 +4,9 @@ import path from 'node:path';
 import os from 'node:os';
 
 import { registerCacheCommand } from '../../src/commands/cache.js';
+import { commitCredentialChange } from '../../src/credentials/change.js';
+import { readCredentialScope } from '../../src/credentials/scope.js';
+import { saveConfig } from '../../src/config.js';
 import {
   updateCacheFromDeviceList,
   setCachedStatus,
@@ -102,6 +105,107 @@ describe('cache show', () => {
 });
 
 describe('cache clear', () => {
+  it.each(['profile', 'config'])('cannot publish a committed %s change by clearing the alias cache', async selector => {
+    const file = path.join(tmpHome, '.switchbot', 'config.json');
+    const config = ['--config', file];
+    const profile = ['--profile', 'default'];
+    const flags = selector === 'profile' ? profile : config;
+    const alias = selector === 'profile' ? config : profile;
+    const argv = process.argv;
+    process.argv = ['node', 'switchbot', ...flags];
+    const scope = readCredentialScope();
+    const cache = path.join(scope.cacheDir, 'status.json');
+    fs.mkdirSync(scope.cacheDir, { recursive: true });
+    fs.writeFileSync(cache, '{}');
+    const unlink = fs.unlinkSync;
+    const busy = vi.spyOn(fs, 'unlinkSync').mockImplementation(target => {
+      if (target === cache) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      unlink(target);
+    });
+    try {
+      await expect(commitCredentialChange(scope, 'file', () => saveConfig('new', 'secret'))).rejects.toThrow(/credentials saved/i);
+      const wrong = await runCli(registerCacheCommand, [...alias, '--json', 'cache', 'clear']);
+      expect(wrong.exitCode).toBe(1);
+      expect(JSON.parse(wrong.stdout[0]).error.message).toMatch(/original.*--profile.*--config/i);
+      expect(() => readCredentialScope()).toThrow(/incomplete/);
+      expect(fs.existsSync(cache)).toBe(true);
+    } finally {
+      busy.mockRestore();
+      process.argv = argv;
+    }
+    const repaired = await runCli(registerCacheCommand, [...flags, '--json', 'cache', 'clear']);
+    expect(JSON.parse(repaired.stdout[0]).data.credentialsSynchronized).toBe(true);
+    expect(fs.existsSync(cache)).toBe(false);
+    expect(readCredentialScope().revision).not.toBe(scope.revision);
+  });
+
+  it('repairs a saved file revision only at the affected config and only once', async () => {
+    const file = path.join(tmpHome, 'work.json');
+    const argv = process.argv;
+    process.argv = ['node', 'switchbot', '--config', file];
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('.credential-revision')) throw new Error('publication failed');
+      return rename(from, to);
+    });
+    try {
+      await expect(commitCredentialChange(readCredentialScope(), 'file', () => saveConfig('new', 'secret')))
+        .rejects.toThrow(/Credentials saved/);
+    } finally {
+      spy.mockRestore();
+      process.argv = argv;
+    }
+    const clear = (target: string) => runCli(registerCacheCommand, ['--config', target, 'cache', 'clear']);
+    expect((await clear(path.join(tmpHome, 'other.json'))).stdout.join('')).not.toMatch(/refresh completed/);
+    const result = await clear(file);
+    expect(result.exitCode).toBeNull();
+    expect(result.stdout.join('')).toMatch(/refresh completed.*verify the account/);
+    expect((await clear(file)).stdout.join('')).not.toMatch(/refresh completed/);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).token).toBe('new');
+  });
+
+  it('still recovers a committed pre-upgrade native marker, but not through the file alias', async () => {
+    const dir = path.join(tmpHome, '.switchbot');
+    fs.mkdirSync(dir);
+    const revision = 'keychain:12345678-1234-4123-8123-123456789abc';
+    fs.writeFileSync(path.join(dir, '.credential-pending'), JSON.stringify({
+      revision, store: 'keychain', profile: 'default', state: 'committed',
+    }));
+    const alias = await runCli(registerCacheCommand, ['--config', path.join(dir, 'config.json'), 'cache', 'clear']);
+    expect(alias.exitCode).toBe(1);
+    expect(() => readCredentialScope()).toThrow(/incomplete/);
+    const result = await runCli(registerCacheCommand, ['cache', 'clear', '--json']);
+    expect(JSON.parse(result.stdout[0]).data.credentialsSynchronized).toBe(true);
+    expect(readCredentialScope()).toMatchObject({ requireKeychain: true, revision });
+  });
+
+  it('rejects malformed pending ownership before clearing either cache', async () => {
+    const dir = path.join(tmpHome, '.switchbot');
+    fs.mkdirSync(dir);
+    const cache = path.join(dir, 'devices.json');
+    fs.writeFileSync(cache, '{}');
+    fs.writeFileSync(path.join(dir, '.credential-pending'), JSON.stringify({
+      revision: '12345678-1234-4123-8123-123456789abc', state: 'committed', store: 'unrecognized', profile: 'default',
+    }));
+    const result = await runCli(registerCacheCommand, ['cache', 'clear', '--json']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout[0]).error.message).toMatch(/invalid.*pending/i);
+    expect(fs.existsSync(cache)).toBe(true);
+    expect(fs.existsSync(path.join(dir, '.credential-revision'))).toBe(false);
+  });
+
+  it('refuses to replace a keychain guard with an incomplete pending revision', async () => {
+    const dir = path.join(tmpHome, '.switchbot');
+    fs.mkdirSync(dir);
+    const file = path.join(dir, '.credential-revision');
+    fs.writeFileSync(file, 'keychain:existing');
+    fs.writeFileSync(path.join(dir, '.credential-pending'), 'truncated');
+    const result = await runCli(registerCacheCommand, ['cache', 'clear', '--json']);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout[0]).error.message).toMatch(/invalid.*pending/i);
+    expect(fs.readFileSync(file, 'utf8')).toBe('keychain:existing');
+  });
+
   it('default clears both list and status caches', async () => {
     updateCacheFromDeviceList(SAMPLE_BODY);
     setCachedStatus('BOT1', { power: 'on' });

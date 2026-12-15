@@ -1,9 +1,11 @@
 import { Command, CommanderError } from 'commander';
 import chalk from 'chalk';
-import { emitJsonError, isJsonMode, printJson } from './utils/output.js';
+import { emitJsonError, exitWithError, isJsonMode, printJson, UsageError } from './utils/output.js';
 import { commandToJson, resolveTargetCommand } from './utils/help-json.js';
 import { buildProgram } from './program-builder.js';
 import { KeychainCredentialsUnavailableError, primeCredentials } from './credentials/prime.js';
+import { CredentialChangePendingError, CredentialScopeChangedError, CredentialStateError, readCredentialScope } from './credentials/scope.js';
+import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile } from './lib/request-context.js';
 
 // Early initialization: check for --no-color flag or NO_COLOR env var and disable chalk.
@@ -16,18 +18,22 @@ const program = buildProgram();
 
 // Offline and credential-repair commands must remain usable if a replacement
 // keychain is locked; actual credential consumers still fail closed.
-program.hook('preAction', async () => {
+program.hook('preAction', async (_, command) => {
+  // Repair must be able to run even if reading the revision itself fails.
+  if (command.parent?.name() === 'cache' && command.name() === 'clear') return;
+  if (command.name() === 'recover' && (command.parent?.name() === 'keychain' || command.parent?.name() === 'config')) return;
   try {
+    if (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) readCredentialScope();
     await primeCredentials(getActiveProfile() ?? 'default');
   } catch (error) {
-    if (!(error instanceof KeychainCredentialsUnavailableError)) throw error;
+    if (!(error instanceof KeychainCredentialsUnavailableError || error instanceof CredentialChangePendingError)) throw error;
   }
 });
 
 program.addHelpText('after', `
 Credentials:
-  Set SWITCHBOT_TOKEN and SWITCHBOT_SECRET, sign in with 'switchbot auth login'
-  to use the OS credential store, or use the config written by 'config set-token'.
+  Use 'switchbot auth qr' to scan or click the SwitchBot sign-in link.
+  Alternatively set SWITCHBOT_TOKEN and SWITCHBOT_SECRET or use 'config set-token'.
   Use --config <path> to select an explicit credentials file.
 
 Exit codes:
@@ -41,6 +47,7 @@ Environment:
   NO_COLOR                 disable ANSI colors (auto-respected via chalk)
 
 Examples:
+  $ switchbot auth qr
   $ switchbot config set-token <token> <secret>
   $ switchbot devices list
   $ switchbot devices list --json | jq '.data.deviceList[].deviceId'
@@ -94,6 +101,11 @@ if (isJsonMode()) {
 try {
   await program.parseAsync();
 } catch (err) {
+  if (err instanceof UsageError) exitWithError(err.message);
+  if (err instanceof CredentialStateError || err instanceof CredentialScopeChangedError ||
+      err instanceof KeychainCredentialsUnavailableError) {
+    exitWithError({ code: 1, kind: 'runtime', message: err.message });
+  }
   // Subcommand-level CommanderErrors (e.g. InvalidArgumentError from an
   // argParser on a subcommand option) don't always hit the root exitOverride.
   // Mirror the root mapping so all usage errors surface as exit 2.

@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import axios from 'axios';
 import { apiCircuitBreaker, createClient } from '../../src/api/client.js';
-import { publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
+import { assertCredentialScope, publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
+import { commitCredentialChange } from '../../src/credentials/change.js';
 import { createFileBackend } from '../../src/credentials/backends/file.js';
 import { loadConfig, saveConfig, tryLoadConfig } from '../../src/config.js';
 import { withRequestContext } from '../../src/lib/request-context.js';
@@ -155,6 +156,34 @@ describe('primeCredentials', () => {
     expect(dispatched).toEqual(['account-B']);
   });
 
+  it.skipIf(process.platform === 'win32').each(['default', 'office'])('keeps the pre-upgrade %s keychain guard when the profile file is a symlink', async profile => {
+    const native = readCredentialScope(profile, true);
+    const file = path.join(home, 'portable.json');
+    fs.mkdirSync(path.dirname(native.sourceFile), { recursive: true });
+    fs.mkdirSync(native.cacheDir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ token: 'old-account', secret: 'old-secret' }));
+    fs.symlinkSync(file, native.sourceFile);
+    fs.writeFileSync(path.join(native.cacheDir, '.credential-revision'), 'keychain:pre-upgrade');
+    selectMock.mockResolvedValue(createFileBackend());
+    const prior = readCredentialScope(profile, true);
+    await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+    expect(withRequestContext({ profile }, tryLoadConfig)).toBeNull();
+
+    process.argv.push('--config', file);
+    expect(loadConfig().token).toBe('old-account');
+    await commitCredentialChange(readCredentialScope(), 'file', () => saveConfig('updated-file', 'new-secret'));
+    process.argv = ['node', 'switchbot'];
+    expect(() => assertCredentialScope(prior, profile)).toThrow(/credentials changed/i);
+    await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+    const next = readCredentialScope(profile, true);
+    const replacement = await commitCredentialChange(next, 'keychain', () => {
+      selectMock.mockResolvedValue({ name: 'keychain', get: async () => ({ token: 'native', secret: 'native-secret' }) });
+    });
+    expect(readCredentialScope(profile, true).revision).toBe(replacement.revision);
+    await primeCredentials(profile);
+    expect(withRequestContext({ profile }, loadConfig).token).toBe('native');
+  });
+
   it.each(['environment', 'explicit config'])('honors the %s override while a replacement keychain is unavailable', async source => {
     saveConfig('file-account', 'file-secret');
     publishCredentialRevision(readCredentialScope(), true);
@@ -181,7 +210,7 @@ describe('primeCredentials', () => {
     expect(tryLoadConfig()).toBeNull();
   });
 
-  it('keeps offline commands and credential repair available when the replacement keychain is unavailable', () => {
+  it('permits offline use and file repair without silently switching a protected profile to that file', async () => {
     saveConfig('account-A', 'secret-A');
     publishCredentialRevision(readCredentialScope(), true);
     const offline = spawnSync(process.execPath, ['--import', 'tsx', 'src/index.ts', '--json', 'catalog', 'show', 'Bot'], {
@@ -193,7 +222,15 @@ describe('primeCredentials', () => {
     expect(JSON.parse(offline.stdout)).toMatchObject({ schemaVersion: expect.any(String), data: expect.anything() });
 
     changeAccount();
+    selectMock.mockResolvedValue(createFileBackend());
+    await expect(primeCredentials('default')).rejects.toThrow(/keychain/i);
+    expect(loadConfig).toThrow(/keychain/i);
+    process.argv.push('--config', path.join(home, '.switchbot', 'config.json'));
     expect(loadConfig().token).toBe('account-B');
+    process.argv = ['node', 'switchbot'];
+    selectMock.mockResolvedValue({ name: 'keychain', get: async () => ({ token: 'account-A', secret: 'secret-A' }) });
+    await primeCredentials('default');
+    expect(loadConfig().token).toBe('account-A');
   });
 
   it('does not wait for a stalled keychain when complete env credentials are present', async () => {

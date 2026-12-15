@@ -1,6 +1,6 @@
 ---
 name: switchbot
-description: Use when the user mentions SwitchBot devices, smart-home automation, or asks about controlling lights, locks, curtains, sensors, plugs, or IR appliances (TV/AC/fan). Teaches the agent how to drive the authoritative `switchbot` CLI safely, read user preferences from `policy.yaml`, and respect safety tiers.
+description: Use for SwitchBot sign-in, missing or invalid credentials, device control, or smart-home automation (lights, locks, curtains, sensors, plugs, IR appliances). Covers private QR or link sign-in, the `switchbot` CLI, user preferences in `policy.yaml`, and safety tiers.
 ---
 
 # SwitchBot skill
@@ -42,7 +42,9 @@ Drive the user's SwitchBot smart home through the `switchbot` CLI. Always query 
 
 ## Required bootstrap
 
-Before any action, run:
+For a sign-in request, go directly to **Credentials**. If a device request encounters missing or rejected credentials, pause and follow that section instead of continuing setup or device actions.
+
+Before the first device action, run:
 
 ```bash
 switchbot agent-bootstrap --compact
@@ -113,7 +115,23 @@ Always use `--json` when parsing output. Use `--format=markdown` for user-facing
 
 ## Credentials
 
-First-time login: `switchbot auth login` (opens browser). Headless: add `--no-open`. Inspect the active keychain backend: `switchbot auth keychain describe --json`. Reset cache without touching credentials: `switchbot reset [--all]`. Never run `auth login` or `auth keychain set` on the user's behalf.
+Inspect the active backend with `switchbot auth keychain describe --json`. Reset cache without touching credentials with `switchbot reset [--all]`.
+
+**When to start.** “Sign me in to SwitchBot” or a request for a login QR code is enough. In a trusted one-to-one chat with private tool output and inline images, **show the QR code and official link directly in this turn**. Ordinary private chat history is OK. Do not ask for separate permission to display them. This does not authorize saving credentials.
+
+**Before starting**, check the audience. Never start or display a login in a group, public channel, shared transcript or untrusted tool. If privacy is unclear, images are unsupported or the user prefers a terminal, use the private terminal fallback. Missing or rejected credentials alone mean pause and offer sign-in, not start it. Never log in on startup, in response to a diagnostic failure or just because a user asks how it works.
+
+1. Use **one** transport. Use MCP `auth_login` with `action=start` once only if `--local-auth --agent-qr` is already enabled over local stdio for the requested destination. Otherwise use the CLI. Check `switchbot auth --help --json` and `switchbot auth qr --help --json` for `--no-wait`, `--status`, `--confirm` and `--cancel`; fall back to a private terminal if unavailable. Preserve the requested `--profile` or `--config` throughout (`--config` wins); otherwise use the active destination.
+2. With the CLI, run `switchbot auth qr --no-wait --json --output <new-private-file.png>` with a fresh private file outside the workspace. Without `--output`, render `data.qrPng` from base64. With MCP, use the returned PNG image block. **Show the image, not a path, command or raw output.** Make the full `verificationUrl` clickable exactly as returned. Do not turn the link into a substitute QR. If unavailable, show the QR alone.
+3. Include `expiresAt`, the destination (profile name or selected config, never its path) and whether saving would replace credentials. Ask the user to scan in the SwitchBot App or open the link on the CLI computer, then report back. Warn against forwarding. Keep `sessionId` private, never expose tokens or secrets, and **end the turn**. Do not delete an image before delivery or poll while the user signs in.
+4. On return, run `switchbot auth qr --status <sessionId> --json` or MCP `action=status`. Only in `awaiting_confirmation`, after the user confirms they personally signed in and explicitly approves saving or replacing at that destination, run `switchbot auth qr --confirm <sessionId> --json` or `action=confirm`. A scan alone is not consent. On refusal use `--cancel <sessionId>` or `action=cancel`. Pass the same `sessionId` to each MCP action. Never retry automatically. Only after `connected`, verify with `list_devices` or `switchbot devices list --json`.
+
+**Private terminal fallback.** Never run interactive login for the user. Keep the requested `--profile` or `--config` on every command, including verification. Never substitute the default destination.
+
+- If supported, ask the user to run `switchbot auth qr` in a private terminal. `--browser` opens a private page; `--ascii` forces terminal display. Explicit `--profile` or `--config` saves immediately after terminal sign-in.
+- If `switchbot auth --help` lists `login` but not `qr`, use `switchbot auth login` **for profiles only**. With `--config` and no QR support, or if login support is unknown, upgrade the CLI first. A failed sign-in is not a capability check. Follow the CLI's recovery instructions, not another login.
+
+Default MCP has no `auth_login`; do not expand permissions. If only `--local-auth` is enabled for the requested destination and the CLI is unavailable, a private user can request the local page instead; confirm there and check `action=status`.
 
 ---
 
@@ -177,10 +195,10 @@ Non-destructive steps run automatically; destructive steps prompt once. Via MCP:
 ```
 
 - `usage` → you called something wrong; re-read help and retry.
-- `auth` → run `switchbot doctor --section credentials`.
+- `auth` → pause and follow **Credentials** above. Never sign in automatically.
 - `quota` → stop; resets at midnight UTC.
-- `network` → retry once, then surface.
-- `upstream` → relay verbatim.
+- `network` → retry reads once, never retry login automatically.
+- `upstream` → summarize without exposing sensitive data.
 - `internal` → ask user to run `switchbot doctor --json` and file an issue.
 
 Never retry `destructive` actions automatically. For `mutation` retries, use a local fingerprint `{deviceId, command, args, minute-bucket}` as an idempotency gate.

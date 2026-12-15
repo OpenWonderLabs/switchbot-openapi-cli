@@ -11,9 +11,9 @@ after(async () => {
   await Promise.all(emptyPaths.map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-function runBootstrap(pathValue, env = {}) {
+function runBootstrap(pathValue, env = {}, args = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['bin/start.js'], {
+    const child = spawn(process.execPath, ['bin/start.js', ...args], {
       cwd: new URL('..', import.meta.url),
       env: {
         ...process.env,
@@ -68,6 +68,51 @@ describe('MCP bootstrap', () => {
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /Setup required/);
     await assert.rejects(readFile(installMarker), { code: 'ENOENT' });
+  });
+
+  it('offers direct private chat sign-in or a private terminal without starting either on launch', async () => {
+    const binDir = await mkdtemp(join(tmpdir(), 'switchbot-openclaw-auth-'));
+    emptyPaths.push(binDir);
+    const cliPath = process.platform === 'win32'
+      ? join(binDir, 'node_modules', '@switchbot', 'openapi-cli', 'dist', 'index.js')
+      : join(binDir, 'switchbot');
+    await mkdir(dirname(cliPath), { recursive: true });
+    await writeFile(cliPath, [
+      '#!' + process.execPath,
+      "const fs = require('node:fs');",
+      "if (process.argv[2] === '--version') console.log('3.9.0');",
+      "else if (process.argv[2] === 'doctor') {",
+      "  console.log(process.env.DOCTOR_RESPONSE);",
+      "  process.exitCode = 1;",
+      "} else fs.appendFileSync(process.env.TRACE_FILE, process.argv.slice(2).join(' '));",
+    ].join('\n'));
+    await chmod(cliPath, 0o755);
+    if (process.platform === 'win32') await writeFile(join(binDir, 'switchbot.cmd'), '@echo off\r\n');
+
+    const trace = join(binDir, 'unexpected-command');
+    for (const [response, reason] of [
+      [{ data: { checks: [{ name: 'credentials', status: 'fail', detail: { source: 'none' } }] } }, /not configured/],
+      [{ error: { kind: 'auth' } }, /rejected/],
+    ]) {
+      const env = { TRACE_FILE: trace, DOCTOR_RESPONSE: JSON.stringify(response) };
+      const mcp = await runBootstrap(binDir, env);
+      assert.equal(mcp.code, 1);
+      assert.equal(mcp.stdout, '');
+      const setup = await runBootstrap(binDir, env, ['setup']);
+      assert.equal(setup.code, 1);
+      for (const advice of [mcp.stderr, setup.stdout]) {
+        assert.match(advice, reason);
+        assert.match(advice, /switchbot auth qr[\s\S]*private terminal/);
+        assert.match(advice, /same --profile or --config/);
+        assert.match(advice, /switchbot auth --help.*switchbot auth login.*profiles only.*private terminal/);
+        assert.match(advice, /[Uu]pgrade.*--config.*QR.*unknown/);
+        assert.match(advice, /private chat.*show the QR and official link directly/);
+        assert.match(advice, /Never.*group.*public/);
+        assert.match(advice, /Confirm before saving/);
+        assert.doesNotMatch(advice, /auth logout|iVBOR|sp\.oauth|127\.0\.0\.1/);
+      }
+    }
+    await assert.rejects(readFile(trace), { code: 'ENOENT' });
   });
 
   it('rejects a CLI below 3.9.0 before invoking any MCP bootstrap checks', async () => {

@@ -1,24 +1,19 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createFileBackend } from '../../../src/credentials/backends/file.js';
 
-let originalHome: string | undefined;
 let tmpHome: string;
 
 beforeEach(() => {
-  originalHome = process.env.HOME;
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'switchbot-file-backend-'));
-  process.env.HOME = tmpHome;
-  // On Windows os.homedir() uses USERPROFILE; keep both in sync for tests.
-  if (process.platform === 'win32') {
-    process.env.USERPROFILE = tmpHome;
-  }
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
 });
 
 afterEach(() => {
-  process.env.HOME = originalHome;
+  vi.unstubAllEnvs();
   fs.rmSync(tmpHome, { recursive: true, force: true });
 });
 
@@ -47,6 +42,35 @@ describe('file backend — default profile round-trip', () => {
     expect(fs.existsSync(file)).toBe(true);
   });
 
+  it('keeps the entire old file on a failed replacement and removes the temporary secret', async () => {
+    const backend = createFileBackend();
+    const dir = path.join(tmpHome, '.switchbot');
+    const file = path.join(dir, 'config.json');
+    await backend.set('default', { token: 'old', secret: 'old' });
+    const original = fs.readFileSync(file, 'utf8');
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('disk unavailable');
+    });
+    try {
+      await expect(backend.set('default', { token: 'new', secret: 'new' })).rejects.toThrow(/save|write/i);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(await backend.get('default')).toEqual({ token: 'old', secret: 'old' });
+    expect(fs.readdirSync(dir)).toEqual(['config.json']);
+  });
+
+  it('will not overwrite or unlink malformed profile data', async () => {
+    const file = path.join(tmpHome, '.switchbot', 'config.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{damaged');
+    const backend = createFileBackend();
+    await expect(backend.set('default', { token: 'new', secret: 'new' })).rejects.toThrow(/invalid/i);
+    await expect(backend.delete('default')).rejects.toThrow(/invalid/i);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{damaged');
+  });
+
   it('preserves existing label/description/limits when overwriting credentials', async () => {
     const file = path.join(tmpHome, '.switchbot', 'config.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -57,19 +81,25 @@ describe('file backend — default profile round-trip', () => {
         secret: 'old-secret',
         label: 'my account',
         description: 'primary',
+        accountName: 'previous',
+        custom: { value: 1 },
         limits: { dailyCap: 100 },
       }),
       { mode: 0o600 },
     );
 
+    fs.chmodSync(file, 0o644);
     const backend = createFileBackend();
     await backend.set('default', { token: 'new-token', secret: 'new-secret' });
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
     expect(parsed.token).toBe('new-token');
     expect(parsed.secret).toBe('new-secret');
     expect(parsed.label).toBe('my account');
     expect(parsed.description).toBe('primary');
     expect(parsed.limits).toEqual({ dailyCap: 100 });
+    expect(parsed.custom).toEqual({ value: 1 });
+    expect(parsed.accountName).toBeUndefined();
   });
 });
 

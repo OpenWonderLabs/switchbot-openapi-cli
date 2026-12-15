@@ -62,7 +62,7 @@
     "smoke:keychain": "node --import tsx scripts/smoke-keychain.mjs",
     "test": "vitest run",
     "test:interface-contracts": "node scripts/test-interface-contracts.mjs",
-    "test:account-lifecycle": "vitest run tests/credentials tests/install tests/devices/cache-scoping.test.ts tests/devices/account-cache-lifecycle.test.ts tests/lib/idempotency.test.ts tests/lib/request-context.test.ts tests/commands/auth.test.ts tests/commands/config.test.ts tests/commands/mcp-profile-http.test.ts tests/commands/mcp-safety-lifecycle.test.ts",
+    "test:account-lifecycle": "vitest run tests/credentials tests/install tests/commands/scan-login.test.ts tests/auth/scan-session.test.ts tests/commands/credential-diagnostics.test.ts tests/commands/cache.test.ts tests/commands/reset.test.ts tests/commands/mqtt-account.test.ts tests/mcp/profile-events.test.ts tests/devices/cache-scoping.test.ts tests/devices/account-cache-lifecycle.test.ts tests/lib/idempotency.test.ts tests/lib/request-context.test.ts tests/commands/auth.test.ts tests/commands/config.test.ts tests/commands/mcp-profile-http.test.ts tests/commands/mcp-safety-lifecycle.test.ts",
     "test:workspaces": "npm test --workspaces --if-present",
     "test:all": "npm test && npm run test:workspaces",
     "test:watch": "vitest",
@@ -78,12 +78,16 @@
     "axios": "^1.7.9",
     "mqtt": "^5.3.0",
     "open": "^10.2.0",
-    "pino": "^9.0.0"
+    "pino": "^9.0.0",
+    "proper-lockfile": "^4.1.2",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.10.7",
+    "@types/proper-lockfile": "^4.1.4",
+    "@types/qrcode": "^1.5.6",
     "@types/uuid": "^10.0.0",
     "@vitest/coverage-v8": "^2.1.9",
     "ajv": "^8.18.0",

@@ -178,6 +178,79 @@ Read-only snapshot of recent MQTT shadow-update events from the ring buffer. Ret
 
 MQTT credentials are auto-provisioned from the startup profile's SwitchBot token and secret via the cloud IoT-credential endpoint. No separate `SWITCHBOT_MQTT_*` variables are required. Without SwitchBot credentials, the subscription is disabled. Startup may fail if cloud provisioning is unavailable; local history remains separately readable.
 
+### Private QR login over stdio
+
+`switchbot mcp serve --local-auth` adds one optional destructive tool, `auth_login`,
+on a trusted, private machine. It is off by default and incompatible with HTTP
+and `--tools readonly`. Inspect it with `switchbot mcp tools --local-auth --tools default`.
+The tool can replace credentials for the selected profile or explicit config file.
+
+1. Only on an explicit request, call `auth_login` with `{"action":"start"}`.
+   Ask the user to scan on the local page and confirm in the SwitchBot App,
+   or click the official sign-in link there. They must return to the original
+   page to approve OpenAPI access. Return control to the user.
+   Never ask them to paste the QR code, page address or credentials.
+   If the page does not open, suggest `switchbot auth qr --ascii` in their own
+   private terminal with the same profile or config. A separate CLI login does
+   not complete the MCP scan session; have the user confirm the account before
+   using `list_devices`.
+2. After the user returns, call `auth_login` with `{"action":"status"}`.
+   `waiting_scan`, `waiting_app` and `awaiting_confirmation` need user action.
+   `connecting` means verification or saving is in progress. Do not start another login.
+3. Only `connected` confirms this login. Call `list_devices` on the same connection.
+   `target` identifies a `profile` or `config` destination. The config path is
+   shown only on the private page; never request it in chat.
+   For `saved_unsynced`, credentials were saved but refresh failed. Stop using
+   account tools. Have the user stop affected processes and run a full
+   `switchbot cache clear` for the same destination to complete the refresh.
+   Do not use `--list` or `--status`. Restart and verify the account.
+   For `verification_required`, do not retry sign-in or clear the marker.
+   Ask the user to verify the original store as described below.
+   `changed` means a later credential update invalidated that result. Verify the
+   intended account before proceeding. For `idle`, `expired`, `cancelled` or
+   `failed`, obtain a new request before starting a fresh login.
+
+### Inline sign-in for a private chat
+
+In a trusted one-to-one chat, an explicit request to sign in or show a login
+QR is enough. Show the QR image and official link directly without a second
+display prompt. Ordinary private chat history is fine. This does **not**
+authorize saving credentials. Installation, diagnosis and missing credentials
+alone are not sign-in requests.
+
+Check the audience before starting. The host, tool output and transcript can
+expose an active QR or link. Never start or display a login in a group, public
+channel, shared transcript or untrusted tool. If privacy is unclear or inline
+images are unavailable, recommend `switchbot auth qr` in a private terminal.
+Do not enable an MCP tool or change host permissions on the user's behalf.
+
+1. Choose **one** transport. With `switchbot mcp serve --local-auth --agent-qr`
+   on local stdio, use `auth_login` with `{"action":"start"}`. The response
+   includes an `image/png` content block. With CLI access, use
+   `switchbot auth qr --no-wait --json --output <new-private-file.png>`.
+   Omit `--output` to receive base64 `data.qrPng` instead. The background
+   session runs on the same host; preserve any `--profile` or `--config` on
+   every command. `--status` never reprints the PNG or link.
+2. Show the returned PNG inline, not the path, JSON or base64. Include the
+   exact clickable `verificationUrl` if present, destination (`profile` or
+   selected config file), whether credentials will be replaced, and `expiresAt`.
+   The QR and link are different sign-in methods; never derive one from the other.
+   The browser must run on the CLI host. If the OAuth port is busy, scanning
+   still works. Ask the user to return after signing in. **End this turn.**
+3. When they return, call `{"action":"status","sessionId":"<id>"}` or
+   `switchbot auth qr --status <id> --json`. Use the `sessionId` from start.
+   If `awaiting_confirmation`, check that the user personally completed the
+   reported `approvalMethod` and authorizes saving to the named destination.
+   Only then call `{"action":"confirm","sessionId":"<id>"}` or
+   `switchbot auth qr --confirm <id> --json`. Never treat a successful scan,
+   a callback, a profile flag or generic permission to install as consent to save.
+4. On refusal, use `cancel` with the same ID or `switchbot auth qr --cancel <id>`.
+   Expired sessions cannot be resumed. Wait for a new request before restarting.
+   Only `connected` means the account was saved. Follow the recovery rules above
+   for `changed` and `saved_unsynced`. Verify with `list_devices` on the same
+   connection or `switchbot devices list --json` at the same destination before
+   continuing. Never paste credentials, polling tokens or local paths into chat.
+
 ### Profiles and credential refresh
 
 HTTP profile selection uses `x-switchbot-profile` before `?profile=...`; names must start with a letter/digit and contain only letters, digits, `_` and `-`. Traversal and explicit empty names are rejected before filesystem access. Named history queries, aggregates, simulations and resets cannot read or remove another profile's history.
@@ -189,21 +262,51 @@ without credentials or a configuration file are rejected. An explicit override
 selects the account even when the request names another valid profile; profile
 syntax and bearer-token checks still apply.
 
-MQTT subscriptions belong to the startup profile. A request for a different profile cannot read that subscription's `switchbot://events` ring or receive its MQTT account-overview fields. Restart the subscription/server after switching its account; existing streams and event history are not rebound or cleared.
+MQTT subscriptions belong to the startup profile and credential revision.
+A different profile cannot read the `switchbot://events` buffer or receive
+that subscription's account-overview fields. Changing credentials under the
+same profile also disables the old stream and invalidates buffered events.
+Restart the server to subscribe under the new account. Existing on-disk
+history is retained.
 
-Successful CLI credential mutations publish a non-secret revision for the
-affected profile or `--config` directory. Running processes invalidate device
+Successful CLI credential mutations, including install writes/rollbacks and removals by reset or uninstall,
+publish a non-secret revision for the affected profile or `--config` file.
+Profile and explicit file selectors for the same file share write protection
+and invalidation, but not the keychain or device cache. Running processes invalidate device
 inventory, status, credential snapshots, and idempotency results on their next
 use; an obsolete in-flight inventory/status response is rejected. A retained
 HTTP client from the old scope fails closed, including on a 429 retry. An
 already dispatched mutation is not repeated automatically and may have taken
 effect; check its outcome before retrying.
 
+Login and install bind their destination and strict field snapshot before waiting.
+A target lock covers the reread, revision/path/cancellation checks and write.
+Installation rollback only restores credentials while it still owns their exact
+contents and revision. A later login is retained and reported as rollback residue.
+Deletion migration rejects linked/shared source files and checks identity/content
+again immediately before cleanup; a copy-only migration does not invalidate an
+unchanged shared file's account scope.
+
+An interrupted write or deletion can leave `verification_required`. Old REST
+clients, MQTT streams and live rules must stop using that scope. Have the user
+stop affected processes, inspect the original store and run `config recover`
+for a file or `auth keychain recover` for a native entry. Preserve the original
+`--config` or `--profile`, even if both select the same file. Recovery verifies
+a complete pair against OpenAPI or confirms both fields are absent, rereads
+under the lock and clears both caches. A partial or unreadable store stays blocked.
+A full `cache clear` can only complete a committed change (`saved_unsynced` or
+`deleted_unsynced`). Do not automatically retry a mutation or delete a marker.
+Unreadable revision/pending state returns one redacted runtime JSON error, exit 1.
+
 Native-keychain replacements require the keychain to be available on the next
 refresh; the client will not silently fall back to an older file credential.
+Removing a native entry does not activate an older backup file. Restore the
+native store before signing in; never switch to `--config` on the user's
+behalf to work around a locked keychain.
 Unchanged credentials still use the five-second keychain cache. Complete
 environment credentials take precedence; `--config` bypasses the keychain.
-`config set-token` updates the file, so an existing keychain entry still wins.
+`config set-token` updates the file without disabling the native keychain
+requirement. Selecting that file instead requires an explicit `--config`.
 External environment/keychain/file edits do not publish a revision: stop
 long-running processes, clear the affected scope's cache, and restart them.
 
@@ -224,12 +327,17 @@ repairing credentials, retry explicitly. HTTP authentication, profile-selection,
 and unknown-profile lookup failures remain transport errors.
 
 Implicit and explicit `default` use the same legacy cache paths. Named
-profiles use the full SHA-256 of their name for credential/cache isolation;
-obsolete short-hash inventory/status caches are ignored, not migrated.
+profiles use the full SHA-256 of their name for credential/cache isolation.
+On Windows, credential profile names are case-insensitive: `Work` and `work`
+share a credential destination, lock and cache. Use the original spelling
+when upgrading an existing profile. Other platforms retain case distinctions.
+Obsolete short-hash inventory/status caches are ignored, not migrated.
 Refresh inventory with `switchbot --profile <name> devices list`.
-`--config` places caches in the config file's directory, so separate config
-files in one directory share a cache scope. Account changes do not erase
-policy, audit, or event history.
+`--config` isolates each file's caches under a sibling `.switchbot-cache`
+directory. Old sibling cache files are ignored. Stop older MCP servers and
+daemons before changing accounts, upgrade all CLI copies and restart them.
+Older processes cannot see the new per-file revision. Account changes do
+not erase policy, audit, or event history.
 
 ---
 

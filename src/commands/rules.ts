@@ -19,8 +19,8 @@ import {
   type ConflictReport,
   type QuietHours,
 } from '../rules/conflict-analyzer.js';
-import { tryLoadConfig } from '../config.js';
-import { fetchMqttCredential } from '../mqtt/credential.js';
+import { createClient } from '../api/client.js';
+import { loadMqttAccount } from '../mqtt/account.js';
 import { SwitchBotMqttClient } from '../mqtt/client.js';
 import { WebhookTokenStore } from '../rules/webhook-token.js';
 import { suggestRule } from '../rules/suggest.js';
@@ -231,17 +231,8 @@ function registerRun(rules: Command): void {
         });
       }
 
-      // Resolve credentials: CLI flags > env (via tryLoadConfig) > config file.
-      let token = opts.token;
-      let secret = opts.secret;
-      if (!token || !secret) {
-        const cfg = tryLoadConfig();
-        if (cfg) {
-          token = token ?? cfg.token;
-          secret = secret ?? cfg.secret;
-        }
-      }
-      if (!token || !secret) {
+      const account = loadMqttAccount(opts);
+      if (!account) {
         exitWithError({
           code: 2,
           kind: 'usage',
@@ -255,14 +246,16 @@ function registerRun(rules: Command): void {
       const webhookToken = needsWebhook ? webhookTokenStore.getOrCreate() : undefined;
 
       if (!isJsonMode()) console.error('Fetching MQTT credentials…');
-      const credential = await fetchMqttCredential(token, secret);
-      const client = new SwitchBotMqttClient(credential, () => fetchMqttCredential(token!, secret!));
+      const credential = await account.provision();
+      const client = new SwitchBotMqttClient(credential, account.provision);
 
       const engine = new RulesEngine({
         automation: loaded.automation,
         aliases: loaded.aliases,
         mqttClient: client,
         mqttCredential: credential,
+        isAccountCurrent: account.isCurrent,
+        httpClient: createClient(),
         globalDryRun: opts.dryRun === true,
         maxFirings: opts.maxFirings,
         webhookToken,
@@ -280,25 +273,41 @@ function registerRun(rules: Command): void {
         // Drop any stale reload sentinel too — this process won't see it.
         consumeReloadSentinel(pidPaths.reloadFile);
       };
-      const stop = async (code: number) => {
+      const disconnect = account.monitor(client);
+      let reloadPoll: NodeJS.Timeout | undefined;
+      const onReload = () => { doReload('signal').catch(() => undefined); };
+      const stop = async (code: number, error?: unknown) => {
         if (stopping) return;
         stopping = true;
+        clearInterval(reloadPoll);
+        process.removeListener('SIGINT', onStop);
+        process.removeListener('SIGTERM', onStop);
+        process.removeListener('SIGHUP', onReload);
         try {
           if (ipcServerHandle) {
             try { await ipcServerHandle.close(); } catch { /* best-effort */ }
           }
           await engine.stop();
-          await client.disconnect();
+          await disconnect();
         } finally {
           cleanup();
+          if (account.signal.aborted || error) handleError(account.signal.reason ?? error);
           process.exit(code);
         }
       };
-      process.once('SIGINT', () => { stop(0).catch(() => process.exit(1)); });
-      process.once('SIGTERM', () => { stop(0).catch(() => process.exit(1)); });
+      const onStop = () => { stop(0).catch(() => process.exit(1)); };
+      process.once('SIGINT', onStop);
+      process.once('SIGTERM', onStop);
 
-      await client.connect();
-      await engine.start();
+      try {
+        account.assertCurrent();
+        await client.connect();
+        account.assertCurrent();
+        await engine.start();
+        account.assertCurrent();
+      } catch (error) {
+        return stop(1, error);
+      }
 
       const doReload = async (trigger: 'signal' | 'sentinel' | 'ipc'): Promise<void> => {
         try {
@@ -334,9 +343,9 @@ function registerRun(rules: Command): void {
       };
 
       if (sighupSupported()) {
-        process.on('SIGHUP', () => { doReload('signal').catch(() => undefined); });
+        process.on('SIGHUP', onReload);
       }
-      const reloadPoll = setInterval(() => {
+      reloadPoll = setInterval(() => {
         if (consumeReloadSentinel(pidPaths.reloadFile)) {
           doReload('sentinel').catch(() => undefined);
         }
@@ -374,6 +383,7 @@ function registerRun(rules: Command): void {
         }
       }
 
+      if (!account.isCurrent()) return stop(1);
       if (!isJsonMode()) {
         console.error(
           `Rules engine started — ${engine.getStats().rulesActive} active rule(s), ${opts.dryRun ? 'global dry-run' : 'live'}.`,
@@ -404,9 +414,8 @@ function registerRun(rules: Command): void {
       await new Promise<void>((resolve) => {
         const tick = setInterval(() => {
           const s = engine.getStats();
-          if (!s.started) {
+          if (!account.isCurrent() || !s.started) {
             clearInterval(tick);
-            clearInterval(reloadPoll);
             resolve();
           }
         }, 1000);

@@ -19,6 +19,8 @@ import {
   accountFor,
   CREDENTIAL_SERVICE,
   CredentialBundle,
+  CredentialFields,
+  CredentialReadError,
   CredentialStore,
   CredentialStoreDescribe,
   KeychainError,
@@ -42,7 +44,7 @@ function run(cmd: string, args: string[], stdin?: string): Promise<RunResult> {
       stderr += buf.toString('utf-8');
     });
     proc.on('error', () => resolve({ code: 127, stdout, stderr }));
-    proc.on('close', (code) => resolve({ code: code ?? 0, stdout, stderr }));
+    proc.on('close', (code) => resolve({ code: code ?? 127, stdout, stderr }));
     if (stdin !== undefined) {
       proc.stdin.write(stdin);
     }
@@ -64,9 +66,9 @@ async function readField(profile: string, field: 'token' | 'secret'): Promise<st
     '-a', account,
     '-w',
   ]);
-  if (res.code !== 0) return null;
-  const value = res.stdout.replace(/\n$/, '');
-  return value.length > 0 ? value : null;
+  if (res.code === 44) return null;
+  if (res.code !== 0) throw new CredentialReadError();
+  return res.stdout.replace(/\n$/, '');
 }
 
 async function writeField(profile: string, field: 'token' | 'secret', value: string): Promise<void> {
@@ -111,15 +113,19 @@ async function restoreField(profile: string, field: 'token' | 'secret', value: s
 export function createMacOsBackend(): CredentialStore {
   return {
     name: 'keychain',
-    async get(profile: string): Promise<CredentialBundle | null> {
-      const token = await readField(profile, 'token');
-      const secret = await readField(profile, 'secret');
-      if (!token || !secret) return null;
-      return { token, secret };
+    async read(profile) {
+      return { token: await readField(profile, 'token'), secret: await readField(profile, 'secret') };
     },
-    async set(profile: string, creds: CredentialBundle): Promise<void> {
-      const previousToken = await readField(profile, 'token');
-      const previousSecret = await readField(profile, 'secret');
+    async get(profile: string): Promise<CredentialBundle | null> {
+      try {
+        const { token, secret } = await this.read(profile);
+        return token && secret ? { token, secret } : null;
+      } catch { return null; }
+    },
+    async set(profile: string, creds: CredentialBundle, previous?: CredentialFields): Promise<void> {
+      const snapshot = previous ?? await this.read(profile);
+      const previousToken = snapshot.token;
+      const previousSecret = snapshot.secret;
       try {
         await writeField(profile, 'token', creds.token);
         await writeField(profile, 'secret', creds.secret);

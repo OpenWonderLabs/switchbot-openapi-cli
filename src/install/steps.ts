@@ -18,6 +18,8 @@ export interface InstallStep<Ctx = unknown> {
   description?: string;
   execute: (ctx: Ctx) => Promise<void> | void;
   undo: (ctx: Ctx) => Promise<void> | void;
+  /** A failed step may already have durable residue requiring a reported undo. */
+  rollbackOnFailure?: (ctx: Ctx) => boolean;
 }
 
 export type StepOutcome =
@@ -73,6 +75,7 @@ export async function runInstall<Ctx = Record<string, unknown>>(
         error: err instanceof Error ? err.message : String(err),
       });
       failedAt = step.name;
+      if (step.rollbackOnFailure?.(ctx)) executed.push(step);
       break;
     }
     if (options.stopAfter === step.name) break;

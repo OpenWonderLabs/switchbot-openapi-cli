@@ -24,7 +24,7 @@ export interface CachedDevice extends CurtainInventoryFields {
   enableCloudService?: boolean;
   roomID?: string | null;
   roomName?: string | null;
-  familyName?: string;
+  familyName?: string | null;
   controlType?: string | null;
 }
 
@@ -45,7 +45,7 @@ export interface DeviceListBodyShape {
     enableCloudService?: boolean;
     roomID?: string | null;
     roomName?: string | null;
-    familyName?: string;
+    familyName?: string | null;
     controlType?: string | null;
     keyList?: unknown;
   }>;
@@ -202,12 +202,22 @@ export function updateCacheFromDeviceList(body: DeviceListBodyShape, scope = rea
   assertCredentialScope(scope);
 }
 
-export function clearCache(scope = readCredentialScope()): void {
-  _listCacheByScope.set(scope.key, { revision: scope.revision, value: null });
-  const file = cacheFilePath(scope);
-  if (fs.existsSync(file)) {
-    try { fs.unlinkSync(file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EBUSY') throw e; }
+function removeCacheFile(file: string): 'removed' | 'absent' | 'failed' {
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return 'absent';
+  try {
+    fs.unlinkSync(file);
+    return 'removed';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return 'absent';
+    if (code === 'EBUSY') return 'failed';
+    throw error;
   }
+}
+
+export function clearCache(scope = readCredentialScope()) {
+  _listCacheByScope.set(scope.key, { revision: scope.revision, value: null });
+  return removeCacheFile(cacheFilePath(scope));
 }
 
 // ---- Device list freshness -------------------------------------------------
@@ -338,12 +348,9 @@ export function setCachedStatus(
   assertCredentialScope(scope);
 }
 
-export function clearStatusCache(scope = readCredentialScope()): void {
+export function clearStatusCache(scope = readCredentialScope()) {
   _statusCacheByScope.set(scope.key, { revision: scope.revision, value: { entries: {} } });
-  const file = statusCacheFilePath(scope);
-  if (fs.existsSync(file)) {
-    try { fs.unlinkSync(file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EBUSY') throw e; }
-  }
+  return removeCacheFile(statusCacheFilePath(scope));
 }
 
 /** Summary for `switchbot cache show`. */

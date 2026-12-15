@@ -18,7 +18,7 @@
 
 import { CredentialBundle, selectCredentialStore } from './keychain.js';
 import { getConfigPath } from '../utils/flags.js';
-import { assertCredentialScope, readCredentialScope, type CredentialScope } from './scope.js';
+import { assertCredentialScope, profileCacheDir, readCredentialScope, type CredentialScope } from './scope.js';
 
 const CACHE_TTL_MS = 5_000;
 
@@ -132,8 +132,9 @@ export function __resetPrimedCredentials(): void {
  * for auth operations on a single profile). Omit to clear all profiles.
  */
 export function clearPrimedCredentials(profile?: string, scope?: CredentialScope): void {
-  if (profile !== undefined) {
-    const key = (scope ?? readCredentialScope(profile)).key;
+  // A saved credential must be evictable even when reading its revision fails.
+  const key = scope?.key ?? (profile === undefined ? undefined : profileCacheDir(profile));
+  if (key !== undefined) {
     generations.set(key, genFor(key) + 1);
     caches.delete(key);
     inFlight.delete(key);

@@ -83,6 +83,10 @@ describe('bindCallbackServer — happy path', () => {
     const handle = await bindCallbackServer('good', 30_000, RAND);
     const resp = await get(handle.port, '/callback?code=my-code&state=good');
     expect(resp.status).toBe(200);
+    expect(resp.headers['cache-control']).toBe('no-store');
+    expect(resp.headers['referrer-policy']).toBe('no-referrer');
+    expect(resp.body).toContain('return to your terminal');
+    expect(resp.body).not.toContain('my-code');
     const result = await handle.wait();
     expect(result.code).toBe('my-code');
   });

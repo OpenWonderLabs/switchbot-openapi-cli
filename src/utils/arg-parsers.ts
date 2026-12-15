@@ -1,5 +1,8 @@
 import { InvalidArgumentError } from 'commander';
+import path from 'node:path';
+import { assertValidProfileName } from '../lib/request-context.js';
 import { parseDurationToMs } from './flags.js';
+import { UsageError } from './output.js';
 
 /**
  * Commander argParser callbacks that fail fast when a required-value flag
@@ -75,6 +78,47 @@ export function stringArg(
     }
     return value;
   };
+}
+
+export const TOP_LEVEL_COMMANDS = [
+  'config', 'devices', 'scenes', 'webhook', 'completion', 'mcp',
+  'quota', 'catalog', 'cache', 'events', 'doctor', 'schema',
+  'history', 'plan', 'capabilities', 'agent-bootstrap', 'install', 'uninstall', 'status-sync',
+  'health', 'upgrade-check', 'daemon', 'reset', 'codex', 'claude-code', 'gemini', 'mindclip',
+] as const;
+
+// Commander prefixes InvalidArgumentError with the raw argument before writing
+// to stderr. Report credential target errors directly, without the private value.
+function checkTarget(flag: '--profile' | '--config', value: string, previous?: string): void {
+  if (previous !== undefined) throw new UsageError(`Specify only one ${flag}.`);
+  if (value.startsWith('--')) throw new UsageError(`${flag} requires a value. The next argument looks like another option.`);
+  if (TOP_LEVEL_COMMANDS.some(command => command === value)) {
+    throw new UsageError(`${flag} requires a value, not a subcommand name.`);
+  }
+}
+
+export function profileArg(value: string, previous?: string): string {
+  checkTarget('--profile', value, previous);
+  try {
+    assertValidProfileName(value);
+  } catch {
+    throw new UsageError('Invalid profile name: use letters, digits, "_" or "-"');
+  }
+  return value;
+}
+
+const reservedFiles = [
+  'devices.json', 'status.json', 'device-meta.json', '.credential-revision',
+  '.credential-pending', '.credential-write.lock', '.switchbot-cache',
+];
+
+export function configArg(value: string, previous?: string): string {
+  checkTarget('--config', value, previous);
+  if (!value.trim()) throw new UsageError('--config requires a non-empty value.');
+  if (reservedFiles.includes(path.basename(path.resolve(value)).toLowerCase())) {
+    throw new UsageError('This --config filename is reserved for SwitchBot data. Choose another filename.');
+  }
+  return value;
 }
 
 export function enumArg(

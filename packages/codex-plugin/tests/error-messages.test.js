@@ -29,13 +29,24 @@ describe('codex-plugin ERRORS registry', () => {
 });
 
 describe('formatError (codex-plugin)', () => {
-  it('returns structured output for auth-login-failed', () => {
+  it('defers to CLI recovery instructions when a login may have saved credentials', () => {
     const out = formatError('auth-login-failed');
-    assert.match(out, /Error:/);
-    assert.match(out, /Fix:/);
-    assert.match(out, /Hint:/);
-    assert.ok(out.includes('auth login'), out);
+    assert.match(out, /Fix:.*CLI diagnostics.*--profile.*--config/);
+    assert.match(out, /Hint:.*already.*saved/);
+    assert.doesNotMatch(out, /auth (qr|login|logout)/);
   });
+
+  for (const key of ['auth-not-configured', 'credentials-invalid', 'token-expired']) {
+    it(`offers private QR sign-in without deleting credentials for ${key}`, () => {
+      const message = formatError(key);
+      assert.match(message, /switchbot auth qr/);
+      assert.match(message, /private terminal/);
+      assert.match(message, /private chat.*show the QR and official link directly/);
+      assert.match(message, /Confirm before saving/);
+      assert.match(message, /same --profile or --config.*[Uu]pgrade.*QR/);
+      assert.doesNotMatch(message, /auth logout/);
+    });
+  }
 
   it('throws for unknown key', () => {
     assert.throws(() => formatError('no-such-key'), /unknown error key/);

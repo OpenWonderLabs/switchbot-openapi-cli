@@ -36,7 +36,7 @@ export interface Device extends CurtainInventoryFields {
   lockDeviceId?: string | null;
   roomID?: string | null;
   roomName?: string | null;
-  familyName?: string;
+  familyName?: string | null;
   controlType?: string | null;
   keyList?: unknown;
 }
@@ -677,7 +677,7 @@ export function toMcpDescribeShape(r: DescribeResult): McpDescribeShape {
       ...(d.lockDeviceId !== undefined ? { lockDeviceId: d.lockDeviceId } : {}),
       ...(d.roomID !== undefined ? { roomID: d.roomID } : {}),
       ...(d.roomName !== undefined ? { roomName: d.roomName } : {}),
-      ...(d.familyName !== undefined ? { familyName: d.familyName } : {}),
+      ...(d.familyName != null ? { familyName: d.familyName } : {}),
       ...(d.controlType !== undefined ? { controlType: d.controlType } : {}),
       ...('remoteType' in d && d.remoteType !== undefined ? { remoteType: d.remoteType } : {}),
     },
@@ -706,7 +706,7 @@ export function toMcpDeviceListShape(d: Device): Record<string, unknown> {
     ...(d.lockDeviceId !== undefined ? { lockDeviceId: d.lockDeviceId } : {}),
     roomID: d.roomID,
     roomName: d.roomName,
-    familyName: d.familyName,
+    ...(d.familyName != null ? { familyName: d.familyName } : {}),
     controlType: d.controlType,
   };
 }

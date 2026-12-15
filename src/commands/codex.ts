@@ -14,8 +14,7 @@ import {
   type Check,
 } from '../install/codex-checks.js';
 import { isJsonMode, printJson } from '../utils/output.js';
-import { getActiveProfile } from '../lib/request-context.js';
-import { getConfigPath } from '../utils/flags.js';
+import { credentialsPresent, SetupAuth } from '../install/setup-auth.js';
 import { VERSION } from '../version.js';
 
 export function compareVersions(a: string, b: string): -1 | 0 | 1 {
@@ -94,46 +93,18 @@ function registerCodexDoctorSubcommand(codex: Command): void {
 
 // ─── shared helpers ──────────────────────────────────────────────────────────
 
-/**
- * argv builder shared by `codex repair re-auth` and `codex setup auth`.
- * Spawns the current `switchbot` binary (via process.execPath + cliPath) so
- * the subprocess inherits `--profile` / `--config` from the active scope and
- * credentials are written/read against the correct profile.
- */
-function buildAuthLoginArgv(profile: string, configPath?: string): string[] {
-  const cliPath = process.argv[1] ?? '';
-  return [
-    cliPath,
-    ...(profile !== 'default' ? ['--profile', profile] : []),
-    ...(configPath ? ['--config', configPath] : []),
-    'auth', 'login',
-  ];
-}
-
 interface StepOutcome {
   step: string;
   status: 'ok' | 'skipped' | 'failed' | 'warn';
   message?: string;
 }
 
-async function credentialsPresent(): Promise<boolean> {
-  try {
-    const { tryLoadConfig } = await import('../config.js');
-    const cfg = tryLoadConfig();
-    return Boolean(cfg && cfg.token && cfg.secret);
-  } catch {
-    return false;
-  }
-}
-
 // ─── repair ──────────────────────────────────────────────────────────────────
 
 interface RepairContext {
-  profile: string;
-  configPath?: string;
+  auth: SetupAuth;
   codexPluginId?: string;
   packageRoot?: string | null;
-  nonInteractive: boolean;
   pluginAlreadyOk?: boolean;
 }
 
@@ -149,25 +120,6 @@ async function repairStepVerifyCli(_ctx: RepairContext): Promise<RepairOutcome> 
     return { step: 'verify-cli', status: 'failed', message: msg };
   }
   return { step: 'verify-cli', status: 'ok', message: 'node + path ok' };
-}
-
-async function repairStepReAuth(ctx: RepairContext): Promise<RepairOutcome> {
-  if (await credentialsPresent()) {
-    return { step: 're-auth', status: 'ok', message: 'credentials present' };
-  }
-  if (ctx.nonInteractive) {
-    return {
-      step: 're-auth',
-      status: 'failed',
-      message: JSON.stringify({ reason: 'credentials-missing', hint: 'run: switchbot auth login' }),
-    };
-  }
-  const argv = buildAuthLoginArgv(ctx.profile, ctx.configPath);
-  const r = spawnSync(process.execPath, argv, { stdio: 'inherit' });
-  if ((r.status ?? 1) !== 0) {
-    return { step: 're-auth', status: 'failed', message: `auth login exited ${r.status ?? 1}` };
-  }
-  return { step: 're-auth', status: 'ok', message: 'auth login completed' };
 }
 
 function repairStepPreflightPlugin(ctx: RepairContext): RepairOutcome {
@@ -244,7 +196,7 @@ interface StepDef {
 
 const REPAIR_STEPS: readonly StepDef[] = [
   { name: 'verify-cli',       description: 'Verify node and switchbot binary on PATH',                    skippable: false },
-  { name: 're-auth',          description: 'Check credentials; spawn auth login if missing',              skippable: true  },
+  { name: 're-auth',          description: 'Check credentials; run auth qr in a private terminal if missing', skippable: true  },
   { name: 'preflight-plugin', description: 'Check if Codex plugin is already registered (skips re-register if ok)', skippable: true  },
   { name: 'remove-plugin',    description: 'codex plugin remove (best-effort, non-fatal)',                skippable: true  },
   { name: 'register-plugin',  description: 'codex plugin marketplace add + plugin add',                   skippable: false },
@@ -283,11 +235,11 @@ async function runRepair(
     }
     let outcome: RepairOutcome;
     if (step.name === 'verify-cli')           outcome = await repairStepVerifyCli(ctx);
-    else if (step.name === 're-auth')          outcome = await repairStepReAuth(ctx);
+    else if (step.name === 're-auth')          outcome = await ctx.auth.run('re-auth');
     else if (step.name === 'preflight-plugin') outcome = repairStepPreflightPlugin(ctx);
     else if (step.name === 'remove-plugin')    outcome = repairStepRemovePlugin(ctx);
     else if (step.name === 'register-plugin')  outcome = repairStepRegisterPlugin(ctx);
-    else                                       outcome = await repairStepDoctorVerify();
+    else                                       outcome = await ctx.auth.verify(repairStepDoctorVerify);
     outcomes.push(outcome);
     if (step.name === 'verify-cli' && outcome.status === 'failed') {
       preflightFailed = true;
@@ -303,7 +255,7 @@ function registerCodexRepairSubcommand(codex: Command): void {
     .command('repair')
     .description('Repair the Codex integration: re-check auth, re-register plugin, verify health')
     .option('--skip <names>', 'Comma-separated step names to skip (e.g. "re-auth,remove-plugin")')
-    .option('--yes', 'Non-interactive mode: skip spawning auth login, return machine-readable error if credentials missing')
+    .option('--yes', 'Non-interactive mode: fail if credentials are missing instead of starting auth qr')
     .action(async (opts: { skip?: string; yes?: boolean }, command: Command) => {
       const skip = new Set(
         (opts.skip ?? '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -314,10 +266,8 @@ function registerCodexRepairSubcommand(codex: Command): void {
         process.exit(2);
         return;
       }
-      const globalOpts = command.parent?.parent?.opts() ?? {};
-      const dryRun = Boolean(globalOpts.dryRun);
-      const profile = getActiveProfile() ?? 'default';
-      const configPath = getConfigPath();
+      const program = command.parent!.parent!;
+      const dryRun = Boolean(program.opts().dryRun);
 
       if (dryRun) {
         if (isJsonMode()) {
@@ -345,11 +295,7 @@ function registerCodexRepairSubcommand(codex: Command): void {
         return;
       }
 
-      const ctx: RepairContext = {
-        profile,
-        configPath,
-        nonInteractive: Boolean(opts.yes),
-      };
+      const ctx: RepairContext = { auth: new SetupAuth(program, opts.yes) };
 
       if (!isJsonMode()) console.log(chalk.bold('Repairing Codex integration...'));
       if (!isJsonMode()) console.log('');
@@ -374,7 +320,7 @@ function registerCodexRepairSubcommand(codex: Command): void {
         if (!anyFailed) {
           console.log(chalk.green('Repair complete.'));
           console.log(chalk.dim('Restart Codex Desktop to reload the SwitchBot skill and MCP tools.'));
-          console.log(chalk.dim('After restart, ask: "List my SwitchBot devices."'));
+          console.log(chalk.dim(ctx.auth.nextStep()));
         } else if (preflightFailed) {
           console.log(chalk.red('Preflight failed — fix the above issue and re-run.'));
         } else {
@@ -410,7 +356,7 @@ function printSetupStatusSummary(outcomes: SetupOutcome[]): void {
                  : null;
   console.log(chalk.bold('Component status:'));
   statusLine('CLI installed     (switchbot)', cliOk, cliOk === false ? 'run: npm install -g @switchbot/openapi-cli@latest' : undefined);
-  statusLine('Credentials       (API token)', authOk, authOk === false ? 'run: switchbot auth login' : undefined);
+  statusLine('Credentials       (API token)', authOk, authOk === false ? 'see sign-in details above' : undefined);
   statusLine('Codex plugin      (switchbot)', pluginOk, pluginOk === false ? 'run: switchbot codex repair' : undefined);
 }
 
@@ -427,18 +373,16 @@ function printRepairStatusSummary(outcomes: RepairOutcome[]): void {
                  : null;
   console.log(chalk.bold('Component status:'));
   statusLine('CLI installed     (switchbot)', cliOk);
-  statusLine('Credentials       (API token)', authOk, authOk === false ? 'run: switchbot auth login' : undefined);
+  statusLine('Credentials       (API token)', authOk, authOk === false ? 'see sign-in details above' : undefined);
   statusLine('Codex plugin      (switchbot)', pluginOk, pluginOk === false ? 'run: switchbot codex repair' : undefined);
 }
 
 // ─── setup ───────────────────────────────────────────────────────────────────
 
 interface SetupContext {
-  profile: string;
-  configPath?: string;
+  auth: SetupAuth;
   codexPluginId?: string;
   packageRoot?: string | null;
-  nonInteractive: boolean;
   upgrade: boolean;
 }
 
@@ -449,7 +393,7 @@ const SETUP_STEPS: readonly StepDef[] = [
   { name: 'check-network',         description: 'Probe npm registry; print Codex config hint if offline',          skippable: true  },
   { name: 'install-switchbot-cli', description: 'Install @switchbot/openapi-cli if missing or outdated',           skippable: true  },
   { name: 'register-plugin',       description: 'Register plugin (Route B git; npm install + Route A on fallback)', skippable: false },
-  { name: 'auth',                  description: 'Verify credentials; spawn auth login if missing',                 skippable: true  },
+  { name: 'auth',                  description: 'Verify credentials; run auth qr in a private terminal if missing', skippable: true  },
   { name: 'doctor-verify',         description: 'Run 4 base + 3 Codex checks and report health',                   skippable: false },
 ];
 
@@ -577,25 +521,6 @@ function setupStepRegisterPlugin(ctx: SetupContext): SetupOutcome {
   return { step: 'register-plugin', status: 'ok', message: `registered via ${via}` };
 }
 
-async function setupStepAuth(ctx: SetupContext): Promise<SetupOutcome> {
-  if (await credentialsPresent()) {
-    return { step: 'auth', status: 'ok', message: 'credentials present' };
-  }
-  if (ctx.nonInteractive) {
-    return {
-      step: 'auth',
-      status: 'failed',
-      message: JSON.stringify({ reason: 'credentials-missing', hint: 'run: switchbot auth login' }),
-    };
-  }
-  const argv = buildAuthLoginArgv(ctx.profile, ctx.configPath);
-  const r = spawnSync(process.execPath, argv, { stdio: 'inherit' });
-  if ((r.status ?? 1) !== 0) {
-    return { step: 'auth', status: 'failed', message: `auth login exited ${r.status ?? 1}` };
-  }
-  return { step: 'auth', status: 'ok', message: 'auth login completed' };
-}
-
 async function setupStepDoctorVerify(): Promise<SetupOutcome> {
   const checks = await runAllCodexDoctorChecks();
   const summary = {
@@ -612,7 +537,7 @@ async function setupStepDoctorVerify(): Promise<SetupOutcome> {
 
 export async function isAlreadyConfigured(): Promise<boolean> {
   if (checkCodexCli().status !== 'ok') return false;
-  if (!await credentialsPresent()) return false;
+  if (!credentialsPresent()) return false;
   if (checkCodexPluginNpm().status !== 'ok') return false;
   if (checkCodexPluginRegistered().status !== 'ok') return false;
   return true;
@@ -646,8 +571,8 @@ async function runSetup(
     else if (step.name === 'check-network')          outcome = setupStepCheckNetwork();
     else if (step.name === 'install-switchbot-cli')  outcome = setupStepInstallSwitchbotCli(ctx);
     else if (step.name === 'register-plugin')        outcome = setupStepRegisterPlugin(ctx);
-    else if (step.name === 'auth')                   outcome = await setupStepAuth(ctx);
-    else                                             outcome = await setupStepDoctorVerify();
+    else if (step.name === 'auth')                   outcome = await ctx.auth.run('auth');
+    else                                             outcome = await ctx.auth.verify(setupStepDoctorVerify);
     outcomes.push(outcome);
     if (step.name === 'check-codex-cli' && outcome.status === 'failed') {
       preflightFailed = true;
@@ -666,7 +591,7 @@ function registerCodexSetupSubcommand(codex: Command): void {
     .command('setup')
     .description('Bootstrap the Codex integration end-to-end: install packages if missing, register plugin, auth, verify')
     .option('--skip <names>', 'Comma-separated step names to skip (skippable: "install-switchbot-cli", "auth"; deprecated no-ops: "install-codex-plugin")')
-    .option('--yes', 'Non-interactive mode: do not spawn auth login, fail fast if credentials missing')
+    .option('--yes', 'Non-interactive mode: fail if credentials are missing instead of starting auth qr')
     .option('--upgrade', 'Upgrade @switchbot/openapi-cli to the latest published version if already installed')
     .addHelpText('after', `
 Global flags that also apply to this command:
@@ -687,10 +612,8 @@ Environment variables:
         process.exit(2);
         return;
       }
-      const globalOpts = command.parent?.parent?.opts() ?? {};
-      const dryRun = Boolean(globalOpts.dryRun);
-      const profile = getActiveProfile() ?? 'default';
-      const configPath = getConfigPath();
+      const program = command.parent!.parent!;
+      const dryRun = Boolean(program.opts().dryRun);
 
       if (dryRun) {
         if (isJsonMode()) {
@@ -719,9 +642,7 @@ Environment variables:
       }
 
       const ctx: SetupContext = {
-        profile,
-        configPath,
-        nonInteractive: Boolean(opts.yes),
+        auth: new SetupAuth(program, opts.yes),
         upgrade: Boolean(opts.upgrade),
       };
 
@@ -761,7 +682,7 @@ Environment variables:
         if (!anyFailed) {
           console.log(chalk.green('Setup complete.'));
           console.log(chalk.dim('Restart Codex Desktop to load the SwitchBot skill and MCP tools.'));
-          console.log(chalk.dim('After restart, ask: "List my SwitchBot devices."'));
+          console.log(chalk.dim(ctx.auth.nextStep()));
         } else if (preflightFailed) {
           console.log(chalk.red('Preflight failed — install Codex CLI first, then re-run.'));
         } else {

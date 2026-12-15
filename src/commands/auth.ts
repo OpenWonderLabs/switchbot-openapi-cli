@@ -17,15 +17,14 @@
 
 import { Command } from 'commander';
 import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
 import readline from 'node:readline';
 import { exitWithError, isJsonMode, printJson } from '../utils/output.js';
-import { stringArg } from '../utils/arg-parsers.js';
-import { getActiveProfile } from '../lib/request-context.js';
-import { getConfigPath } from '../utils/flags.js';
-import { saveConfig } from '../config.js';
-import { clearCache, clearStatusCache } from '../devices/cache.js';
+import { profileArg, stringArg } from '../utils/arg-parsers.js';
+import { getActiveProfile, withRequestContext } from '../lib/request-context.js';
+import { getConfigPath, isDryRun } from '../utils/flags.js';
+import { tryLoadConfig } from '../config.js';
+import { migrateCredentials, MigrationSourceMissingError } from '../credentials/migrate.js';
+import { CredentialSyncError, CredentialMutationUncertainError, deleteStoredCredentials, recoverNativeCredentialChange } from '../credentials/change.js';
 import {
   CredentialBundle,
   selectCredentialStore,
@@ -33,8 +32,14 @@ import {
 import { browserLogin } from '../auth/browser-login.js';
 import type { ExchangeResult } from '../auth/token-exchange.js';
 import { verifyCredentials } from '../auth/verify.js';
-import { clearPrimedCredentials } from '../credentials/prime.js';
-import { publishCredentialRevision, readCredentialScope } from '../credentials/scope.js';
+import { CredentialScopeChangedError, readCredentialScope } from '../credentials/scope.js';
+import { captureCredentialTarget, saveCredentialTarget, type CredentialTarget } from '../credentials/target.js';
+import { startLocalScanLogin } from '../auth/local-scan-login.js';
+import { startAgentScan } from '../auth/agent-scan-login.js';
+import { controlBackgroundScan, startBackgroundScan } from '../auth/background-scan-login.js';
+import { runTerminalScanLogin, type TerminalLoginTarget, type TerminalProfileChoice } from '../auth/terminal-scan-login.js';
+import { qrLoginHint } from '../auth/login-launcher.js';
+import { configPathHint, credentialCommand } from '../install/auth-hint.js';
 
 function activeProfile(): string {
   return getActiveProfile() ?? 'default';
@@ -82,12 +87,81 @@ async function promptSecret(question: string): Promise<string> {
   });
 }
 
-export function onCredentialChange(scope = readCredentialScope(), requireKeychain = false): void {
-  clearCache(scope);
-  clearStatusCache(scope);
-  publishCredentialRevision(scope, requireKeychain);
-  clearPrimedCredentials(activeProfile(), scope);
-  // Idempotency keys include this revision, including in other running processes.
+function loginError(error: unknown): never {
+  exitWithError({
+    code: 1, kind: 'runtime', message: error instanceof Error ? error.message : 'Login failed.',
+    ...(error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError ? { extra: { state: error.state } } : {}),
+  });
+}
+
+async function saveLoginCredentials(creds: ExchangeResult, target: CredentialTarget, beginCommit?: () => void) {
+  const check = await verifyCredentials(creds);
+  if (!check.ok) throw new Error(`Credential verification failed: ${check.reason}`);
+  const { revision } = await saveCredentialTarget(target, creds, beginCommit);
+  return { backend: target.store?.name ?? 'file', revision };
+}
+
+async function scanLoginOptions(): Promise<TerminalLoginTarget> {
+  if (isDryRun()) throw new Error('QR login is unavailable in --dry-run mode.');
+  if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) {
+    throw new Error('Remove SWITCHBOT_TOKEN and SWITCHBOT_SECRET before QR login; they override the selected profile.');
+  }
+  const profile = activeProfile();
+  const target = await captureCredentialTarget(profile);
+  const { scope, fields } = target;
+  const replacing = fields.token !== null || fields.secret !== null || scope.requireKeychain || !!tryLoadConfig();
+  return {
+    profile, replacing, configPath: scope.explicit ? scope.sourceFile : undefined,
+    save: (credentials, beginCommit) => withRequestContext({ profile }, () => saveLoginCredentials(credentials, target, beginCommit)),
+    isCurrent(revision) {
+      const current = readCredentialScope(profile);
+      return current.key === scope.key && current.file === scope.file && current.revision === revision;
+    },
+  };
+}
+
+async function selectLoginProfile(profile: string) {
+  profileArg(profile);
+  return withRequestContext({ profile }, scanLoginOptions);
+}
+
+function terminalProfileChoice(program: Command): TerminalProfileChoice {
+  // Only a CLI flag naming the actual write destination can skip confirmation.
+  const option = getConfigPath() ? 'config' : 'profile';
+  if (program.getOptionValueSource(option) === 'cli') return option;
+  return option === 'profile' && getActiveProfile() === undefined ? selectLoginProfile : 'confirm';
+}
+
+export async function runInteractiveQrLogin(program: Command) {
+  if (process.env.TERM === 'dumb') {
+    throw new Error(`This terminal cannot display a QR code (TERM=dumb). ${qrLoginHint('browser')}`);
+  }
+  return runTerminalScanLogin(await scanLoginOptions(), terminalProfileChoice(program));
+}
+
+export async function startAgentLoginForProfile() {
+  return startAgentScan(await scanLoginOptions());
+}
+
+export async function startScanLoginForProfile(onLaunchFailure?: (url: string) => void) {
+  return startLocalScanLogin({ ...await scanLoginOptions(), onLaunchFailure });
+}
+
+async function runBrowserScanLogin(interactive: boolean) {
+  if (interactive) {
+    console.error(`Opening a private sign-in page. If it does not appear, wait for a link or cancel with Ctrl+C. ${qrLoginHint('terminal')}`);
+  }
+  const session = await startScanLoginForProfile(interactive ? (url) => {
+    console.error(`Open this address privately on the same machine: ${url}`);
+  } : undefined);
+  process.on('SIGINT', session.close);
+  process.on('SIGTERM', session.close);
+  try {
+    return await session.wait();
+  } finally {
+    process.off('SIGINT', session.close);
+    process.off('SIGTERM', session.close);
+  }
 }
 
 function readStdinFile(filePath: string): CredentialBundle {
@@ -131,20 +205,57 @@ function readStdinFile(filePath: string): CredentialBundle {
   return { token, secret };
 }
 
-type MigrationSourceCleanup = 'kept' | 'deleted' | 'scrubbed';
+interface QrOptions {
+  ascii?: boolean;
+  browser?: boolean;
+  wait?: boolean;
+  output?: string;
+  status?: string | true;
+  confirm?: string;
+  cancel?: string;
+}
 
-function cleanupMigratedSourceFile(sourceFile: string, parsed: Record<string, unknown>): MigrationSourceCleanup {
-  const next = { ...parsed };
-  delete next.token;
-  delete next.secret;
-
-  if (Object.keys(next).length === 0) {
-    fs.unlinkSync(sourceFile);
-    return 'deleted';
+async function runAgentCommand(options: QrOptions): Promise<void> {
+  const { output, status, confirm, cancel } = options;
+  const start = options.wait === false || output !== undefined;
+  const actions = [start, status !== undefined, confirm !== undefined, cancel !== undefined];
+  if (options.browser || options.ascii || actions.filter(Boolean).length !== 1) {
+    exitWithError('Use one QR mode: --ascii, --browser, --no-wait [--output <file.png>], --status, --confirm or --cancel.');
+  }
+  if (output !== undefined && (!output.toLowerCase().endsWith('.png') || output.startsWith('--'))) {
+    exitWithError('--output requires a new .png file in a private folder.');
+  }
+  if (start && !isJsonMode() && (!output || !process.stderr.isTTY || !process.stdin.isTTY)) {
+    exitWithError('Private agent login requires --no-wait --json or --output <file.png> in an interactive terminal.');
+  }
+  const id = typeof status === 'string' ? status : confirm ?? cancel;
+  if (id !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) {
+    exitWithError('Use the session ID returned by auth qr --no-wait.');
   }
 
-  fs.writeFileSync(sourceFile, JSON.stringify(next, null, 2), { mode: 0o600 });
-  return 'scrubbed';
+  try {
+    if (start) {
+      const data = await startBackgroundScan(scanLoginOptions, output);
+      if (!data) return; // The worker has already replied to the launching CLI.
+      if (isJsonMode()) return printJson(data);
+      console.error(`QR image saved privately until ${data.expiresAt}. ${data.message}`);
+      if (data.verificationUrl) console.error(data.verificationUrl);
+      const command = `${credentialCommand()} auth qr`;
+      console.error(`${configPathHint()}Check: ${command} --status ${data.sessionId}`);
+      console.error(`Only after signing in yourself, ${data.replacing ? 'replace' : 'save'} credentials: ${command} --confirm ${data.sessionId}`);
+      console.error(`Cancel: ${command} --cancel ${data.sessionId}`);
+      return;
+    }
+    const action = confirm ? 'confirm' : cancel ? 'cancel' : 'status';
+    const data = await controlBackgroundScan(action, id);
+    if (action !== 'status' && data.state !== 'connected' && !(action === 'cancel' && data.state === 'cancelled')) {
+      exitWithError({ code: 1, kind: 'runtime', message: data.message, extra: { state: data.state } });
+    }
+    if (isJsonMode()) printJson(data);
+    else console.log(`${data.state}: ${data.message}${'sessionId' in data ? `\nSession: ${data.sessionId}` : ''}`);
+  } catch (error) {
+    loginError(error);
+  }
 }
 
 export function registerAuthCommand(program: Command): void {
@@ -152,9 +263,53 @@ export function registerAuthCommand(program: Command): void {
     .command('auth')
     .description('Manage SwitchBot credentials in the OS keychain');
 
+  auth
+    .command('qr')
+    .description('Sign in with the SwitchBot App (QR in a private terminal; browser for JSON or pipes)')
+    .addHelpText('after', `
+In the terminal, --profile <name> or --config <path> saves or replaces credentials after sign-in without another prompt. --config takes precedence.
+On a sign-in request in a trusted private chat, use --no-wait --json and show the QR image and optional official link directly.
+Private chat history is OK. Never show them in a group, public or shared chat, or forward them to another service.
+After the user signs in, check --status and ask before --confirm. Use the same destination on every call.`)
+    .option('--ascii', 'Show the QR code, countdown and SwitchBot sign-in link without opening a browser')
+    .option('--browser', 'Open a private QR page in the browser instead of displaying the code in the terminal')
+    .option('--no-wait', 'Return a one-time QR image and optional link immediately for a private chat (use with --json)')
+    .option('--output <file.png>', 'Save the QR to a new private PNG instead of returning image data; implies --no-wait')
+    .option('--status [sessionId]', 'Check a background QR login without displaying the image or URL')
+    .option('--confirm <sessionId>', 'Authorize saving after the user confirms their own sign-in')
+    .option('--cancel <sessionId>', 'Cancel a pending background QR login')
+    .action(async (options: QrOptions) => {
+      if (options.wait === false || options.output !== undefined || options.status !== undefined ||
+          options.confirm !== undefined || options.cancel !== undefined) return runAgentCommand(options);
+      if (options.browser && options.ascii) {
+        exitWithError('--browser cannot be combined with --ascii.');
+      }
+      const interactive = process.stdin.isTTY && process.stderr.isTTY && !isJsonMode();
+      if (options.ascii && !interactive) {
+        exitWithError(`--ascii requires an interactive terminal and cannot be used with --json. ${qrLoginHint('browser')}`);
+      }
+      const terminal = interactive && !options.browser;
+      if (terminal && process.env.TERM === 'dumb') {
+        exitWithError(`This terminal cannot display a QR code (TERM=dumb). ${qrLoginHint('browser')}`);
+      }
+      try {
+        const result = terminal
+          ? await runInteractiveQrLogin(program)
+          : await runBrowserScanLogin(interactive);
+        if (result.state === 'saved_unsynced') throw new CredentialSyncError();
+        if (result.state === 'verification_required') throw new CredentialMutationUncertainError();
+        if (result.state !== 'connected') throw new Error(result.message);
+        if (isJsonMode()) printJson(result);
+        else if (result.target === 'config') console.log('SwitchBot is connected. Credentials saved to the specified --config file.');
+        else console.log(`SwitchBot is connected for profile "${result.profile}".`);
+      } catch (error) {
+        loginError(error);
+      }
+    });
+
   const keychain = auth
     .command('keychain')
-    .description('OS keychain backend (describe/get/set/delete/migrate)');
+    .description('OS keychain backend (describe/get/set/delete/migrate/recover)');
 
   keychain
     .command('describe')
@@ -178,7 +333,13 @@ export function registerAuthCommand(program: Command): void {
     .action(async () => {
       const profile = activeProfile();
       const store = await selectCredentialStore();
-      const creds = await store.get(profile);
+      let creds: CredentialBundle | null;
+      try {
+        const scope = readCredentialScope(profile, true);
+        creds = store.name === 'file' && scope.requireKeychain ? null : await store.get(profile);
+        const current = readCredentialScope(profile, true);
+        if (current.revision !== scope.revision || current.file !== scope.file) throw new CredentialScopeChangedError();
+      } catch (error) { loginError(error); }
       if (!creds) {
         if (isJsonMode()) {
           printJson({ profile, backend: store.name, present: false });
@@ -220,6 +381,10 @@ export function registerAuthCommand(program: Command): void {
         });
       }
 
+      let target: CredentialTarget;
+      try { target = await captureCredentialTarget(profile, true, store); }
+      catch (error) { loginError(error); }
+
       let bundle: CredentialBundle;
       if (options.stdinFile) {
         bundle = readStdinFile(options.stdinFile);
@@ -243,8 +408,9 @@ export function registerAuthCommand(program: Command): void {
       }
 
       try {
-        await store.set(profile, bundle!);
+        await saveCredentialTarget(target!, bundle);
       } catch (err) {
+        if (err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError) loginError(err);
         exitWithError({
           code: 1,
           kind: 'runtime',
@@ -252,7 +418,6 @@ export function registerAuthCommand(program: Command): void {
         });
       }
 
-      onCredentialChange(readCredentialScope(profile, true), store.name !== 'file');
       if (isJsonMode()) {
         printJson({ profile, backend: store.name, written: true });
         return;
@@ -281,8 +446,9 @@ export function registerAuthCommand(program: Command): void {
       }
 
       try {
-        await store.delete(profile);
+        await deleteStoredCredentials(readCredentialScope(profile, true), store, profile);
       } catch (err) {
+        if (err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError) loginError(err);
         exitWithError({
           code: 1,
           kind: 'runtime',
@@ -290,12 +456,25 @@ export function registerAuthCommand(program: Command): void {
         });
       }
 
-      onCredentialChange(readCredentialScope(profile, true));
       if (isJsonMode()) {
         printJson({ profile, backend: store.name, deleted: true });
         return;
       }
       console.log(`Deleted credentials for profile "${profile}" in backend "${store.name}".`);
+    });
+
+  keychain
+    .command('recover')
+    .description('Verify a pending native credential change before publishing its revision')
+    .action(async () => {
+      const profile = activeProfile();
+      let recovered: boolean;
+      try {
+        const store = await selectCredentialStore();
+        recovered = await recoverNativeCredentialChange(profile, store, async credentials => (await verifyCredentials(credentials)).ok);
+      } catch (error) { loginError(error); }
+      if (isJsonMode()) printJson({ profile, recovered: recovered! });
+      else console.log(recovered! ? 'Credential state verified and synchronized. Restart affected clients.' : 'No native credential change needs recovery.');
     });
 
   keychain
@@ -314,64 +493,20 @@ export function registerAuthCommand(program: Command): void {
         });
       }
 
-      const sourceFile = profile === 'default'
-        ? path.join(os.homedir(), '.switchbot', 'config.json')
-        : path.join(os.homedir(), '.switchbot', 'profiles', `${profile}.json`);
-
-      if (!fs.existsSync(sourceFile)) {
-        exitWithError({
-          code: 2,
-          kind: 'usage',
-          message: `source file not found: ${sourceFile}`,
-          hint: 'Run "switchbot config set-token" first or use "switchbot auth keychain set" directly.',
-        });
-      }
-
-      let parsed: Record<string, unknown>;
+      let result: Awaited<ReturnType<typeof migrateCredentials>>;
       try {
-        const raw = JSON.parse(fs.readFileSync(sourceFile, 'utf-8'));
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-          throw new Error('expected a JSON object');
-        }
-        parsed = raw as Record<string, unknown>;
+        result = await migrateCredentials(profile, store, !!options.deleteFile);
       } catch (err) {
-        exitWithError({
-          code: 1,
-          kind: 'runtime',
-          message: `failed to parse ${sourceFile}: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        if (err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError) loginError(err);
+        if (err instanceof MigrationSourceMissingError) exitWithError({ code: 2, kind: 'usage', message: err.message });
+        exitWithError({ code: 1, kind: 'runtime', message: err instanceof Error ? err.message : 'Credential migration failed.' });
       }
-      const token = typeof parsed!.token === 'string' ? parsed!.token : '';
-      const secret = typeof parsed!.secret === 'string' ? parsed!.secret : '';
-      if (!token || !secret) {
-        exitWithError({
-          code: 1,
-          kind: 'runtime',
-          message: `source file missing token or secret: ${sourceFile}`,
-        });
+      const { sourceFile, cleanup, cleanupFailed, recoveryError } = result;
+      if (cleanupFailed) {
+        const message = 'Credentials migrated, but the source changed or could not be cleaned; cleanup was not completed. Verify the source before retrying cleanup.';
+        exitWithError({ code: 1, kind: 'runtime', message: recoveryError ? `${message} ${recoveryError.message}` : message,
+          extra: { migrated: true, sourceDeleted: false, sourceScrubbed: false, state: recoveryError?.state } });
       }
-
-      try {
-        await store.set(profile, { token, secret });
-      } catch (err) {
-        exitWithError({
-          code: 1,
-          kind: 'runtime',
-          message: `keychain write failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-
-      let cleanup: MigrationSourceCleanup = 'kept';
-      if (options.deleteFile) {
-        try {
-          cleanup = cleanupMigratedSourceFile(sourceFile, parsed);
-        } catch (err) {
-          // Non-fatal: migration succeeded, we just couldn't clean up.
-          console.error(`warning: could not remove ${sourceFile}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-
-      onCredentialChange(readCredentialScope(profile, true), store.name !== 'file');
       if (isJsonMode()) {
         printJson({
           profile,
@@ -406,9 +541,11 @@ export function registerAuthCommand(program: Command): void {
     .action(async (options: { open: boolean; timeout: string }) => {
       const profile = activeProfile();
       const timeoutMs = Math.max(10, parseInt(options.timeout, 10) || 120) * 1000;
+      let target: CredentialTarget;
 
       let creds: ExchangeResult;
       try {
+        target = await captureCredentialTarget(profile);
         creds = await browserLogin({
           noOpen: !options.open,
           timeoutMs,
@@ -424,52 +561,17 @@ export function registerAuthCommand(program: Command): void {
       }
 
       (isJsonMode() ? console.error : console.log)('Verifying credentials…');
-      const check = await verifyCredentials(creds);
-      if (!check.ok) {
-        exitWithError({
-          code: 1,
-          kind: 'runtime',
-          message: `Credential verification failed: ${check.reason}`,
-        });
-        return;
-      }
-
       let backendName: string;
-      if (getConfigPath()) {
-        try {
-          saveConfig(creds.token, creds.secret, creds.accountName ? { accountName: creds.accountName } : undefined);
-        } catch (err) {
-          exitWithError({
-            code: 1,
-            kind: 'runtime',
-            message: `Failed to save credentials: ${err instanceof Error ? err.message : String(err)}`,
-          });
-          return;
-        }
-        backendName = 'file';
-      } else {
-        const store = await selectCredentialStore();
-        try {
-          await store.set(profile, creds);
-        } catch (err) {
-          exitWithError({
-            code: 1,
-            kind: 'runtime',
-            message: `Failed to save credentials: ${err instanceof Error ? err.message : String(err)}`,
-          });
-          return;
-        }
-        backendName = store.name;
+      try {
+        backendName = (await saveLoginCredentials(creds, target!)).backend;
+      } catch (err) {
+        loginError(err);
       }
-
-      // Credentials changed — clear device/status cache so the next list
-      // fetches fresh data for the new account instead of returning stale
-      // results from the previous account's cache.
-      onCredentialChange(readCredentialScope(), backendName !== 'file');
 
       if (isJsonMode()) {
         printJson({
           profile,
+          ...(getConfigPath() && { target: 'config' }),
           backend: backendName,
           loggedIn: true,
           verified: true,
@@ -479,7 +581,8 @@ export function registerAuthCommand(program: Command): void {
         return;
       }
 
-      console.log(`✓ Credentials verified and saved to backend "${backendName}" for profile "${profile}".`);
+      if (getConfigPath()) console.log('Credentials verified and saved to the specified --config file.');
+      else console.log(`✓ Credentials verified and saved to backend "${backendName}" for profile "${profile}".`);
       if (creds.accountName) console.log(`account: ${creds.accountName}`);
       console.log(`token : ${maskValue(creds.token)} (${creds.token.length} chars)`);
       console.log(`secret: ${maskValue(creds.secret)} (${creds.secret.length} chars)`);

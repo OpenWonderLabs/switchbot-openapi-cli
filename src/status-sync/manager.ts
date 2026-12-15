@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { tryLoadConfig } from '../config.js';
+import { loadMqttAccount } from '../mqtt/account.js';
 import { getActiveProfile } from '../lib/request-context.js';
 import { UsageError } from '../utils/output.js';
 import { getConfigPath } from '../utils/flags.js';
@@ -77,8 +77,9 @@ function resolveStatusSyncRuntime(options: {
   openclawToken?: string;
   openclawModel?: string;
   topic?: string;
-}): { openclawUrl: string; openclawToken: string; openclawModel: string; topic?: string } {
-  if (!tryLoadConfig()) {
+}) {
+  const account = loadMqttAccount();
+  if (!account) {
     throw new UsageError(
       'No credentials found. Run \'switchbot config set-token\' or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET.',
     );
@@ -140,6 +141,7 @@ function resolveStatusSyncRuntime(options: {
   }
 
   return {
+    account,
     openclawUrl,
     openclawToken,
     openclawModel,
@@ -151,22 +153,11 @@ export async function probeStatusSyncStart(
   options: Pick<StartStatusSyncOptions, 'openclawUrl' | 'openclawToken' | 'openclawModel' | 'topic'> = {},
 ): Promise<StatusSyncProbeResult> {
   const runtime = resolveStatusSyncRuntime(options);
-  const config = tryLoadConfig();
-  if (!config) {
-    throw new UsageError(
-      'No credentials found. Run \'switchbot config set-token\' or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET.',
-    );
-  }
-
-  const { fetchMqttCredential } = await import('../mqtt/credential.js');
-
-  let mqttBrokerUrl = '';
-  let mqttRegion = '';
+  let cred;
   try {
-    const cred = await fetchMqttCredential(config.token, config.secret);
-    mqttBrokerUrl = cred.brokerUrl;
-    mqttRegion = cred.region;
+    cred = await runtime.account.provision();
   } catch (err) {
+    runtime.account.assertCurrent();
     throw new UsageError(
       [
         'SwitchBot MQTT credential probe failed.',
@@ -181,6 +172,7 @@ export async function probeStatusSyncStart(
   // so misconfigurations (wrong token, wrong base URL that needs the path
   // appended, model not registered) surface at `--probe` time instead of
   // after the daemon has started and is silently dropping writes.
+  runtime.account.assertCurrent();
   const probeUrl = `${runtime.openclawUrl.replace(/\/$/, '')}/v1/chat/completions`;
   let res: Response;
   try {
@@ -227,10 +219,11 @@ export async function probeStatusSyncStart(
     );
   }
 
+  runtime.account.assertCurrent();
   return {
     openclawUrl: runtime.openclawUrl,
-    mqttBrokerUrl,
-    mqttRegion,
+    mqttBrokerUrl: cred.brokerUrl,
+    mqttRegion: cred.region,
   };
 }
 

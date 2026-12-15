@@ -190,6 +190,13 @@ describe('createClient', () => {
       const thrown = callFailure({ response: { status: 401 }, message: 'Request failed' }) as ApiError;
       expect(thrown).toBeInstanceOf(ApiError);
       expect(thrown.code).toBe(401);
+      expect(thrown.hint).toContain('host credential environment');
+      expect(thrown.hint).toContain('private terminal');
+      expect(thrown.hint).toContain('switchbot auth qr');
+      expect(thrown.hint).toContain('official sign-in link below the countdown');
+      expect(thrown.hint).toContain('trusted private chat');
+      expect(thrown.hint).toContain('--no-wait --json');
+      expect(thrown.hint).toContain('local request count');
     });
 
     it('maps HTTP 429 to a rate-limit ApiError', () => {

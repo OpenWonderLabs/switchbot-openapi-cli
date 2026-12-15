@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { updateCacheFromDeviceList, resetListCache } from '../../src/devices/cache.js';
+import { publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -109,6 +110,29 @@ describe('doctor command', () => {
     expect(creds.status).toBe('ok');
     expect(creds.detail.source).toBe('env');
     expect(creds.detail.message).toMatch(/env/);
+  });
+
+  it('does not report or probe a backup account after the native credential is removed', async () => {
+    const scope = readCredentialScope('default', true);
+    publishCredentialRevision(scope, true);
+    fs.writeFileSync(scope.file, JSON.stringify({ token: 'backup-token', secret: 'backup-secret' }));
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected request'));
+    try {
+      const args = ['--json', 'doctor', '--section', 'credentials,mqtt'];
+      const check = await runCli(registerDoctorCommand, args);
+      expect(check.exitCode).toBe(1);
+      expect(JSON.parse(check.stdout.join('')).data.checks).toMatchObject([
+        { name: 'credentials', status: 'fail', detail: { message: expect.stringMatching(/keychain/i) } },
+        { name: 'mqtt', status: 'warn' },
+      ]);
+      const probe = await runCli(registerDoctorCommand, [...args, '--probe']);
+      expect(JSON.parse(probe.stdout.join('')).data.checks[1].detail.probe).toBe('skipped');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const selected = await runCli(registerDoctorCommand, ['--config', scope.file, ...args]);
+      expect(JSON.parse(selected.stdout.join('')).data.checks[0]).toMatchObject({ status: 'ok', detail: { source: 'file' } });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('reports credentials with file source when only the config file is present', async () => {

@@ -6,8 +6,7 @@ import { intArg, stringArg, durationArg } from '../utils/arg-parsers.js';
 import { parseDurationToMs } from '../utils/flags.js';
 import { parseFilterExpr, matchClause, FilterSyntaxError, type FilterClause } from '../utils/filter.js';
 import { SwitchBotMqttClient } from '../mqtt/client.js';
-import { fetchMqttCredential } from '../mqtt/credential.js';
-import { tryLoadConfig } from '../config.js';
+import { loadMqttAccount } from '../mqtt/account.js';
 import { SinkDispatcher } from '../sinks/dispatcher.js';
 import { StdoutSink } from '../sinks/stdout.js';
 import { FileSink } from '../sinks/file.js';
@@ -397,8 +396,8 @@ Examples:
         }
         const forMs = options.for ? parseDurationToMs(options.for) : null;
 
-        const loaded = tryLoadConfig();
-        if (!loaded) {
+        const account = loadMqttAccount();
+        if (!account) {
           throw new UsageError(
             'No credentials found. Run \'switchbot config set-token\' or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET.',
           );
@@ -476,20 +475,16 @@ Examples:
             at: sessionStartAt,
           });
         }
-        const credential = await fetchMqttCredential(loaded.token, loaded.secret);
+        const credential = await account.provision();
         const topic = options.topic ?? credential.topics.status;
-
+        const client = new SwitchBotMqttClient(credential, account.provision);
         let eventCount = 0;
         const ac = new AbortController();
-        const forTimer = forMs !== null && forMs > 0
-          ? setTimeout(() => ac.abort(), forMs)
-          : null;
-        const client = new SwitchBotMqttClient(
-          credential,
-          () => fetchMqttCredential(loaded.token, loaded.secret),
-        );
+        const stop = () => ac.abort(null);
+        const retire = () => ac.abort(account.signal.reason);
 
         const unsub = client.onMessage((msgTopic, payload) => {
+          if (!account.isCurrent()) return;
           let parsed: unknown;
           try {
             parsed = JSON.parse(payload.toString('utf-8'));
@@ -504,15 +499,14 @@ Examples:
           const existingId = extractEventId(parsed);
           const eventId = existingId ?? crypto.randomUUID();
 
+          const { deviceId, deviceType, text } = parseSinkEvent(parsed);
+          deviceHistoryStore.record(deviceId, msgTopic, deviceType, parsed, t);
+          // Another process can publish a replacement while history is written.
+          if (!account.isCurrent()) return;
           if (dispatcher) {
-            const { deviceId, deviceType, text } = parseSinkEvent(parsed);
             const sinkEvent: MqttSinkEvent = { t, topic: msgTopic, deviceId, deviceType, payload: parsed, text, eventId };
-            deviceHistoryStore.record(deviceId, msgTopic, deviceType, parsed, t);
             dispatcher.dispatch(sinkEvent).catch(() => {});
           } else {
-            // Default behavior: record history + print to stdout
-            const { deviceId, deviceType } = parseSinkEvent(parsed);
-            deviceHistoryStore.record(deviceId, msgTopic, deviceType, parsed, t);
             const record = {
               schemaVersion: EVENTS_SCHEMA_VERSION,
               source: 'mqtt' as const,
@@ -532,11 +526,10 @@ Examples:
 
           eventCount++;
           if (maxEvents !== null && eventCount >= maxEvents) {
-            ac.abort();
+            stop();
           }
         });
 
-        let mqttFailed = false;
         let hasConnectedBefore = false;
         const emitControl = (kind: '__connect' | '__reconnect' | '__disconnect' | '__heartbeat'): void => {
           const at = new Date().toISOString();
@@ -571,53 +564,45 @@ Examples:
             // swallow
           }
         };
-        const unsubState = client.onStateChange((state) => {
+        const disconnect = account.monitor(client, (state) => {
           if (!isJsonMode()) {
             console.error(`[${new Date().toLocaleTimeString()}] MQTT state: ${state}`);
           }
           if (state === 'connected') {
+            client.subscribe(topic);
+            if (!hasConnectedBefore && !isJsonMode()) {
+              console.error(`Connected to ${credential.brokerUrl} (Ctrl-C to stop)`);
+            }
             emitControl(hasConnectedBefore ? '__reconnect' : '__connect');
             hasConnectedBefore = true;
           } else if (state === 'reconnecting') {
             emitControl('__disconnect');
           } else if (state === 'failed') {
-            mqttFailed = true;
             emitControl('__disconnect');
-            if (!isJsonMode()) {
-              console.error(
-                'MQTT connection failed permanently (credential expired or reconnect exhausted) — exiting.',
-              );
-            }
-            ac.abort();
+            ac.abort(new Error('MQTT connection failed permanently (credential expired or reconnect exhausted) — exiting.'));
           }
         });
 
-        await client.connect();
-        client.subscribe(topic);
-
-        if (!isJsonMode()) {
-          console.error(`Connected to ${credential.brokerUrl} (Ctrl-C to stop)`);
-        }
-
+        // Install shutdown before connecting: invalidation can run synchronously
+        // inside a state callback, including during a handshake or reconnect.
         await new Promise<void>((resolve) => {
-          const cleanup = () => {
-            if (forTimer) clearTimeout(forTimer);
-            process.removeListener('SIGINT', cleanup);
-            process.removeListener('SIGTERM', cleanup);
+          const forTimer = forMs !== null && forMs > 0 ? setTimeout(stop, forMs) : undefined;
+          const idleCheck = setInterval(account.isCurrent, 60_000);
+          process.once('SIGINT', stop);
+          process.once('SIGTERM', stop);
+          account.signal.addEventListener('abort', retire, { once: true });
+          ac.signal.addEventListener('abort', () => {
+            clearTimeout(forTimer);
+            clearInterval(idleCheck);
+            process.removeListener('SIGINT', stop);
+            process.removeListener('SIGTERM', stop);
+            account.signal.removeEventListener('abort', retire);
             unsub();
-            unsubState();
-            dispatcher?.close().catch(() => {});
-            client.disconnect().then(resolve).catch(resolve);
-          };
-          process.once('SIGINT', cleanup);
-          process.once('SIGTERM', cleanup);
-          ac.signal.addEventListener('abort', cleanup, { once: true });
+            void Promise.allSettled([disconnect(), dispatcher?.close()]).then(() => resolve());
+          }, { once: true });
+          if (account.isCurrent()) void client.connect().catch(error => ac.abort(error));
         });
-
-        if (mqttFailed) {
-          // Surface as a runtime error so supervisors (pm2, systemd) can restart.
-          process.exit(1);
-        }
+        if (ac.signal.reason) throw ac.signal.reason;
       } catch (error) {
         handleError(error);
       }

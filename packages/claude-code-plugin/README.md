@@ -29,10 +29,24 @@ The plugin never installs the CLI or starts authentication automatically. Instal
 
 ~~~bash
 npm install -g @switchbot/openapi-cli@^3.9.0
-switchbot auth login
 ~~~
 
-The bundled switchbot-claude-auth command is an explicit interactive credential check and login helper; run it only when you want that flow.
+## Sign in or reconnect
+
+In a trusted private chat, say **“Sign me in to SwitchBot.”** With CLI access and inline images, the agent shows a QR code and, when available, a clickable official link right away. Private chat history is fine; don't forward the message. Scan with the SwitchBot App or open the link on the CLI computer. Tell the agent when you're done. Check the destination before approving a save or replacement.
+
+In a group, public or shared chat, or if the client cannot privately display images, run this yourself in a **private terminal**:
+
+~~~bash
+switchbot auth qr
+switchbot devices list
+~~~
+
+The terminal shows a QR code, countdown and clickable link. Use `--browser` for a private local page or `--ascii` to force terminal display. Keep the same `--profile` or `--config` on both commands. Either option (including `--profile default`) saves or replaces credentials immediately after terminal sign-in; `--config` takes precedence. Otherwise confirm the destination when prompted.
+
+If `switchbot auth --help` lists `login` but not `qr`, use `switchbot auth login` **for profiles only**. For `--config` without QR support, or if login support is unknown, upgrade first with `npm install -g @switchbot/openapi-cli@latest`. Never drop the destination flag. Follow any recovery instructions before starting another login. Never paste secrets or local links in chat. Don't log out first or sign in again just because a network or diagnostic check failed.
+
+The `switchbot-claude-auth` helper checks the active profile. Use the CLI directly for an explicit destination. The helper uses browser login only when the CLI advertises it but not QR, never after cancellation or failure. The default MCP server does not expose `auth_login`.
 
 ## MCP-only setup
 
@@ -41,7 +55,7 @@ Use this path when you want MCP tools without the plugin skill:
 ~~~bash
 npm install -g @switchbot/openapi-cli@^3.9.0
 claude mcp add switchbot -- switchbot mcp serve
-switchbot auth login
+switchbot auth qr
 ~~~
 
 The default MCP profile intentionally exposes the minimal read and action tool set. It does not enable every admin tool. Use CLI policy commands when a workflow needs policy validation, or consciously configure a separate MCP server with the required tool profile.
@@ -59,7 +73,7 @@ switchbot --version
 switchbot doctor
 ~~~
 
-Restart Claude Code after installing or changing an MCP configuration. If credentials are missing, run switchbot auth login; do not paste tokens or secrets into a chat.
+Restart Claude Code after installing or changing an MCP configuration. After sign-in, verify access with `switchbot devices list` or ask Claude Code to list your SwitchBot devices.
 
 ## Uninstall
 

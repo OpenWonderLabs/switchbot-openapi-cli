@@ -57,3 +57,17 @@ const _execFile = promisify(execFile);
 const defaultExec = (cmd, args, opts) =>
   _execFile(cmd, args, { ...opts, shell: process.platform === 'win32' });
 export const checkCli = makeCheckCli(defaultExec);
+
+// Probe once, before starting a session. A cancelled QR login is not a capability probe.
+export async function loginCommand(exec = defaultExec) {
+  try {
+    const { stdout } = await exec('switchbot', ['auth', '--help', '--json'], { timeout: 8000 });
+    const help = JSON.parse(stdout);
+    const commands = (help.data ?? help).subcommands;
+    if (commands.some(command => command.name === 'qr')) return 'qr';
+    if (commands.some(command => command.name === 'login')) return 'login';
+  } catch {
+    // A broken CLI or unreadable help does not authorize a browser fallback.
+  }
+  return null;
+}

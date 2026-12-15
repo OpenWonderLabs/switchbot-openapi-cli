@@ -10,6 +10,8 @@ import { readAudit } from '../../src/utils/audit.js';
 import type { SwitchBotMqttClient } from '../../src/mqtt/client.js';
 import type { MqttCredential } from '../../src/mqtt/credential.js';
 import { resetListCache, updateCacheFromDeviceList } from '../../src/devices/cache.js';
+import { publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
+import { loadMqttAccount } from '../../src/mqtt/account.js';
 
 const fakeCredential: MqttCredential = {
   brokerUrl: 'ssl://broker.example.com:8883',
@@ -485,6 +487,38 @@ describe('RulesEngine', () => {
 
     expect(fires.map((f) => f.status)).toEqual(['dry']);
     expect(fetchStatus).toHaveBeenCalledWith('LAMP-ID');
+  });
+
+  it('drops the in-flight rule and queued MQTT events if credentials change during a condition', async () => {
+    const account = loadMqttAccount({ token: 'test-token', secret: 'test-secret' })!;
+    const fires: EngineFireEntry[] = [];
+    const fetchStatus = vi.fn(async () => {
+      publishCredentialRevision(readCredentialScope());
+      return { power: 'on' };
+    });
+    const engine = new RulesEngine({
+      automation: automation([mqttRule({
+        conditions: [{ device: 'LAMP-ID', field: 'power', op: '==', value: 'on' }],
+      })]),
+      aliases: { 'hallway lamp': 'LAMP-ID' },
+      mqttClient: mqtt as unknown as SwitchBotMqttClient,
+      mqttCredential: fakeCredential,
+      isAccountCurrent: account.isCurrent,
+      statusFetcher: fetchStatus,
+      onFire: (entry) => fires.push(entry),
+    });
+    await engine.start();
+    try {
+      for (const deviceMac of ['FIRST', 'QUEUED']) {
+        mqtt.emitMessage({ context: { deviceMac, detectionState: 'DETECTED' } });
+      }
+      await engine.drainForTest();
+      expect(fetchStatus).toHaveBeenCalledOnce();
+      expect(fires).toEqual([]);
+      expect(readAudit(auditFile)).toEqual([]);
+    } finally {
+      await engine.stop();
+    }
   });
 
   it('device_state condition blocks the fire when live status mismatches', async () => {

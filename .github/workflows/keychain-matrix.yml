@@ -115,10 +115,19 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+        id: build
+
+      - name: Assert native Windows runtime
+        id: platform
+        run: node -e "if (process.platform !== 'win32') throw new Error('Native Windows runtime required'); console.log(process.platform)"
 
       # Windows Credential Manager is available to any logged-in user on
       # GitHub-hosted Windows runners; no extra setup required.
-      - name: Run account lifecycle regressions
+      # scan-login.test.ts keeps the real platform and mocks only HTTP, browser
+      # and native helper boundaries. Linux PTY tests remain explicitly skipped.
+      - name: Run account and cross-platform QR lifecycle regressions
         run: npm run test:account-lifecycle
       - name: Exercise native Credential Manager lifecycle
+        # Preserve lifecycle failures while still collecting native-store evidence.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.platform.outcome == 'success' }}
         run: npm run smoke:keychain

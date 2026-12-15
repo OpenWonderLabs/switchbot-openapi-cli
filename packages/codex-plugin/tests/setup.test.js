@@ -76,7 +76,8 @@ describe('checkCredentials', () => {
     assert.equal(result.ok, false);
     assert.equal(result.errorKey, 'credentials-invalid');
     assert.match(result.message, /rejected/i);
-    assert.match(result.message, /switchbot auth logout/);
+    assert.match(result.message, /switchbot auth qr/);
+    assert.doesNotMatch(result.message, /auth logout/);
   });
 
   it('returns ok:true from keychain when doctor fails with a network error and keychain has credentials', async () => {
@@ -127,14 +128,55 @@ describe('checkCredentials', () => {
     assert.deepEqual(result, { ok: true, source: 'keychain' });
   });
 
-  it('returns ok:false when both doctor and keychain describe fail', async () => {
-    const fakeExec = async () => { throw new Error('all fail'); };
-    const check = makeCheckCredentials(fakeExec);
+  it('does not accept a present keychain pair while a credential change is pending', async () => {
+    const check = makeCheckCredentials(async (_cmd, args) => {
+      if (args[0] === 'doctor') {
+        const error = { code: 1, kind: 'runtime', message: 'Another credential change is in progress or incomplete.' };
+        throw Object.assign(new Error('doctor failed'), { stdout: JSON.stringify({ error }) });
+      }
+      return { stdout: JSON.stringify({ data: { present: true } }) };
+    });
     const result = await check();
     assert.equal(result.ok, false);
-    assert.equal(result.errorKey, 'auth-not-configured');
-    assert.match(result.message, /switchbot auth login/);
+    assert.equal(result.errorKey, 'doctor-check-failed');
+    assert.match(result.message, /switchbot doctor --section credentials/);
+    assert.doesNotMatch(result.message, /auth (qr|login|logout)/);
   });
+
+  it('accepts a present keychain pair when an older doctor does not support --section', async () => {
+    const check = makeCheckCredentials(async (_cmd, args) => {
+      if (args[0] === 'doctor') {
+        const error = { code: 2, kind: 'usage', message: 'Unknown option --section' };
+        throw Object.assign(new Error('doctor failed'), { stdout: JSON.stringify({ error }) });
+      }
+      return { stdout: JSON.stringify({ data: { present: true } }) };
+    });
+    assert.deepEqual(await check(), { ok: true, source: 'keychain' });
+  });
+
+  it('does not prompt for login when both diagnostic commands fail', async () => {
+    const result = await makeCheckCredentials(async () => { throw new Error('permission denied'); })();
+    assert.equal(result.errorKey, 'doctor-check-failed');
+    assert.doesNotMatch(result.message, /auth (qr|login|logout)/);
+  });
+
+  for (const [reason, response, expected] of [
+    ['missing credentials', { data: { checks: [{ name: 'credentials', status: 'fail', detail: { source: 'none' } }] } }, 'auth-not-configured'],
+    ['unreadable config', { data: { checks: [{ name: 'credentials', status: 'fail', detail: { source: 'file', message: 'Unreadable config' } }] } }, 'doctor-check-failed'],
+    ['network failure', { error: { kind: 'network', message: 'proxy rejected authentication' } }, 'doctor-check-failed'],
+    ['rejected credentials', { error: { kind: 'auth', message: 'invalid token' } }, 'credentials-invalid'],
+  ]) {
+    it('recognizes ' + reason + ' on non-zero doctor exit', async () => {
+      const check = makeCheckCredentials(async (_cmd, args) => {
+        if (args[0] === 'doctor') throw Object.assign(new Error('doctor failed'), { stdout: JSON.stringify(response) });
+        return { stdout: JSON.stringify({ data: { present: false } }) };
+      });
+      const result = await check();
+      assert.equal(result.errorKey, expected);
+      if (expected === 'doctor-check-failed') assert.doesNotMatch(result.message, /auth (qr|login|logout)/);
+      else assert.match(result.message, /switchbot auth qr[\s\S]*private terminal/);
+    });
+  }
 
   it('never passes token or secret values to exec', async () => {
     const passedArgs = [];

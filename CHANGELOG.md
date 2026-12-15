@@ -7,6 +7,43 @@ All notable changes to `@switchbot/openapi-cli` are documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Sign in with the SwitchBot App using `auth qr` in a private terminal. A countdown and an alternative SwitchBot account login link appear below the code. Use `--browser` for a private QR page. If it does not open, the interactive terminal shows its address. Trusted local stdio MCP hosts can opt in to `auth_login` with `mcp serve --local-auth`.
+- Explicit `--profile` (including `default`) or `--config` skips the extra terminal prompt after sign-in and replaces credentials at the selected destination. `--config` takes precedence. On first login without either option, the CLI selects `default` after 10 seconds but waits for Enter. When replacing an existing default account, press Enter or type `profile work` to choose a different destination. No response within 10 seconds cancels replacement. Private QR pages still require confirmation.
+- Ask your agent to sign in to SwitchBot in a trusted private chat. It shows the QR code and available sign-in link directly, even with private chat history. Check the destination and confirm before credentials are saved or replaced. In group or public chats, use a private terminal instead.
+- Plugin setup now recommends QR sign-in. Private browser pages also offer account sign-in when the OAuth callback is available.
+
+### Changed (BREAKING)
+
+- Supply `--config` and `--profile` at most once each. Blank targets, command names used as profiles, and filenames reserved for SwitchBot caches or credential state are rejected. Move existing credentials out of reserved files before upgrading.
+- Windows credential profiles now match Credential Manager without regard to case. Names such as `Work` and `work` share credentials and cache invalidation. Restart older clients before upgrading.
+- Stop older MCP servers and daemons before switching accounts with the new CLI. Upgrade all copies and restart them: older versions cannot detect changes published to the new per-file `--config` cache.
+- `reset` JSON results report individual `devices` and `status` caches (with a profile hash suffix for named caches) instead of removing entire cache and profile directories. Preview with `reset --dry-run` or use `--keep-credentials`. The native deletion set remains the selected and discovered profiles; removing only the default config file preserves its native entry and guard.
+- Removing a native keychain entry no longer reactivates an older account from a backup file. Select that file explicitly with `--config` only if you want to use it.
+- `config set-token` no longer unlocks a protected profile when the keychain is unavailable. Select the saved file explicitly with `--config`.
+
+### Fixed
+
+- QR, browser and install credential writes share strict field snapshots, destination locks and revision publication. Installation rollback refuses to overwrite a later account or report incomplete synchronization as a complete rollback.
+- Deletion migration rejects linked or shared account files and rechecks source identity and content immediately before cleanup. Unavailable native stores retain the source; successful migration with failed cleanup reports a partial result.
+- Missing credentials no longer terminate ordinary MCP sessions. Reset and uninstall identify the required recovery on each affected credential, and partial migrations retain both cleanup and synchronization errors.
+- For `verification_required`, use `config recover` for a file or `auth keychain recover` for a native entry. Use the original `--profile` or `--config`. A full `cache clear` only completes a committed save or deletion after both caches clear.
+- Non-interactive setup checks the installed CLI before recommending QR sign-in. Plugin setup no longer treats a credential runtime error as a usable account.
+- Unreadable credential revisions or pending state produce one redacted runtime JSON error and exit 1. `auth login --config --json` retains `data.profile` and adds `target: "config"`; the envelope remains `1.2`.
+- Windows account lifecycle CI now includes background QR login with the real platform, isolated native/browser helpers and portable fixture filenames. Real keychain smoke remains a separate job step; Linux PTY checks have an explicit platform boundary.
+- MCP device lists now accept missing family names from the cloud without returning `null` for the optional `familyName` string in structured results.
+- MCP, `events mqtt-tail` and live rules stop processing the previous account's MQTT events after a credential change. Restart to subscribe to the new account. Saved history is retained.
+- Direct QR sign-in now requests the same SwitchBot service as the official sign-in page, instead of identifying itself as IFTTT.
+- QR login refuses to overwrite credentials changed during sign-in or silently downgrade a protected profile to file storage. Linked profiles keep their keychain protection after upgrading.
+- Non-interactive plugin helpers give private sign-in instructions instead of waiting for a browser. A successful login to a named profile no longer triggers verification of the default account.
+- Login confirmation identifies the actual credential destination. Conflicting options and concurrent writes are rejected. A save followed by a refresh failure reports `saved_unsynced` instead of inviting another login.
+- `--config` isolates caches per file under `.switchbot-cache`, leaving sibling `devices.json` and `status.json` untouched. Selecting the same credential file through another path now shares write protection and invalidation. Resetting or uninstalling credentials invalidates existing logins.
+- File updates preserve metadata, replace credentials with private permissions, and refuse malformed or unrelated JSON. A full `cache clear` can finish an interrupted refresh without another login.
+- Invalid login options no longer expose private paths in errors. Only a bare Enter accepts the default selection. If the login link fails, the terminal offers a QR alternative for the selected destination.
+
 ## [3.11.1]
 
 ### Changed (BREAKING)

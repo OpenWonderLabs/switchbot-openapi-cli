@@ -24,6 +24,9 @@ vi.mock('../../src/install/claude-code-checks.js', async (importOriginal) => {
   };
 });
 
+const terminalLogin = vi.hoisted(() => vi.fn());
+vi.mock('../../src/auth/terminal-scan-login.js', () => ({ runTerminalScanLogin: terminalLogin }));
+
 const tryLoadConfigMock = vi.hoisted(() => vi.fn());
 vi.mock('../../src/config.js', async (importOriginal) => {
   const actual = await importOriginal() as Record<string, unknown>;
@@ -46,6 +49,12 @@ function baseChecks() {
 
 function mockSpawnOk() {
   spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
+    if (cmd === 'switchbot' && args[0] === 'auth') {
+      const help = args[1] === 'qr'
+        ? { name: 'qr', options: [{ flags: '--no-wait' }, { flags: '--status [sessionId]' }] }
+        : { name: 'auth', subcommands: [{ name: 'login' }, { name: 'qr' }] };
+      return { status: 0, stdout: JSON.stringify(help), stderr: '' };
+    }
     if (cmd === 'npm' && args[0] === 'ping')  return { status: 0, stdout: '', stderr: '' };
     if (cmd === 'npm' && args[0] === 'list')  return {
       status: 0,
@@ -63,6 +72,7 @@ beforeEach(() => {
   checkMcpRegisteredMock.mockReset();
   registerMcpMock.mockReset();
   tryLoadConfigMock.mockReset();
+  terminalLogin.mockReset();
 });
 
 function run(extraArgs: string[] = []) {
@@ -140,18 +150,36 @@ describe('claude-code setup — auth step', () => {
     mockSpawnOk();
   });
 
-  it('skips auth login when credentials already present', async () => {
+  it('skips QR login when credentials are already present', async () => {
     tryLoadConfigMock.mockReturnValue({ token: 'tok', secret: 'sec' });
     const res = await run();
     expect(res.exitCode).toBe(0);
     expect(res.stdout.join(' ')).toMatch(/credentials present/i);
+    expect(terminalLogin).not.toHaveBeenCalled();
   });
 
-  it('reports failed with --yes when credentials missing', async () => {
+  it('keeps QR and the clickable link but omits private chat when confirmation and cancellation are unavailable', async () => {
     tryLoadConfigMock.mockReturnValue(null);
     const res = await run();
     expect(res.exitCode).toBe(1);
-    expect(res.stdout.join(' ')).toMatch(/credentials-missing/i);
+    const output = res.stdout.join(' ');
+    expect(output).toMatch(/credentials-missing/i);
+    expect(output).toContain('switchbot auth qr');
+    expect(output).toContain('click the official sign-in link');
+    expect(output).not.toMatch(/auth login|trusted private chat|--no-wait/);
+    expect(terminalLogin).not.toHaveBeenCalled();
+  });
+
+  it('returns scoped recovery instructions rather than starting auth in JSON mode', async () => {
+    tryLoadConfigMock.mockReturnValue(null);
+    const res = await runCli(registerClaudeCodeCommand, ['--profile', 'default', 'claude-code', 'setup', '--json']);
+    expect(res.exitCode).toBe(1);
+    const data = JSON.parse(res.stdout.join('')).data;
+    expect(data.ok).toBe(false);
+    const auth = data.outcomes.find((result: { step: string }) => result.step === 'auth');
+    expect(auth.status).toBe('failed');
+    expect(JSON.parse(auth.message).hint).toContain('switchbot --profile default auth qr');
+    expect(terminalLogin).not.toHaveBeenCalled();
   });
 });
 

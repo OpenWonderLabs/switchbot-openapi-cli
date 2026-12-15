@@ -38,6 +38,7 @@ vi.mock('../../src/utils/flags.js', () => ({
   isDryRun: flagsMock.isDryRun,
   getAuditLog: flagsMock.getAuditLog,
   getConfigPath: vi.fn(() => undefined),
+  getProfile: vi.fn(() => 'default'),
 }));
 
 vi.mock('../../src/devices/cache.js', () => ({
@@ -86,10 +87,6 @@ describe('inventory command preflight', () => {
     expect(validateCommandForDevice('IR1', remote, 'turnOn', undefined, 'command')).toMatchObject({ ok: false });
   });
 });
-
-vi.mock('../../src/lib/request-context.js', () => ({
-  getActiveProfile: vi.fn(() => 'default'),
-}));
 
 describe('executeCommand audit semantics', () => {
   let tmp: string;

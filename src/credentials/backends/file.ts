@@ -6,31 +6,18 @@
  * still works and legacy users can migrate in-place via
  * `switchbot auth keychain migrate` without data loss.
  *
- * Profile layout (inherited from `src/config.ts`):
- *   - default profile → `~/.switchbot/config.json`
- *   - named profile   → `~/.switchbot/profiles/<name>.json`
- *
- * This backend only owns the `token` and `secret` fields — label /
- * description / limits / defaults are preserved on write by merging
- * with the existing JSON, keeping parity with `saveConfig()`.
+ * Profile layout, metadata merging and private atomic writes are shared
+ * with explicit config files.
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { canonicalPath, InvalidCredentialFileError, profileFilePath, readConfigForUpdate, writeConfigFile, writeCredentials } from '../files.js';
 import {
   CredentialBundle,
   CredentialStore,
   CredentialStoreDescribe,
   KeychainError,
 } from '../keychain.js';
-
-function profilePath(profile: string): string {
-  if (profile === 'default') {
-    return path.join(os.homedir(), '.switchbot', 'config.json');
-  }
-  return path.join(os.homedir(), '.switchbot', 'profiles', `${profile}.json`);
-}
 
 function readJson(file: string): Record<string, unknown> | null {
   if (!fs.existsSync(file)) return null;
@@ -46,47 +33,38 @@ function readJson(file: string): Record<string, unknown> | null {
 export function createFileBackend(): CredentialStore {
   return {
     name: 'file',
+    async read(profile) {
+      const data = readConfigForUpdate(canonicalPath(profileFilePath(profile)));
+      return { token: data.token ?? null, secret: data.secret ?? null };
+    },
     async get(profile: string): Promise<CredentialBundle | null> {
-      const file = profilePath(profile);
-      const data = readJson(file);
+      const data = readJson(profileFilePath(profile));
       if (!data) return null;
       const token = typeof data.token === 'string' ? data.token : '';
       const secret = typeof data.secret === 'string' ? data.secret : '';
       if (!token || !secret) return null;
       return { token, secret };
     },
-    async set(profile: string, creds: CredentialBundle): Promise<void> {
-      const file = profilePath(profile);
-      const dir = path.dirname(file);
+    async set(profile: string, creds: CredentialBundle & { accountName?: string }): Promise<void> {
       try {
-        fs.mkdirSync(dir, { recursive: true });
-        const existing = readJson(file) ?? {};
-        const next = { ...existing, token: creds.token, secret: creds.secret };
-        fs.writeFileSync(file, JSON.stringify(next, null, 2), { mode: 0o600 });
+        writeCredentials(profileFilePath(profile), creds.token, creds.secret, { accountName: creds.accountName });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new KeychainError('file', 'set', msg);
+        if (err instanceof InvalidCredentialFileError) throw err;
+        throw new KeychainError('file', 'set', 'Cannot write credentials. Check directory permissions and free space.');
       }
     },
     async delete(profile: string): Promise<void> {
-      const file = profilePath(profile);
+      const file = canonicalPath(profileFilePath(profile));
+      if (!fs.existsSync(file)) return;
+      const existing = readConfigForUpdate(file);
+      delete existing.token;
+      delete existing.secret;
+      delete existing.accountName;
       try {
-        if (!fs.existsSync(file)) return;
-        const existing = readJson(file);
-        if (existing) {
-          delete existing.token;
-          delete existing.secret;
-          if (Object.keys(existing).length === 0) {
-            fs.unlinkSync(file);
-          } else {
-            fs.writeFileSync(file, JSON.stringify(existing, null, 2), { mode: 0o600 });
-          }
-        } else {
-          fs.unlinkSync(file);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new KeychainError('file', 'delete', msg);
+        if (Object.keys(existing).length === 0) fs.unlinkSync(file);
+        else writeConfigFile(file, existing);
+      } catch {
+        throw new KeychainError('file', 'delete', 'Cannot remove credentials. Check directory permissions.');
       }
     },
     describe(): CredentialStoreDescribe {

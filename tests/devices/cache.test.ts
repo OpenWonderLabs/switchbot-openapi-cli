@@ -20,8 +20,7 @@ import {
   resetStatusCache,
 } from '../../src/devices/cache.js';
 
-// Redirect the cache to a test-only temp directory by overriding both
-// os.homedir() and --config (cache sits at dirname(config)/devices.json).
+// Redirect both default and explicit config caches into a test-only directory.
 let tmpDir: string;
 
 beforeEach(() => {
@@ -153,15 +152,16 @@ describe('device cache', () => {
     expect((stat.mode & 0o777).toString(8)).toMatch(/^6/);
   });
 
-  it('honors --config override: cache sits next to the config file', () => {
+  it('honors --config override without writing into the project root', () => {
     const custom = path.join(tmpDir, 'alt', 'cfg.json');
     fs.mkdirSync(path.dirname(custom), { recursive: true });
     process.argv = ['node', 'switchbot', '--config', custom];
 
     updateCacheFromDeviceList(sampleBody);
 
-    const expected = path.join(tmpDir, 'alt', 'devices.json');
+    const expected = describeCache().list.path;
     expect(fs.existsSync(expected)).toBe(true);
+    expect(path.dirname(expected)).not.toBe(path.dirname(custom));
     // Default path should NOT have been created.
     expect(fs.existsSync(path.join(tmpDir, '.switchbot', 'devices.json'))).toBe(false);
   });

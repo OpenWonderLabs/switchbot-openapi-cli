@@ -2,6 +2,8 @@ description = "Check SwitchBot integration health: CLI version, credentials, MCP
 prompt = """
 Run a health check on the SwitchBot integration. Execute: switchbot doctor --json
 Parse the output and report: CLI version, credential status, MCP server status, and quota usage.
-Flag any failures with remediation hints. If the CLI is not found, instruct the user to run:
+If credentials are missing or rejected, offer sign-in. A health check alone is not a login request. When asked to sign in, follow Credentials in GEMINI.md: show the QR and official link directly in a private chat, even with private history. In a group, public, shared or image-less chat, use the private terminal fallback in GEMINI.md. Keep the same --profile or --config throughout. Upgrade first if CLI support is unknown or --config lacks QR support.
+Do not suggest deleting credentials or logging in again for network or diagnostic failures.
+Flag other failures with remediation hints. If the CLI is not found, instruct the user to run:
   npm install -g @switchbot/openapi-cli
 """

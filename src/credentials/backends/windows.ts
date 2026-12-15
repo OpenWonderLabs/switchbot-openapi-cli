@@ -24,6 +24,8 @@ import {
   accountFor,
   CREDENTIAL_SERVICE,
   CredentialBundle,
+  CredentialFields,
+  CredentialReadError,
   CredentialStore,
   CredentialStoreDescribe,
   KeychainError,
@@ -65,7 +67,11 @@ const PS_GET = `${PS_HEADER}
 $target = $env:SWITCHBOT_CRED_TARGET
 $ptr = [System.IntPtr]::Zero
 $ok = [Win32.CredApi]::CredReadW($target, 1, 0, [ref]$ptr)
-if (-not $ok) { exit 2 }
+if (-not $ok) {
+  $errno = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  if ($errno -eq 1168) { exit 2 }
+  exit 5
+}
 $cred = [System.Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][Win32.CredApi+CREDENTIAL])
 $bytes = New-Object byte[] $cred.CredentialBlobSize
 [System.Runtime.InteropServices.Marshal]::Copy($cred.CredentialBlob, $bytes, 0, $cred.CredentialBlobSize)
@@ -74,9 +80,28 @@ $password = [System.Text.Encoding]::Unicode.GetString($bytes)
 [Console]::Out.Write([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($password)))
 `;
 
-const PS_SET = `${PS_HEADER}
-$target = $env:SWITCHBOT_CRED_TARGET
-$user = $env:SWITCHBOT_CRED_USER
+// CredRead accepts case aliases, but writing a different spelling can leave
+// the old entry readable. Reuse the stored target (including legacy casing)
+// in the same helper invocation for updates, rollback and deletion.
+const PS_MUTATION = `${PS_HEADER}
+$requested = $env:SWITCHBOT_CRED_TARGET
+$target = $requested
+$ptr = [System.IntPtr]::Zero
+if ([Win32.CredApi]::CredReadW($requested, 1, 0, [ref]$ptr)) {
+  try {
+    $existing = [System.Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][Win32.CredApi+CREDENTIAL])
+    $target = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($existing.TargetName)
+    if (-not [string]::Equals($requested, $target, [StringComparison]::OrdinalIgnoreCase)) { exit 5 }
+  } finally {
+    [Win32.CredApi]::CredFree($ptr)
+  }
+} elseif ([System.Runtime.InteropServices.Marshal]::GetLastWin32Error() -ne 1168) {
+  exit 5
+}
+`;
+
+const PS_SET = `${PS_MUTATION}
+$user = $target.Substring($target.IndexOf(':') + 1)
 $value = $env:SWITCHBOT_CRED_VALUE
 $bytes = [System.Text.Encoding]::Unicode.GetBytes($value)
 $blob = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($bytes.Length)
@@ -97,8 +122,7 @@ $ok = [Win32.CredApi]::CredWriteW([ref]$cred, 0)
 if (-not $ok) { exit 3 }
 `;
 
-const PS_DELETE = `${PS_HEADER}
-$target = $env:SWITCHBOT_CRED_TARGET
+const PS_DELETE = `${PS_MUTATION}
 $ok = [Win32.CredApi]::CredDeleteW($target, 1, 0)
 if (-not $ok) {
   $errno = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
@@ -136,7 +160,7 @@ function runPowerShell(script: string, env: Record<string, string>): Promise<Run
       stderr += buf.toString('utf-8');
     });
     proc.on('error', () => resolve({ code: 127, stdout, stderr }));
-    proc.on('close', (code) => resolve({ code: code ?? 0, stdout, stderr }));
+    proc.on('close', (code) => resolve({ code: code ?? 127, stdout, stderr }));
   });
 }
 
@@ -153,7 +177,7 @@ export async function windowsAvailable(): Promise<boolean> {
       if (buf.toString().trim().length > 0) ok = true;
     });
     proc.on('error', () => resolve(false));
-    proc.on('close', (code) => resolve(ok && (code ?? 0) === 0));
+    proc.on('close', (code) => resolve(ok && code === 0));
   });
 }
 
@@ -161,19 +185,17 @@ async function readField(profile: string, field: 'token' | 'secret'): Promise<st
   const res = await runPowerShell(PS_GET, {
     SWITCHBOT_CRED_TARGET: targetFor(profile, field),
   });
-  if (res.code !== 0) return null;
-  try {
-    const decoded = Buffer.from(res.stdout, 'base64').toString('utf-8');
-    return decoded.length > 0 ? decoded : null;
-  } catch {
-    return null;
-  }
+  if (res.code === 2) return null;
+  if (res.code !== 0) throw new CredentialReadError();
+  const encoded = res.stdout.trim();
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.toString('base64') !== encoded) throw new CredentialReadError();
+  return bytes.toString('utf-8');
 }
 
 async function writeField(profile: string, field: 'token' | 'secret', value: string): Promise<void> {
   const res = await runPowerShell(PS_SET, {
     SWITCHBOT_CRED_TARGET: targetFor(profile, field),
-    SWITCHBOT_CRED_USER: accountFor(profile, field),
     SWITCHBOT_CRED_VALUE: value,
   });
   if (res.code !== 0) {
@@ -205,15 +227,19 @@ async function restoreField(profile: string, field: 'token' | 'secret', value: s
 export function createWindowsBackend(): CredentialStore {
   return {
     name: 'credman',
-    async get(profile: string): Promise<CredentialBundle | null> {
-      const token = await readField(profile, 'token');
-      const secret = await readField(profile, 'secret');
-      if (!token || !secret) return null;
-      return { token, secret };
+    async read(profile) {
+      return { token: await readField(profile, 'token'), secret: await readField(profile, 'secret') };
     },
-    async set(profile: string, creds: CredentialBundle): Promise<void> {
-      const previousToken = await readField(profile, 'token');
-      const previousSecret = await readField(profile, 'secret');
+    async get(profile: string): Promise<CredentialBundle | null> {
+      try {
+        const { token, secret } = await this.read(profile);
+        return token && secret ? { token, secret } : null;
+      } catch { return null; }
+    },
+    async set(profile: string, creds: CredentialBundle, previous?: CredentialFields): Promise<void> {
+      const snapshot = previous ?? await this.read(profile);
+      const previousToken = snapshot.token;
+      const previousSecret = snapshot.secret;
       try {
         await writeField(profile, 'token', creds.token);
         await writeField(profile, 'secret', creds.secret);

@@ -6,9 +6,19 @@ import { switchbotInvocation } from './cli-invocation.js';
 function credentialsResult(stdout) {
   const parsed = JSON.parse(stdout);
   const data = parsed?.data ?? parsed;
+  if (parsed?.error?.kind === 'auth') return { ok: false, reason: 'credentials-invalid' };
   const credentials = data?.checks?.find((check) => check?.name === 'credentials');
-  if (credentials?.status === 'ok') return { ok: true };
-  return { ok: false, reason: 'not-configured' };
+  if (credentials?.status === 'ok' || credentials?.status === 'warn') return { ok: true };
+  if (credentials?.status !== 'fail') return { ok: false, reason: 'doctor-check-failed' };
+  const { detail } = credentials;
+  const message = detail?.message ?? detail;
+  if (detail?.source === 'none' || /\b(missing token\/secret|no credentials|credentials not configured)\b/i.test(message)) {
+    return { ok: false, reason: 'auth-not-configured' };
+  }
+  if (/\b(unauthorized|invalid (?:token|secret|credentials)|token expired)\b/i.test(message)) {
+    return { ok: false, reason: 'credentials-invalid' };
+  }
+  return { ok: false, reason: 'doctor-check-failed' };
 }
 
 async function tryDoctor(exec) {
@@ -24,7 +34,7 @@ async function tryDoctor(exec) {
         // Fall through when a failing command did not return a doctor envelope.
       }
     }
-    return { ok: false, reason: 'doctor-failed' };
+    return { ok: false, reason: 'doctor-check-failed' };
   }
 }
 
@@ -40,23 +50,16 @@ async function tryKeychainGet(exec) {
 
 export function makeCheckCredentials(exec) {
   return async function checkCredentials() {
-    let doctorResult = null;
+    let result;
     try {
-      doctorResult = await tryDoctor(exec);
-      if (doctorResult.ok) return { ok: true };
+      result = await tryDoctor(exec);
     } catch {
-      // CLI missing — fall through to keychain
+      if (await tryKeychainGet(exec)) return { ok: true };
+      result = { ok: false, reason: 'doctor-check-failed' };
     }
-
-    // An unusable diagnostic does not establish that a token is expired.
-    if (doctorResult?.reason === 'doctor-failed') {
-      return { ok: false, errorKey: 'doctor-check-failed', message: formatError('doctor-check-failed') };
-    }
-
-    // A backend description is not proof that a credential is stored.
-    if (await tryKeychainGet(exec)) return { ok: true };
-
-    return { ok: false, message: formatError('auth-not-configured') };
+    if (result.ok) return result;
+    const errorKey = result.reason;
+    return { ok: false, errorKey, message: formatError(errorKey) };
   };
 }
 

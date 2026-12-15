@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-import { checkCli as defaultCheckCli } from '../setup/check-cli.js';
+import { checkCli as defaultCheckCli, loginCommand } from '../setup/check-cli.js';
 import { checkCredentials as defaultCheckCredentials } from '../setup/check-credentials.js';
 import { formatError } from '../lib/error-messages.js';
 
 function defaultRunInherit(cmd, args) {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { stdio: 'inherit', shell: process.platform === 'win32' });
-    p.on('close', code => resolve(code ?? 0));
+    p.on('close', code => resolve(code ?? 1));
     p.on('error', () => resolve(127));
   });
 }
 
-export function makeRunAuthSetup({ checkCli, checkCredentials, runInherit }) {
+export function makeRunAuthSetup({ checkCli, checkCredentials, runInherit, exec, terminal = process }) {
   return async function runAuthSetup() {
     const cliCheck = await checkCli();
     if (!cliCheck.ok) {
@@ -29,17 +29,39 @@ export function makeRunAuthSetup({ checkCli, checkCredentials, runInherit }) {
       return 0;
     }
 
-    process.stderr.write('[switchbot-claude] SwitchBot credentials not found. Opening browser login...\n');
-    const loginCode = await runInherit('switchbot', ['auth', 'login']);
+    if (!['auth-not-configured', 'credentials-invalid', 'token-expired'].includes(credCheck.errorKey)) {
+      process.stderr.write(`[switchbot-claude] ${credCheck.message ?? formatError('doctor-check-failed')}\n`);
+      return 1;
+    }
+
+    const command = await loginCommand(exec);
+    if (!command) {
+      process.stderr.write('[switchbot-claude] Could not determine login support. Upgrade the CLI, then run `switchbot auth --help` in a private terminal.\n');
+      return 1;
+    }
+    if (!terminal.stdin.isTTY || !terminal.stdout.isTTY || !terminal.stderr.isTTY) {
+      process.stderr.write(`[switchbot-claude] Sign-in required. Run switchbot auth ${command} in a private terminal.\n`);
+      return 1;
+    }
+    process.stderr.write(command === 'qr'
+      ? '[switchbot-claude] Scan the QR code with the SwitchBot App or click the sign-in link on this computer.\n'
+      : '[switchbot-claude] This CLI only supports browser login. Starting `switchbot auth login`.\n');
+    const loginCode = await runInherit('switchbot', ['auth', command]);
     if (loginCode !== 0) {
-      process.stderr.write(`[switchbot-claude] ${formatError('auth-login-failed')}\n`);
+      const message = command === 'qr'
+        ? formatError('auth-login-failed')
+        : 'Login failed. To retry, run switchbot auth login in a private terminal.';
+      process.stderr.write(`[switchbot-claude] ${message}\n`);
       return loginCode;
     }
 
-    const postCheck = await checkCredentials();
-    if (!postCheck.ok) {
-      process.stderr.write(`[switchbot-claude] ${postCheck.message ?? formatError(postCheck.errorKey ?? 'auth-login-failed')}\n`);
-      return 1;
+    // QR already verified the selected profile, which may not be the default.
+    if (command === 'login') {
+      const postCheck = await checkCredentials();
+      if (!postCheck.ok) {
+        process.stderr.write(`[switchbot-claude] ${postCheck.message ?? formatError(postCheck.errorKey ?? 'auth-login-failed')}\n`);
+        return 1;
+      }
     }
 
     process.stderr.write('[switchbot-claude] Setup complete.\n');
@@ -47,9 +69,12 @@ export function makeRunAuthSetup({ checkCli, checkCredentials, runInherit }) {
   };
 }
 
-const isMain = !!process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  if (process.argv.some(arg => /^--(?:profile|config)(?:=|$)/.test(arg))) {
+    process.stderr.write('[switchbot-claude] This helper checks the active profile only. Use the CLI with the same --profile or --config in a private terminal. Upgrade first if QR support is unknown or unavailable for --config.\n');
+    process.exit(2);
+  }
   const run = makeRunAuthSetup({
     checkCli: defaultCheckCli,
     checkCredentials: defaultCheckCredentials,

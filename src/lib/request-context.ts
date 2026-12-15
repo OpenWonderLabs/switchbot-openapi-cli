@@ -3,6 +3,7 @@ import { getProfile } from '../utils/flags.js';
 
 export interface RequestContext {
   profile?: string;
+  transport?: 'mcp';
 }
 
 const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;

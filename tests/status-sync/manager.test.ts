@@ -29,6 +29,8 @@ vi.mock('node:fs', () => ({ default: fsMock, ...fsMock }));
 vi.mock('node:os', () => ({ default: osMock, ...osMock }));
 vi.mock('node:child_process', () => ({ ...childProcessMock }));
 vi.mock('../../src/config.js', () => ({ tryLoadConfig: (...args: unknown[]) => tryLoadConfigMock(...args) }));
+// This unit fixture replaces the filesystem; real revision files are exercised in commands/mqtt-account.
+vi.mock('../../src/credentials/scope.js', () => ({ readCredentialScope: vi.fn(), assertCredentialScope: vi.fn() }));
 vi.mock('../../src/lib/request-context.js', () => ({ getActiveProfile: (...args: unknown[]) => getActiveProfileMock(...args) }));
 vi.mock('../../src/utils/flags.js', () => ({ getConfigPath: (...args: unknown[]) => getConfigPathMock(...args) }));
 vi.mock('../../src/mqtt/credential.js', () => ({
@@ -783,9 +785,7 @@ describe('status-sync manager', () => {
   it('probeStatusSyncStart throws when no credentials are loaded', async () => {
     process.env.OPENCLAW_TOKEN = 'env-token';
     process.env.OPENCLAW_MODEL = 'env-model';
-    // Override: first call in resolveStatusSyncRuntime returns config,
-    // but second call in probeStatusSyncStart returns null
-    tryLoadConfigMock.mockReturnValueOnce({ token: 't', secret: 's' }).mockReturnValueOnce(null);
+    tryLoadConfigMock.mockReturnValueOnce(null);
 
     await expect(probeStatusSyncStart({})).rejects.toThrow(
       /No credentials found/,

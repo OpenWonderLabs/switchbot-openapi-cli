@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { checkCli as defaultCheckCli } from '../setup/check-cli.js';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { checkCli as defaultCheckCli, loginCommand } from '../setup/check-cli.js';
 import { checkCredentials as defaultCheckCredentials } from '../setup/check-credentials.js';
 import { formatError } from '../lib/error-messages.js';
 
 function defaultRunInherit(cmd, args) {
   return new Promise((resolve) => {
-    const p = spawn(cmd, args, { stdio: 'inherit' });
-    p.on('close', code => resolve(code ?? 0));
+    const p = spawn(cmd, args, { stdio: 'inherit', shell: process.platform === 'win32' });
+    p.on('close', code => resolve(code ?? 1));
     p.on('error', () => resolve(127));
   });
 }
 
-export function makeRunAuth({ checkCli, checkCredentials, runInherit }) {
+export function makeRunAuth({ checkCli, checkCredentials, runInherit, exec, terminal = process }) {
   return async function runAuth() {
     const cliCheck = await checkCli();
     if (!cliCheck.ok) {
@@ -27,22 +29,44 @@ export function makeRunAuth({ checkCli, checkCredentials, runInherit }) {
       return 0;
     }
 
-    process.stderr.write('[switchbot-codex] Starting browser login...\n');
-    const loginCode = await runInherit('switchbot', ['auth', 'login']);
+    if (!['auth-not-configured', 'credentials-invalid', 'token-expired'].includes(credCheck.errorKey)) {
+      process.stderr.write(`[switchbot-codex] ${credCheck.message ?? formatError('doctor-check-failed')}\n`);
+      return 1;
+    }
+
+    const command = await loginCommand(exec);
+    if (!command) {
+      process.stderr.write('[switchbot-codex] Could not determine login support. Upgrade the CLI, then run `switchbot auth --help` in a private terminal.\n');
+      return 1;
+    }
+    if (!terminal.stdin.isTTY || !terminal.stdout.isTTY || !terminal.stderr.isTTY) {
+      process.stderr.write(`[switchbot-codex] Sign-in required. Run switchbot auth ${command} in a private terminal.\n`);
+      return 1;
+    }
+    process.stderr.write(command === 'qr'
+      ? '[switchbot-codex] Scan the QR code with the SwitchBot App or click the sign-in link on this computer.\n'
+      : '[switchbot-codex] This CLI only supports browser login. Starting `switchbot auth login`.\n');
+    const loginCode = await runInherit('switchbot', ['auth', command]);
     if (loginCode !== 0) {
-      process.stderr.write(`[switchbot-codex] ${formatError('auth-login-failed')}\n`);
+      const message = command === 'qr'
+        ? formatError('auth-login-failed')
+        : 'Login failed. To retry, run switchbot auth login in a private terminal.';
+      process.stderr.write(`[switchbot-codex] ${message}\n`);
       return loginCode;
     }
 
-    process.stderr.write('[switchbot-codex] Verifying credentials via doctor...\n');
-    const doctorCode = await runInherit('switchbot', ['doctor']);
-    if (doctorCode !== 0) {
-      const postLoginCheck = await checkCredentials();
-      const errorMessage = postLoginCheck.ok
-        ? formatError('doctor-check-failed')
-        : postLoginCheck.message ?? formatError(postLoginCheck.errorKey ?? 'doctor-check-failed');
-      process.stderr.write(`[switchbot-codex] ${errorMessage}\n`);
-      return doctorCode;
+    // QR already verified the selected profile, which may not be the default.
+    if (command === 'login') {
+      process.stderr.write('[switchbot-codex] Verifying credentials via doctor...\n');
+      const doctorCode = await runInherit('switchbot', ['doctor']);
+      if (doctorCode !== 0) {
+        const postLoginCheck = await checkCredentials();
+        const errorMessage = postLoginCheck.ok
+          ? formatError('doctor-check-failed')
+          : postLoginCheck.message ?? formatError(postLoginCheck.errorKey ?? 'doctor-check-failed');
+        process.stderr.write(`[switchbot-codex] ${errorMessage}\n`);
+        return doctorCode;
+      }
     }
 
     process.stderr.write('[switchbot-codex] Setup complete.\n');
@@ -75,8 +99,12 @@ export function makeRunOnInstall({ checkCli, runInherit }) {
   };
 }
 
-const isMain = process.argv[1]?.replace(/\\/g, '/').endsWith('bin/auth.js');
+const isMain = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  if (process.argv.some(arg => /^--(?:profile|config)(?:=|$)/.test(arg))) {
+    process.stderr.write('[switchbot-codex] This helper checks the active profile only. Use the CLI with the same --profile or --config in a private terminal. Upgrade first if QR support is unknown or unavailable for --config.\n');
+    process.exit(2);
+  }
   const common = {
     checkCli: defaultCheckCli,
     runInherit: defaultRunInherit,
