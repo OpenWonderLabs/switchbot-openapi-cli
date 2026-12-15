@@ -24,6 +24,8 @@ import {
   accountFor,
   CREDENTIAL_SERVICE,
   CredentialBundle,
+  CredentialFields,
+  CredentialReadError,
   CredentialStore,
   CredentialStoreDescribe,
   KeychainError,
@@ -65,7 +67,11 @@ const PS_GET = `${PS_HEADER}
 $target = $env:SWITCHBOT_CRED_TARGET
 $ptr = [System.IntPtr]::Zero
 $ok = [Win32.CredApi]::CredReadW($target, 1, 0, [ref]$ptr)
-if (-not $ok) { exit 2 }
+if (-not $ok) {
+  $errno = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  if ($errno -eq 1168) { exit 2 }
+  exit 5
+}
 $cred = [System.Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][Win32.CredApi+CREDENTIAL])
 $bytes = New-Object byte[] $cred.CredentialBlobSize
 [System.Runtime.InteropServices.Marshal]::Copy($cred.CredentialBlob, $bytes, 0, $cred.CredentialBlobSize)
@@ -136,7 +142,7 @@ function runPowerShell(script: string, env: Record<string, string>): Promise<Run
       stderr += buf.toString('utf-8');
     });
     proc.on('error', () => resolve({ code: 127, stdout, stderr }));
-    proc.on('close', (code) => resolve({ code: code ?? 0, stdout, stderr }));
+    proc.on('close', (code) => resolve({ code: code ?? 127, stdout, stderr }));
   });
 }
 
@@ -153,7 +159,7 @@ export async function windowsAvailable(): Promise<boolean> {
       if (buf.toString().trim().length > 0) ok = true;
     });
     proc.on('error', () => resolve(false));
-    proc.on('close', (code) => resolve(ok && (code ?? 0) === 0));
+    proc.on('close', (code) => resolve(ok && code === 0));
   });
 }
 
@@ -161,13 +167,12 @@ async function readField(profile: string, field: 'token' | 'secret'): Promise<st
   const res = await runPowerShell(PS_GET, {
     SWITCHBOT_CRED_TARGET: targetFor(profile, field),
   });
-  if (res.code !== 0) return null;
-  try {
-    const decoded = Buffer.from(res.stdout, 'base64').toString('utf-8');
-    return decoded.length > 0 ? decoded : null;
-  } catch {
-    return null;
-  }
+  if (res.code === 2) return null;
+  if (res.code !== 0) throw new CredentialReadError();
+  const encoded = res.stdout.trim();
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.toString('base64') !== encoded) throw new CredentialReadError();
+  return bytes.toString('utf-8');
 }
 
 async function writeField(profile: string, field: 'token' | 'secret', value: string): Promise<void> {
@@ -205,15 +210,19 @@ async function restoreField(profile: string, field: 'token' | 'secret', value: s
 export function createWindowsBackend(): CredentialStore {
   return {
     name: 'credman',
-    async get(profile: string): Promise<CredentialBundle | null> {
-      const token = await readField(profile, 'token');
-      const secret = await readField(profile, 'secret');
-      if (!token || !secret) return null;
-      return { token, secret };
+    async read(profile) {
+      return { token: await readField(profile, 'token'), secret: await readField(profile, 'secret') };
     },
-    async set(profile: string, creds: CredentialBundle): Promise<void> {
-      const previousToken = await readField(profile, 'token');
-      const previousSecret = await readField(profile, 'secret');
+    async get(profile: string): Promise<CredentialBundle | null> {
+      try {
+        const { token, secret } = await this.read(profile);
+        return token && secret ? { token, secret } : null;
+      } catch { return null; }
+    },
+    async set(profile: string, creds: CredentialBundle, previous?: CredentialFields): Promise<void> {
+      const snapshot = previous ?? await this.read(profile);
+      const previousToken = snapshot.token;
+      const previousSecret = snapshot.secret;
       try {
         await writeField(profile, 'token', creds.token);
         await writeField(profile, 'secret', creds.secret);

@@ -5,12 +5,12 @@ import readline from 'node:readline';
 import chalk from 'chalk';
 import { isJsonMode, printJson, exitWithError } from '../utils/output.js';
 import { isDryRun, getConfigPath } from '../utils/flags.js';
-import { selectCredentialStore, type CredentialStore } from '../credentials/keychain.js';
+import { selectCredentialStore, readStoreFields, sameFields, type CredentialStore } from '../credentials/keychain.js';
 import { listProfiles } from '../config.js';
 import { getActiveProfile } from '../lib/request-context.js';
 import { resetListCache, resetStatusCache } from '../devices/cache.js';
 import { assertCredentialStore, commitCredentialChange } from '../credentials/change.js';
-import { configCacheDir, profileCacheDir, readCredentialScope } from '../credentials/scope.js';
+import { configCacheDir, profileCacheDir, readCredentialScope, CredentialScopeChangedError } from '../credentials/scope.js';
 import { idempotencyCache } from '../lib/idempotency.js';
 import { resolveDeviceHistoryDir } from '../mcp/device-history.js';
 import { getMetaFilePath } from '../devices/device-meta.js';
@@ -100,8 +100,9 @@ function planReset(profile: string, configOverride: string | undefined, keepCred
       { key: `status${suffix}`, label: `Status cache${label}`, path: path.join(cacheDir, 'status.json') },
     );
   }
-  const profiles = configOverride || keepCredentials ? [] : [...new Set([profile, 'default', ...listProfiles()])];
-  return { profiles, dataItems };
+  const profiles = configOverride || keepCredentials ? [] : [...new Set([profile, ...listProfiles()])];
+  const fileOnly = !keepCredentials && (configOverride || !profiles.includes('default'));
+  return { profiles, dataItems, fileOnly };
 }
 
 function statusIcon(status: ResetResult['status']): string {
@@ -117,7 +118,8 @@ export function registerResetCommand(program: Command): void {
     .option('-y, --yes', 'skip confirmation prompt')
     .option('--keep-credentials', 'preserve keychain/config credentials, only clear data files')
     .addHelpText('after', `
-Without --config, reset includes default, the selected profile and profiles found on disk.
+Without --config, reset deletes native credentials for the selected profile and profiles found on disk, and removes the default config file.
+A default native entry is kept unless default is selected or discovered.
 --profile does not limit deletion to one account. Preview with --dry-run before using --yes.
 With --config, only the selected file and its local data are targeted, not the keychain.`)
     .action(async (opts: { yes?: boolean; keepCredentials?: boolean }) => {
@@ -129,13 +131,13 @@ With --config, only the selected file and its local data are targeted, not the k
       } catch (err) {
         exitWithError({ code: 1, kind: 'runtime', message: err instanceof Error ? err.message : String(err) });
       }
-      const { profiles, dataItems } = plan;
-      const overrideLabel = `Config file (${configOverride})`;
+      const { profiles, dataItems, fileOnly } = plan;
+      const overrideLabel = configOverride ? `Config file (${configOverride})` : 'Config file (config.json)';
       const dryRun = isDryRun();
 
       if (dryRun || !opts.yes) {
         const preview = profiles.map(p => `Credentials (${p})`);
-        if (configOverride && !opts.keepCredentials) preview.push(overrideLabel);
+        if (fileOnly) preview.push(overrideLabel);
         for (const item of dataItems) preview.push(item.label);
         if (dryRun) {
           if (isJsonMode()) {
@@ -173,10 +175,10 @@ With --config, only the selected file and its local data are targeted, not the k
         managedCaches.set(path.join(dir, 'devices.json'), cleared.devices);
         managedCaches.set(path.join(dir, 'status.json'), cleared.status);
       }
-      if (configOverride && !opts.keepCredentials) {
+      if (fileOnly) {
         const target = { key: 'config-file', label: overrideLabel };
         try {
-          const scope = readCredentialScope();
+          const scope = configOverride ? readCredentialScope() : readCredentialScope('default', true);
           // A --config alias of a native profile shares its state directory,
           // even though the inventory files live beside the override.
           if (scope.stateDir !== scope.cacheDir) {
@@ -186,13 +188,14 @@ With --config, only the selected file and its local data are targeted, not the k
           const cleared = await commitCredentialChange(scope, 'deleted', () => {
             // Unlink the requested directory entry, never the target of a symlink.
             return removeItem(scope.sourceFile);
-          });
+          }, { preserveNative: true });
           recordCaches(scope.cacheDir, cleared);
           results.push({ ...target, status: cleared.result });
         } catch (err) {
           results.push({ ...target, status: 'failed', error: err instanceof Error ? err.message : String(err) });
         }
-      } else if (profiles.length) {
+      }
+      if (profiles.length) {
         let selected: CredentialStore | undefined;
         for (const p of profiles) {
           const target = { key: `creds:${p}`, label: `Credentials (${p})` };
@@ -202,6 +205,8 @@ With --config, only the selected file and its local data are targeted, not the k
             rejectSymlink(scope.cacheDir);
             const store = selected ??= await selectCredentialStore();
             assertCredentialStore(scope, store);
+            const fields = await readStoreFields(store, p);
+            const unchanged = async () => sameFields(fields, await readStoreFields(store, p));
             const cleared = await commitCredentialChange(scope, store.name === 'file' ? 'deleted' : 'keychain-delete', async () => {
               await store.delete(p);
               // The file backend preserves metadata; native backends can leave
@@ -216,6 +221,10 @@ With --config, only the selected file and its local data are targeted, not the k
                   error: err instanceof Error ? err.message : String(err),
                 });
               }
+            }, {
+              validate: async () => { if (!await unchanged()) throw new CredentialScopeChangedError(); },
+              unchanged, changesFile: true,
+              owner: { store: store.name, profile: p },
             });
             recordCaches(scope.cacheDir, cleared);
             results.push({ ...target, status: 'removed' });

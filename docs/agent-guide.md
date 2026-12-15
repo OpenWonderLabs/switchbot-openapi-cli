@@ -267,7 +267,7 @@ same profile also disables the old stream and invalidates buffered events.
 Restart the server to subscribe under the new account. Existing on-disk
 history is retained.
 
-Successful CLI credential mutations, including removals by reset or uninstall,
+Successful CLI credential mutations, including install writes/rollbacks and removals by reset or uninstall,
 publish a non-secret revision for the affected profile or `--config` file.
 Profile and explicit file selectors for the same file share write protection
 and invalidation, but not the keychain or device cache. Running processes invalidate device
@@ -276,6 +276,23 @@ use; an obsolete in-flight inventory/status response is rejected. A retained
 HTTP client from the old scope fails closed, including on a 429 retry. An
 already dispatched mutation is not repeated automatically and may have taken
 effect; check its outcome before retrying.
+
+Login and install bind their destination and strict field snapshot before waiting.
+A target lock covers the reread, revision/path/cancellation checks and write.
+Installation rollback only restores credentials while it still owns their exact
+contents and revision. A later login is retained and reported as rollback residue.
+Deletion migration rejects linked/shared source files and checks identity/content
+again immediately before cleanup; a copy-only migration does not invalidate an
+unchanged shared file's account scope.
+
+A pending native mutation is distinct from a committed cache refresh. An uncertain
+or partial write/delete leaves `verification_required`; old REST clients and MQTT
+subscriptions stop using that scope. Only an explicit `auth keychain recover` for
+the same profile can verify a complete pair (OpenAPI) or both fields absent under
+the lock, reread it, and publish. A partial/unreadable store stays blocked.
+`cache clear` can only complete a committed change, after both caches clear.
+Do not automatically retry a credential mutation or delete a pending marker.
+Unreadable revision/pending state returns one redacted runtime JSON error, exit 1.
 
 Native-keychain replacements require the keychain to be available on the next
 refresh; the client will not silently fall back to an older file credential.

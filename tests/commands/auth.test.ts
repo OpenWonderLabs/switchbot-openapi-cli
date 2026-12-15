@@ -87,6 +87,7 @@ function makeStore(overrides: {
   return {
     name: overrides.name ?? 'file',
     get: vi.fn().mockResolvedValue(overrides.getResult ?? null),
+    read: vi.fn().mockResolvedValue(overrides.getResult ?? { token: null, secret: null }),
     set: vi.fn(overrides.setImpl ?? (async () => {})),
     delete: vi.fn(overrides.deleteImpl ?? (async () => {})),
     describe: () => ({
@@ -213,7 +214,7 @@ describe('auth keychain set', () => {
 
     const res = await runCli(['auth', 'keychain', 'set', '--stdin-file', file]);
     expect(res.exitCode).toBe(0);
-    expect(store.set).toHaveBeenCalledWith('default', { token: 't-from-file', secret: 's-from-file' });
+    expect(store.set).toHaveBeenCalledWith('default', { token: 't-from-file', secret: 's-from-file' }, { token: null, secret: null });
   });
 
   it('rejects a non-existent --stdin-file with exit 2', async () => {
@@ -294,7 +295,7 @@ describe('auth keychain migrate', () => {
   });
 
   it('copies config.json into the keychain and leaves the file intact by default', async () => {
-    const store = makeStore({ writable: true });
+    const store = makeStore({ name: 'keychain', writable: true });
     selectMock.mockResolvedValue(store);
 
     const file = path.join(tmpHome, '.switchbot', 'config.json');
@@ -303,12 +304,12 @@ describe('auth keychain migrate', () => {
 
     const res = await runCli(['auth', 'keychain', 'migrate']);
     expect(res.exitCode).toBe(0);
-    expect(store.set).toHaveBeenCalledWith('default', { token: 't-src', secret: 's-src' });
+    expect(store.set).toHaveBeenCalledWith('default', { token: 't-src', secret: 's-src' }, { token: null, secret: null });
     expect(fs.existsSync(file)).toBe(true);
   });
 
   it('deletes the source file when --delete-file is passed and no metadata remains', async () => {
-    const store = makeStore({ writable: true });
+    const store = makeStore({ name: 'keychain', writable: true });
     selectMock.mockResolvedValue(store);
 
     const file = path.join(tmpHome, '.switchbot', 'config.json');
@@ -321,7 +322,7 @@ describe('auth keychain migrate', () => {
   });
 
   it('scrubs token/secret but preserves metadata when --delete-file is passed', async () => {
-    const store = makeStore({ writable: true });
+    const store = makeStore({ name: 'keychain', writable: true });
     selectMock.mockResolvedValue(store);
 
     const file = path.join(tmpHome, '.switchbot', 'config.json');
@@ -340,14 +341,14 @@ describe('auth keychain migrate', () => {
     });
   });
 
-  it('exits 2 with usage error when the source file is missing', async () => {
-    selectMock.mockResolvedValue(makeStore({ writable: true }));
+  it('exits 2 when the source file is missing', async () => {
+    selectMock.mockResolvedValue(makeStore({ name: 'keychain', writable: true }));
     const res = await runCli(['auth', 'keychain', 'migrate']);
     expect(res.exitCode).toBe(2);
   });
 
   it('exits 1 when the source file is missing a token', async () => {
-    selectMock.mockResolvedValue(makeStore({ writable: true }));
+    selectMock.mockResolvedValue(makeStore({ name: 'keychain', writable: true }));
     const file = path.join(tmpHome, '.switchbot', 'config.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ secret: 'only-secret' }));
@@ -357,7 +358,7 @@ describe('auth keychain migrate', () => {
   });
 
   it('returns migration cleanup details under --json', async () => {
-    const store = makeStore({ writable: true });
+    const store = makeStore({ name: 'keychain', writable: true });
     selectMock.mockResolvedValue(store);
 
     const file = path.join(tmpHome, '.switchbot', 'config.json');
@@ -381,7 +382,7 @@ describe('auth keychain migrate', () => {
   });
 
   it('exits 1 when the keychain write fails during migrate', async () => {
-    const store = makeStore({
+    const store = makeStore({ name: 'keychain',
       writable: true,
       setImpl: async () => {
         throw new Error('permission denied');
@@ -395,33 +396,33 @@ describe('auth keychain migrate', () => {
 
     const res = await runCli(['auth', 'keychain', 'migrate']);
     expect(res.exitCode).toBe(1);
-    expect(res.stderr.join('\n')).toContain('keychain write failed');
+    expect(res.stderr.join('\n')).toContain('permission denied');
   });
 
   it('exits 1 when source config.json contains invalid JSON', async () => {
     const file = path.join(tmpHome, '.switchbot', 'config.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, 'THIS IS NOT JSON');
-    const store = makeStore({ writable: true });
+    const store = makeStore({ name: 'keychain', writable: true });
     selectMock.mockResolvedValue(store);
     const res = await runCli(['auth', 'keychain', 'migrate']);
     expect(res.exitCode).toBe(1);
-    expect(res.stderr.join('\n')).toMatch(/failed to parse/i);
+    expect(res.stderr.join('\n')).toMatch(/invalid|unrecognized/i);
   });
 
   it('exits 1 when source config.json contains a non-object (array)', async () => {
     const file = path.join(tmpHome, '.switchbot', 'config.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify([1, 2, 3]));
-    const store = makeStore({ writable: true });
+    const store = makeStore({ name: 'keychain', writable: true });
     selectMock.mockResolvedValue(store);
     const res = await runCli(['auth', 'keychain', 'migrate']);
     expect(res.exitCode).toBe(1);
-    expect(res.stderr.join('\n')).toMatch(/failed to parse/i);
+    expect(res.stderr.join('\n')).toMatch(/invalid|unrecognized/i);
   });
 
-  it('exits 0 but logs a warning when --delete-file cleanup throws', async () => {
-    const store = makeStore({ writable: true });
+  it('reports a partial migration when source cleanup throws', async () => {
+    const store = makeStore({ name: 'keychain', writable: true });
     selectMock.mockResolvedValue(store);
 
     const file = path.join(tmpHome, '.switchbot', 'config.json');
@@ -429,13 +430,15 @@ describe('auth keychain migrate', () => {
     // Only token+secret → no metadata → cleanup tries fs.unlinkSync
     fs.writeFileSync(file, JSON.stringify({ token: 't-src', secret: 's-src' }));
 
-    const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => {
-      throw new Error('EPERM: operation not permitted');
+    const unlink = fs.unlinkSync;
+    const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation(target => {
+      if (target === file) throw new Error('EPERM: operation not permitted');
+      return unlink(target);
     });
     try {
       const res = await runCli(['auth', 'keychain', 'migrate', '--delete-file']);
-      expect(res.exitCode).toBe(0);
-      expect(res.stderr.join('\n')).toContain('warning: could not remove');
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr.join('\n')).toContain('Credentials migrated');
     } finally {
       unlinkSpy.mockRestore();
     }
@@ -471,7 +474,7 @@ describe('auth login', () => {
 
     const res = await runCli(['auth', 'login', '--no-open']);
     expect(res.exitCode).toBe(0);
-    expect(store.set).toHaveBeenCalledWith('default', { token: 'tok-abc123', secret: 'sec-xyz987' });
+    expect(store.set).toHaveBeenCalledWith('default', { token: 'tok-abc123', secret: 'sec-xyz987' }, { token: null, secret: null });
   });
 
   it('never downgrades a protected profile to the fallback file when signing in', async () => {
@@ -608,6 +611,7 @@ describe('authentication cache lifecycle', () => {
   it.each(['login', 'set', 'delete', 'migrate'])('invalidates old account data after successful %s', async command => {
     browserLoginMock.mockResolvedValue({ token: 'new-token', secret: 'new-secret' });
     verifyCredsMock.mockResolvedValue({ ok: true });
+    if (command === 'migrate') selectMock.mockResolvedValue(makeStore({ name: 'keychain' }));
     const input = path.join(isolatedHome, 'credentials.json');
     fs.writeFileSync(input, JSON.stringify({ token: 'new-token', secret: 'new-secret' }));
     const args = command === 'login' ? ['auth', 'login', '--no-open']
@@ -617,7 +621,8 @@ describe('authentication cache lifecycle', () => {
     expect((await runCli(args)).exitCode).toBe(0);
     expect(loadCache()).toBeNull();
     expect(getCachedStatus('OLD', 60_000)).toBeNull();
-    expect(getPrimedCredentials('default')).toBeNull();
+    if (command === 'migrate') expect(() => getPrimedCredentials('default')).toThrow(/keychain/i);
+    else expect(getPrimedCredentials('default')).toBeNull();
     expect(await idempotencyCache.run('key', async () => 'new result', undefined, 'default'))
       .toEqual({ result: 'new result', replayed: false });
   });
@@ -644,7 +649,7 @@ describe('authentication cache lifecycle', () => {
     const result = await runCli(args);
     expect(result.exitCode).toBe(1);
     if (command === 'login' && failure === 'persistence') {
-      expect(result.stderr.join(' ')).toContain('Failed to save credentials');
+      expect(result.stderr.join(' ')).toContain('credential store is read-only');
       expect(result.stderr.join(' ')).not.toContain('verification failed');
     }
     expect(loadCache()?.devices.OLD.name).toBe('Old device');
@@ -655,6 +660,7 @@ describe('authentication cache lifecycle', () => {
   });
 
   it.each(['set', 'migrate', 'delete'])('distinguishes a completed keychain %s from a failed refresh', async command => {
+    if (command === 'migrate') selectMock.mockResolvedValue(makeStore({ name: 'keychain' }));
     const file = path.join(isolatedHome, '.switchbot', 'config.json');
     const args = command === 'set' ? ['--stdin-file', file] : command === 'delete' ? ['--yes'] : [];
     const rename = fs.renameSync;
@@ -674,7 +680,8 @@ describe('authentication cache lifecycle', () => {
       spy.mockRestore();
     }
     expect((await runCommand(registerCacheCommand, ['cache', 'clear'])).exitCode).toBeNull();
-    expect(getPrimedCredentials('default')).toBeNull();
+    if (command === 'migrate') expect(() => getPrimedCredentials('default')).toThrow(/keychain/i);
+    else expect(getPrimedCredentials('default')).toBeNull();
   });
 
   it('recovers an interrupted native revision after restart without re-enabling an old file account', async () => {
@@ -709,7 +716,7 @@ describe('authentication cache lifecycle', () => {
     expect(loadConfig().token).toBe('native-token');
   });
 
-  it('publishes a new revision even when a stale inventory cannot be removed', async () => {
+  it('keeps a committed change pending when a stale inventory cannot be removed', async () => {
     browserLoginMock.mockResolvedValue({ token: 'new-token', secret: 'new-secret' });
     verifyCredsMock.mockResolvedValue({ ok: true });
     const unlink = fs.unlinkSync;
@@ -724,9 +731,9 @@ describe('authentication cache lifecycle', () => {
         state: 'saved_unsynced', message: expect.stringMatching(/Credentials saved.*cache clear/i),
       });
       resetListCache();
-      expect(loadCache()).toBeNull();
-      expect(getCachedStatus('OLD', 60_000)).toBeNull();
-      expect(getPrimedCredentials('default')).toBeNull();
+      expect(() => loadCache()).toThrow(/incomplete/);
+      expect(() => getCachedStatus('OLD', 60_000)).toThrow(/incomplete/);
+      expect(() => getPrimedCredentials('default')).toThrow(/incomplete/);
     } finally {
       spy.mockRestore();
     }

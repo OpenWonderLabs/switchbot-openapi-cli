@@ -20,7 +20,8 @@ import type { CredentialStore, CredentialBundle } from '../../src/credentials/ke
 function makeMockStore(): CredentialStore & { _entries: Map<string, CredentialBundle> } {
   const entries = new Map<string, CredentialBundle>();
   return {
-    name: 'file',
+    name: 'keychain',
+    async read(profile: string) { return entries.get(profile) ?? { token: null, secret: null }; },
     _entries: entries,
     async get(profile: string) {
       return entries.get(profile) ?? null;
@@ -32,7 +33,7 @@ function makeMockStore(): CredentialStore & { _entries: Map<string, CredentialBu
       entries.delete(profile);
     },
     describe() {
-      return { backend: 'mock', tag: 'file', writable: true };
+      return { backend: 'mock', tag: 'keychain', writable: true };
     },
   };
 }
@@ -45,6 +46,65 @@ function baseCtx(overrides: Partial<InstallContext> = {}): InstallContext {
     ...overrides,
   };
 }
+
+let installHome: string;
+const realRemove = fs.rmSync;
+const realWrite = fs.writeFileSync;
+const realTemporary = fs.mkdtempSync;
+beforeEach(async () => {
+  installHome = fs.mkdtempSync(path.join(os.tmpdir(), 'switchbot-install-fixture-'));
+  for (const key of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'APPDATA', 'LOCALAPPDATA']) vi.stubEnv(key, installHome);
+  vi.stubEnv('SWITCHBOT_TOKEN', '');
+  vi.stubEnv('SWITCHBOT_SECRET', '');
+  vi.spyOn(os, 'homedir').mockReturnValue(installHome);
+  vi.spyOn(os, 'tmpdir').mockReturnValue(installHome);
+  vi.spyOn(await import('../../src/credentials/keychain.js'), 'selectCredentialStore').mockResolvedValue(makeMockStore());
+  // This suite stays isolated even without the outer test launcher or Vitest setup.
+  const guard = (file: unknown) => {
+    if (typeof file !== 'string') throw new Error('Install fixture requires a local path');
+    let parent = path.resolve(file);
+    while (!fs.existsSync(parent)) parent = path.dirname(parent);
+    const actual = path.join(fs.realpathSync.native(parent), path.relative(parent, path.resolve(file)));
+    const relative = path.relative(fs.realpathSync.native(installHome), actual);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Write outside install fixture HOME');
+  };
+  for (const name of ['writeFileSync', 'mkdirSync', 'unlinkSync', 'rmSync', 'rmdirSync', 'chmodSync'] as const) {
+    const original = fs[name] as (...args: unknown[]) => unknown;
+    vi.spyOn(fs, name).mockImplementation(((file: unknown, ...args: unknown[]) => {
+      guard(file);
+      return original(file, ...args);
+    }) as never);
+  }
+  const rename = fs.renameSync;
+  vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { guard(from); guard(to); rename(from, to); });
+  const symlink = fs.symlinkSync;
+  vi.spyOn(fs, 'symlinkSync').mockImplementation((target, file, type) => { guard(file); symlink(target, file, type); });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  realRemove(installHome, { recursive: true, force: true });
+});
+
+it('rejects writes outside its own fixture HOME', () => {
+  expect(() => fs.writeFileSync(path.join(installHome, '..', 'not-an-install-fixture'), 'fixture')).toThrow(/outside install fixture HOME/);
+  expect(os.homedir()).toBe(installHome);
+  expect(process.env.XDG_CACHE_HOME).toBe(installHome);
+  expect(process.env.SWITCHBOT_TOKEN).toBe('');
+  expect(process.env.SWITCHBOT_SECRET).toBe('');
+});
+
+it('rejects a write through a fixture link to an independent temporary sentinel', () => {
+  const outside = realTemporary(path.join(path.dirname(installHome), 'install-sentinel-'));
+  const sentinel = path.join(outside, 'sentinel');
+  realWrite(sentinel, 'unchanged');
+  try {
+    const link = path.join(installHome, 'escape');
+    fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(() => fs.writeFileSync(path.join(link, 'sentinel'), 'changed')).toThrow(/outside install fixture HOME/);
+    expect(fs.readFileSync(sentinel, 'utf8')).toBe('unchanged');
+  } finally { realRemove(outside, { recursive: true, force: true }); }
+});
 
 describe('stepPromptCredentials', () => {
   it('no-ops when credentials are already in context', async () => {
@@ -94,13 +154,10 @@ describe('stepWriteKeychain', () => {
 
   it('undo removes the credentials we stored', async () => {
     const store = makeMockStore();
-    const ctx: InstallContext = baseCtx({
-      credentials: { token: 't', secret: 's' },
-      credentialStore: store,
-      credentialsWereStored: true,
-    });
-    store._entries.set('default', { token: 't', secret: 's' });
+    const ctx = baseCtx({ credentials: { token: 't', secret: 's' } });
+    vi.spyOn(await import('../../src/credentials/keychain.js'), 'selectCredentialStore').mockResolvedValue(store);
     const step = stepWriteKeychain();
+    await step.execute(ctx);
     await step.undo(ctx);
     expect(store._entries.has('default')).toBe(false);
     expect(ctx.credentialsWereStored).toBe(false);

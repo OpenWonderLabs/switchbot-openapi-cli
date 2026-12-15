@@ -23,8 +23,10 @@ import {
   type ScaffoldPolicyResult,
 } from '../commands/policy.js';
 import { promptTokenAndSecret, readCredentialsFile } from '../commands/config.js';
-import { selectCredentialStore, type CredentialStore, type CredentialBundle } from '../credentials/keychain.js';
+import { type CredentialStore, type CredentialBundle } from '../credentials/keychain.js';
 import { registerCodexPluginAuto } from './codex-checks.js';
+import { assertCredentialTarget, captureCredentialTarget, restoreCredentialTarget, saveCredentialTarget, targetUnchanged, type CredentialTarget } from '../credentials/target.js';
+import { commitCredentialChange, CredentialSyncError, CredentialMutationUncertainError } from '../credentials/change.js';
 
 export type AgentName = 'claude-code' | 'cursor' | 'copilot' | 'codex' | 'none';
 
@@ -47,6 +49,9 @@ export interface InstallContext {
   credentialStore?: CredentialStore;
   credentialsWereStored?: boolean;
   previousCredentials?: CredentialBundle | null;
+  credentialTarget?: CredentialTarget;
+  installedTarget?: CredentialTarget;
+  credentialResidue?: boolean;
   policyScaffoldResult?: ScaffoldPolicyResult;
   skillLinkPath?: string;
   skillLinkCreated?: boolean;
@@ -66,6 +71,7 @@ export function stepPromptCredentials(): InstallStep<InstallContext> {
     name: 'prompt-credentials',
     description: 'Collect SwitchBot token + secret (interactive unless --token-file)',
     async execute(ctx) {
+      ctx.credentialTarget ??= await captureCredentialTarget(ctx.profile, true);
       if (ctx.credentials) return; // already provided via API consumer
 
       if (ctx.tokenFile) {
@@ -103,25 +109,34 @@ export function stepWriteKeychain(): InstallStep<InstallContext> {
       if (!ctx.credentials) {
         throw new Error('internal: credentials missing at write-keychain; prompt step must run first');
       }
-      const store = await selectCredentialStore();
-      const previous = await store.get(ctx.profile);
-      ctx.previousCredentials = previous;
-      await store.set(ctx.profile, ctx.credentials);
-      ctx.credentialStore = store;
-      ctx.credentialsWereStored = true;
-    },
-    async undo(ctx) {
-      if (!ctx.credentialsWereStored || !ctx.credentialStore) return;
+      const target = ctx.credentialTarget ??= await captureCredentialTarget(ctx.profile, true);
+      ctx.credentialStore = target.store;
       try {
-        if (ctx.previousCredentials) {
-          await ctx.credentialStore.set(ctx.profile, ctx.previousCredentials);
-        } else {
-          await ctx.credentialStore.delete(ctx.profile);
+        const saved = await saveCredentialTarget(target, ctx.credentials);
+        ctx.credentialsWereStored = true;
+        ctx.installedTarget = { ...saved.result, scope: { ...target.scope, revision: saved.revision } };
+      } catch (error) {
+        if (error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError) {
+          ctx.credentialsWereStored = true;
+          ctx.credentialResidue = true;
         }
-      } finally {
-        ctx.credentialsWereStored = false;
-        ctx.previousCredentials = undefined;
+        throw error;
       }
+    },
+    rollbackOnFailure: ctx => !!ctx.credentialResidue,
+    async undo(ctx) {
+      if (!ctx.credentialsWereStored) return;
+      const original = ctx.credentialTarget;
+      const installed = ctx.installedTarget;
+      if (ctx.credentialResidue || !original || !installed) throw new Error('Install rollback incomplete: credentials may remain in the destination; verify and recover that destination first.');
+      await commitCredentialChange(installed.scope, original.store?.name === 'file' || !original.store ? 'file' : 'keychain',
+        () => restoreCredentialTarget(original, installed.fields), {
+          validate: () => assertCredentialTarget(installed), unchanged: () => targetUnchanged(installed),
+          nativeGuard: original.scope.requireKeychain || original.fields.token !== null || original.fields.secret !== null,
+          owner: { store: original.store?.name ?? 'file', profile: original.profile },
+        });
+      ctx.credentialsWereStored = false;
+      ctx.previousCredentials = undefined;
     },
   };
 }

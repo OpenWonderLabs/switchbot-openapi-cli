@@ -22,9 +22,9 @@ import { exitWithError, isJsonMode, printJson } from '../utils/output.js';
 import { profileArg, stringArg } from '../utils/arg-parsers.js';
 import { getActiveProfile, withRequestContext } from '../lib/request-context.js';
 import { getConfigPath, isDryRun } from '../utils/flags.js';
-import { saveConfig, tryLoadConfig } from '../config.js';
-import { InvalidCredentialFileError, readConfigForUpdate, writeConfigFile } from '../credentials/files.js';
-import { assertCredentialStore, commitCredentialChange, CredentialSyncError, deleteStoredCredentials } from '../credentials/change.js';
+import { tryLoadConfig } from '../config.js';
+import { migrateCredentials, MigrationSourceMissingError } from '../credentials/migrate.js';
+import { CredentialSyncError, CredentialMutationUncertainError, deleteStoredCredentials, recoverNativeCredentialChange } from '../credentials/change.js';
 import {
   CredentialBundle,
   selectCredentialStore,
@@ -32,7 +32,8 @@ import {
 import { browserLogin } from '../auth/browser-login.js';
 import type { ExchangeResult } from '../auth/token-exchange.js';
 import { verifyCredentials } from '../auth/verify.js';
-import { CredentialScopeChangedError, readCredentialScope, type CredentialScope } from '../credentials/scope.js';
+import { readCredentialScope } from '../credentials/scope.js';
+import { captureCredentialTarget, saveCredentialTarget, type CredentialTarget } from '../credentials/target.js';
 import { startLocalScanLogin } from '../auth/local-scan-login.js';
 import { startAgentScan } from '../auth/agent-scan-login.js';
 import { controlBackgroundScan, startBackgroundScan } from '../auth/background-scan-login.js';
@@ -90,31 +91,15 @@ function loginError(error: unknown): never {
   exitWithError({
     code: 1, kind: 'runtime', message: error instanceof Error ? error.message : 'Login failed.',
     ...(error instanceof CredentialSyncError && { extra: { state: 'saved_unsynced' } }),
+    ...(error instanceof CredentialMutationUncertainError && { extra: { state: 'verification_required' } }),
   });
 }
 
-async function loginStore(scope: CredentialScope) {
-  if (scope.explicit) return;
-  const store = await selectCredentialStore();
-  assertCredentialStore(scope, store);
-  return store;
-}
-
-async function saveLoginCredentials(creds: ExchangeResult, scope: CredentialScope, beforeSave?: (backend: string) => void) {
+async function saveLoginCredentials(creds: ExchangeResult, target: CredentialTarget, beginCommit?: () => void) {
   const check = await verifyCredentials(creds);
   if (!check.ok) throw new Error(`Credential verification failed: ${check.reason}`);
-  const store = await loginStore(scope);
-  const backend = store?.name ?? 'file';
-  const { revision } = await commitCredentialChange(scope, backend === 'file' ? 'file' : 'keychain', async () => {
-    try {
-      if (store) await store.set(activeProfile(), creds);
-      else saveConfig(creds.token, creds.secret, creds.accountName ? { accountName: creds.accountName } : undefined);
-    } catch (error) {
-      if (error instanceof InvalidCredentialFileError) throw error;
-      throw new Error('Failed to save credentials.');
-    }
-  }, () => beforeSave?.(backend));
-  return { backend, revision };
+  const { revision } = await saveCredentialTarget(target, creds, beginCommit);
+  return { backend: target.store?.name ?? 'file', revision };
 }
 
 async function scanLoginOptions(): Promise<TerminalLoginTarget> {
@@ -123,25 +108,12 @@ async function scanLoginOptions(): Promise<TerminalLoginTarget> {
     throw new Error('Remove SWITCHBOT_TOKEN and SWITCHBOT_SECRET before QR login; they override the selected profile.');
   }
   const profile = activeProfile();
-  const scope = readCredentialScope();
-  const store = await loginStore(scope);
-  const backend = store?.name ?? 'file';
-  // The priming cache is a snapshot. Check the actual file again under the
-  // writer lock, including for a profile using the fallback file backend.
-  const file = backend === 'file' ? readConfigForUpdate(scope.file) : undefined;
-  const replacing = file
-    ? !!(file.token || file.secret)
-    : scope.requireKeychain || !!tryLoadConfig() || !!(await store?.get(profile));
+  const target = await captureCredentialTarget(profile);
+  const { scope, fields } = target;
+  const replacing = fields.token !== null || fields.secret !== null || scope.requireKeychain || !!tryLoadConfig();
   return {
     profile, replacing, configPath: scope.explicit ? scope.sourceFile : undefined,
-    save: (credentials, beginCommit) => withRequestContext({ profile }, () => saveLoginCredentials(credentials, scope, selected => {
-      if (backend !== selected) throw new CredentialScopeChangedError();
-      if (file) {
-        const current = readConfigForUpdate(scope.file);
-        if (current.token !== file.token || current.secret !== file.secret) throw new CredentialScopeChangedError();
-      }
-      beginCommit();
-    })),
+    save: (credentials, beginCommit) => withRequestContext({ profile }, () => saveLoginCredentials(credentials, target, beginCommit)),
     isCurrent(revision) {
       const current = readCredentialScope(profile);
       return current.key === scope.key && current.file === scope.file && current.revision === revision;
@@ -232,22 +204,6 @@ function readStdinFile(filePath: string): CredentialBundle {
     });
   }
   return { token, secret };
-}
-
-type MigrationSourceCleanup = 'kept' | 'deleted' | 'scrubbed';
-
-function cleanupMigratedSourceFile(sourceFile: string, parsed: Record<string, unknown>): MigrationSourceCleanup {
-  const next = { ...parsed };
-  delete next.token;
-  delete next.secret;
-
-  if (Object.keys(next).length === 0) {
-    fs.unlinkSync(sourceFile);
-    return 'deleted';
-  }
-
-  writeConfigFile(sourceFile, next);
-  return 'scrubbed';
 }
 
 interface QrOptions {
@@ -342,6 +298,7 @@ After the user signs in, check --status and ask before --confirm. Use the same d
           ? await runInteractiveQrLogin(program)
           : await runBrowserScanLogin(interactive);
         if (result.state === 'saved_unsynced') throw new CredentialSyncError();
+        if (result.state === 'verification_required') throw new CredentialMutationUncertainError();
         if (result.state !== 'connected') throw new Error(result.message);
         if (isJsonMode()) printJson(result);
         else if (result.target === 'config') console.log('SwitchBot is connected. Credentials saved to the specified --config file.');
@@ -353,7 +310,7 @@ After the user signs in, check --status and ask before --confirm. Use the same d
 
   const keychain = auth
     .command('keychain')
-    .description('OS keychain backend (describe/get/set/delete/migrate)');
+    .description('OS keychain backend (describe/get/set/delete/migrate/recover)');
 
   keychain
     .command('describe')
@@ -420,6 +377,10 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         });
       }
 
+      let target: CredentialTarget;
+      try { target = await captureCredentialTarget(profile, true, store); }
+      catch (error) { loginError(error); }
+
       let bundle: CredentialBundle;
       if (options.stdinFile) {
         bundle = readStdinFile(options.stdinFile);
@@ -443,11 +404,9 @@ After the user signs in, check --status and ask before --confirm. Use the same d
       }
 
       try {
-        const scope = readCredentialScope(profile, true);
-        assertCredentialStore(scope, store);
-        await commitCredentialChange(scope, store.name === 'file' ? 'file' : 'keychain', () => store.set(profile, bundle));
+        await saveCredentialTarget(target!, bundle);
       } catch (err) {
-        if (err instanceof CredentialSyncError) loginError(err);
+        if (err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError) loginError(err);
         exitWithError({
           code: 1,
           kind: 'runtime',
@@ -486,6 +445,7 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         await deleteStoredCredentials(readCredentialScope(profile, true), store, profile);
       } catch (err) {
         if (err instanceof CredentialSyncError) exitWithError({ code: 1, kind: 'runtime', message: err.message, extra: { state: 'deleted_unsynced' } });
+        if (err instanceof CredentialMutationUncertainError) loginError(err);
         exitWithError({
           code: 1,
           kind: 'runtime',
@@ -498,6 +458,20 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         return;
       }
       console.log(`Deleted credentials for profile "${profile}" in backend "${store.name}".`);
+    });
+
+  keychain
+    .command('recover')
+    .description('Verify a pending native credential change before publishing its revision')
+    .action(async () => {
+      const profile = activeProfile();
+      let recovered: boolean;
+      try {
+        const store = await selectCredentialStore();
+        recovered = await recoverNativeCredentialChange(profile, store, async credentials => (await verifyCredentials(credentials)).ok);
+      } catch (error) { loginError(error); }
+      if (isJsonMode()) printJson({ profile, recovered: recovered! });
+      else console.log(recovered! ? 'Credential state verified and synchronized. Restart affected clients.' : 'No native credential change needs recovery.');
     });
 
   keychain
@@ -516,63 +490,22 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         });
       }
 
-      const scope = readCredentialScope(profile, true);
-      const sourceFile = scope.file;
-
-      if (!fs.existsSync(sourceFile)) {
-        exitWithError({
-          code: 2,
-          kind: 'usage',
-          message: `source file not found: ${sourceFile}`,
-          hint: 'Run "switchbot config set-token" first or use "switchbot auth keychain set" directly.',
-        });
-      }
-
-      let parsed: Record<string, unknown>;
+      let sourceFile: string;
+      let cleanup: 'kept' | 'deleted' | 'scrubbed';
+      let cleanupFailed = false;
       try {
-        const raw = JSON.parse(fs.readFileSync(sourceFile, 'utf-8'));
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-          throw new Error('expected a JSON object');
-        }
-        parsed = raw as Record<string, unknown>;
+        const result = await migrateCredentials(profile, store, !!options.deleteFile);
+        sourceFile = result.sourceFile;
+        cleanup = result.cleanup;
+        cleanupFailed = result.cleanupFailed;
       } catch (err) {
-        exitWithError({
-          code: 1,
-          kind: 'runtime',
-          message: `failed to parse ${sourceFile}: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        if (err instanceof CredentialSyncError || err instanceof CredentialMutationUncertainError) loginError(err);
+        if (err instanceof MigrationSourceMissingError) exitWithError({ code: 2, kind: 'usage', message: err.message });
+        exitWithError({ code: 1, kind: 'runtime', message: err instanceof Error ? err.message : 'Credential migration failed.' });
       }
-      const token = typeof parsed!.token === 'string' ? parsed!.token : '';
-      const secret = typeof parsed!.secret === 'string' ? parsed!.secret : '';
-      if (!token || !secret) {
-        exitWithError({
-          code: 1,
-          kind: 'runtime',
-          message: `source file missing token or secret: ${sourceFile}`,
-        });
-      }
-
-      let cleanup: MigrationSourceCleanup;
-      try {
-        assertCredentialStore(scope, store);
-        const { result } = await commitCredentialChange(scope, store.name === 'file' ? 'file' : 'keychain', async (): Promise<MigrationSourceCleanup> => {
-          await store.set(profile, { token, secret });
-          if (!options.deleteFile) return 'kept';
-          try {
-            return cleanupMigratedSourceFile(sourceFile, parsed);
-          } catch (err) {
-            console.error(`warning: could not remove ${sourceFile}: ${err instanceof Error ? err.message : String(err)}`);
-            return 'kept';
-          }
-        });
-        cleanup = result;
-      } catch (err) {
-        if (err instanceof CredentialSyncError) loginError(err);
-        exitWithError({
-          code: 1,
-          kind: 'runtime',
-          message: `keychain write failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
+      if (cleanupFailed) {
+        exitWithError({ code: 1, kind: 'runtime', message: 'Credentials migrated, but the source changed or could not be cleaned; cleanup was not completed. Verify the source before retrying cleanup.',
+          extra: { migrated: true, sourceDeleted: false, sourceScrubbed: false } });
       }
       if (isJsonMode()) {
         printJson({
@@ -608,10 +541,11 @@ After the user signs in, check --status and ask before --confirm. Use the same d
     .action(async (options: { open: boolean; timeout: string }) => {
       const profile = activeProfile();
       const timeoutMs = Math.max(10, parseInt(options.timeout, 10) || 120) * 1000;
-      const scope = readCredentialScope();
+      let target: CredentialTarget;
 
       let creds: ExchangeResult;
       try {
+        target = await captureCredentialTarget(profile);
         creds = await browserLogin({
           noOpen: !options.open,
           timeoutMs,
@@ -629,14 +563,15 @@ After the user signs in, check --status and ask before --confirm. Use the same d
       (isJsonMode() ? console.error : console.log)('Verifying credentials…');
       let backendName: string;
       try {
-        backendName = (await saveLoginCredentials(creds, scope)).backend;
+        backendName = (await saveLoginCredentials(creds, target!)).backend;
       } catch (err) {
         loginError(err);
       }
 
       if (isJsonMode()) {
         printJson({
-          ...(getConfigPath() ? { target: 'config' } : { profile }),
+          profile,
+          ...(getConfigPath() && { target: 'config' }),
           backend: backendName,
           loggedIn: true,
           verified: true,

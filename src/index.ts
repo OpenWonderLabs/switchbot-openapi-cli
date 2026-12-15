@@ -4,7 +4,8 @@ import { emitJsonError, exitWithError, isJsonMode, printJson, UsageError } from 
 import { commandToJson, resolveTargetCommand } from './utils/help-json.js';
 import { buildProgram } from './program-builder.js';
 import { KeychainCredentialsUnavailableError, primeCredentials } from './credentials/prime.js';
-import { CredentialChangePendingError, CredentialScopeChangedError } from './credentials/scope.js';
+import { CredentialChangePendingError, CredentialScopeChangedError, CredentialStateError, readCredentialScope } from './credentials/scope.js';
+import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile } from './lib/request-context.js';
 
 // Early initialization: check for --no-color flag or NO_COLOR env var and disable chalk.
@@ -20,7 +21,9 @@ const program = buildProgram();
 program.hook('preAction', async (_, command) => {
   // Repair must be able to run even if reading the revision itself fails.
   if (command.parent?.name() === 'cache' && command.name() === 'clear') return;
+  if (command.parent?.name() === 'keychain' && command.name() === 'recover') return;
   try {
+    if (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) readCredentialScope();
     await primeCredentials(getActiveProfile() ?? 'default');
   } catch (error) {
     if (!(error instanceof KeychainCredentialsUnavailableError || error instanceof CredentialChangePendingError)) throw error;
@@ -99,7 +102,7 @@ try {
   await program.parseAsync();
 } catch (err) {
   if (err instanceof UsageError) exitWithError(err.message);
-  if (err instanceof CredentialChangePendingError || err instanceof CredentialScopeChangedError ||
+  if (err instanceof CredentialStateError || err instanceof CredentialScopeChangedError ||
       err instanceof KeychainCredentialsUnavailableError) {
     exitWithError({ code: 1, kind: 'runtime', message: err.message });
   }

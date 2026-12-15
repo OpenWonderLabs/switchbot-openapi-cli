@@ -14,6 +14,7 @@ import {
 import { DeviceHistoryStore } from '../../src/mcp/device-history.js';
 import { EventSubscriptionManager } from '../../src/mcp/events-subscription.js';
 import { SwitchBotMqttClient } from '../../src/mqtt/client.js';
+import { deleteStoredCredentials, recoverCredentialChange } from '../../src/credentials/change.js';
 
 // Replace the network boundaries, not the manager, MQTT lifecycle or revision files.
 const mqtt = vi.hoisted(() => ({ connect: vi.fn() }));
@@ -101,6 +102,31 @@ function withClient(profile: string, run: (client: Client) => Promise<void>) {
 }
 
 describe('MCP event account isolation', () => {
+  it('retires old MQTT history and subscribers after a partial native deletion', async () => {
+    await manager.initialize('test-token', 'test-secret');
+    const subscriber = vi.fn();
+    manager.subscribe('watch', subscriber);
+    broker.send('ON');
+    let fields: { token: string | null; secret: string | null } = { token: 'fixture-token', secret: 'fixture-secret' };
+    const store = {
+      name: 'keychain' as const,
+      read: async () => ({ ...fields }), get: async () => null, set: vi.fn(),
+      delete: async () => { fields.token = null; throw new Error('second field failed'); },
+      describe: () => ({ backend: 'Fixture', tag: 'keychain' as const, writable: true }),
+    };
+    await expect(deleteStoredCredentials(readCredentialScope('alpha'), store, 'alpha')).rejects.toThrow(/verification/);
+    broker.send('OFF');
+    expect(broker.end).toHaveBeenCalledOnce();
+    expect(subscriber).toHaveBeenCalledOnce();
+    expect(manager.getSubscriberCount()).toBe(0);
+    expect(manager.getRecentEvents()).toEqual([]);
+    await withRequestContext({ profile: 'alpha' }, async () => {
+      expect(() => recoverCredentialChange()).toThrow(/verification/);
+    });
+    broker.ready();
+    broker.send('LATE');
+    expect(subscriber).toHaveBeenCalledOnce();
+  });
   it('isolates concurrent profiles without stopping the startup subscription', async () => {
     await manager.initialize('test-token', 'test-secret');
     await Promise.all([

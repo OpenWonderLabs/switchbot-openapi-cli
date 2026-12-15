@@ -62,9 +62,16 @@ export function credentialDestination(profile = getActiveProfile() ?? 'default',
   return { key: cacheDir, cacheDir, stateDir, file, sourceFile, explicit: !!override };
 }
 
-export class CredentialChangePendingError extends Error {
+export class CredentialStateError extends Error {
+  constructor(message = 'Cannot read credential synchronization state. Check directory permissions before continuing.') {
+    super(message);
+    this.name = 'CredentialStateError';
+  }
+}
+
+export class CredentialChangePendingError extends CredentialStateError {
   constructor() {
-    super('Another credential change is in progress. If it was interrupted, stop other SwitchBot processes, run switchbot cache clear with the same destination, then verify the account.');
+    super('Another credential change is in progress or incomplete. Stop other SwitchBot processes and verify the same credential destination before recovery; cache clear can finish only a committed change.');
   }
 }
 
@@ -73,18 +80,35 @@ export function readCredentialRevision(stateDir: string): string {
   try {
     revision = fs.readFileSync(path.join(stateDir, REVISION_FILE), 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Cannot read the credential revision. Check directory permissions.');
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new CredentialStateError('Cannot read the credential revision. Check directory permissions.');
   }
   if (hasPendingRevision(stateDir)) throw new CredentialChangePendingError();
   return revision;
 }
 
-export function hasPendingRevision(stateDir: string): boolean {
+type PendingRevision = { revision: string; state: 'verification_required' | 'committed'; store?: string; profile?: string };
+const revisionPattern = /^(keychain:)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+export function readPendingRevision(stateDir: string): PendingRevision | undefined {
   try {
-    return !!fs.lstatSync(path.join(stateDir, PENDING_FILE), { throwIfNoEntry: false });
+    const file = path.join(stateDir, PENDING_FILE);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isFile()) throw new Error();
+    const raw = fs.readFileSync(file, 'utf8');
+    // Older writers did not record whether the store finished. Never guess.
+    const pending = revisionPattern.test(raw)
+      ? { revision: raw, state: 'verification_required' }
+      : JSON.parse(raw);
+    if (!revisionPattern.test(pending?.revision) || !['verification_required', 'committed'].includes(pending?.state)) throw new Error();
+    return pending;
   } catch {
-    throw new Error('Cannot check credential synchronization. Check directory permissions.');
+    throw new CredentialStateError('Invalid or unreadable pending credential revision. Verify the account and permissions before continuing.');
   }
+}
+
+export function hasPendingRevision(stateDir: string): boolean {
+  return !!readPendingRevision(stateDir);
 }
 
 /** A linked profile has two independent sources: the original native store
@@ -119,19 +143,29 @@ export function assertCredentialScope(expected: CredentialScope, profile = getAc
   }
 }
 
-/** Stage the non-secret revision before a store can change, so readers fail closed until publication. */
-export function stageCredentialRevision(stateDir: string, requireKeychain: boolean): string {
-  const id = randomUUID();
-  const revision = requireKeychain ? `keychain:${id}` : id;
-  const temporary = path.join(stateDir, `${PENDING_FILE}.${id}.tmp`);
+/** Only non-secret state is persisted. An interrupted store write requires verification. */
+function writePendingRevision(stateDir: string, pending: PendingRevision): void {
+  const temporary = path.join(stateDir, `${PENDING_FILE}.${randomUUID()}.tmp`);
   try {
-    fs.writeFileSync(temporary, revision, { mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(temporary, JSON.stringify(pending), { mode: 0o600, flag: 'wx' });
     fs.renameSync(temporary, path.join(stateDir, PENDING_FILE));
   } catch {
-    fs.rmSync(temporary, { force: true });
-    throw new Error('Cannot prepare credential synchronization. Check directory permissions.');
+    try { fs.rmSync(temporary, { force: true }); } catch { /* keep the original failure */ }
+    throw new CredentialStateError('Cannot prepare credential synchronization. Check directory permissions.');
   }
+}
+
+export function stageCredentialRevision(stateDir: string, requireKeychain: boolean, owner: { store?: string; profile?: string } = {}): string {
+  const id = randomUUID();
+  const revision = requireKeychain ? `keychain:${id}` : id;
+  writePendingRevision(stateDir, { ...owner, revision, state: 'verification_required' });
   return revision;
+}
+
+export function markCredentialCommitted(stateDir: string): void {
+  const pending = readPendingRevision(stateDir);
+  if (!pending) throw new CredentialStateError();
+  writePendingRevision(stateDir, { ...pending, state: 'committed' });
 }
 
 export function discardPendingRevision(stateDir: string): void {
@@ -139,19 +173,16 @@ export function discardPendingRevision(stateDir: string): void {
 }
 
 export function publishPendingRevision(stateDir: string): string {
-  const pending = path.join(stateDir, PENDING_FILE);
+  const pending = readPendingRevision(stateDir);
+  if (!pending || pending.state !== 'committed') throw new CredentialChangePendingError();
+  const temporary = path.join(stateDir, `${REVISION_FILE}.${randomUUID()}.tmp`);
   try {
-    if (!fs.lstatSync(pending).isFile() ||
-        !/^(keychain:)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(fs.readFileSync(pending, 'utf8'))) {
-      throw new Error('Invalid revision');
-    }
+    fs.writeFileSync(temporary, pending.revision, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temporary, path.join(stateDir, REVISION_FILE));
+    discardPendingRevision(stateDir);
   } catch {
-    throw new Error('Invalid or unreadable pending credential revision. Check the account and permissions before continuing.');
-  }
-  try {
-    fs.renameSync(pending, path.join(stateDir, REVISION_FILE));
-  } catch {
-    throw new Error('Cannot publish the credential revision. Check directory permissions and retry cache clear.');
+    try { fs.rmSync(temporary, { force: true }); } catch { /* preserve pending */ }
+    throw new CredentialStateError('Cannot publish the credential revision. Check directory permissions and retry cache clear.');
   }
   return readCredentialRevision(stateDir);
 }
@@ -161,6 +192,7 @@ export function publishCredentialRevision(scope: CredentialScope, requireKeychai
   const dir = requireKeychain && !scope.explicit ? scope.cacheDir : scope.stateDir;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   stageCredentialRevision(dir, requireKeychain);
+  markCredentialCommitted(dir);
   publishPendingRevision(dir);
   return destinationRevision(scope);
 }

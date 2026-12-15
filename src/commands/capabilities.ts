@@ -150,6 +150,7 @@ export const COMMAND_META: Record<string, CommandMeta> = {
   'auth keychain set': DESTRUCTIVE_LOCAL,
   'auth keychain delete': DESTRUCTIVE_LOCAL,
   'auth keychain migrate': DESTRUCTIVE_LOCAL,
+  'auth keychain recover': DESTRUCTIVE_LOCAL,
   'auth login': DESTRUCTIVE_LOCAL,
   'auth qr': DESTRUCTIVE_LOCAL,
   'cache show': READ_LOCAL,

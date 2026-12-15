@@ -19,6 +19,7 @@ const boundaries = `
   import fs, { writeFileSync } from 'node:fs';
   import { syncBuiltinESMExports } from 'node:module';
   const mode = process.env.QR_TEST_MODE;
+  writeFileSync(process.env.HOME + '/fixture-platform', process.platform);
   if (mode === 'legacy-service') process.env.SWITCHBOT_SCAN_SERVICE_ID = 'ifttt';
   else delete process.env.SWITCHBOT_SCAN_SERVICE_ID;
   if (mode === 'sync-error') {
@@ -47,39 +48,75 @@ const boundaries = `
     }
     return listen.call(this, port, ...args);
   };
-  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  // Keep process.platform real: mock the browser and native helper boundaries
+  // independently. These filenames are valid on Windows as well as POSIX.
+  delete process.env.WSL_DISTRO_NAME;
   const spawn = cp.spawn;
-  cp.spawn = (command, args, options) => {
-    if (command === 'open') {
-      if (mode === 'open-throw') throw new Error('Cannot launch ' + args.at(-1));
-      if (mode === 'open-error') return spawn(process.env.HOME + '/missing-browser', args, options);
-      if (mode === 'open-exit') return spawn(process.execPath, ['-e', 'process.exit(1)'], options);
-      writeFileSync(process.env.QR_TEST_URL, args[args.length - 1], { mode: 0o600 });
-      return spawn(process.execPath, ['-e', ''], options);
+  const native = ['interrupt-write', 'hold-write', 'keychain', 'partial-native', 'unreadable-native'].includes(mode);
+  const fixture = (code, options, env = {}) => spawn(process.execPath, ['-e', code], {
+    stdio: options?.stdio, detached: options?.detached,
+    env: { ...process.env, ...env },
+  });
+  cp.spawn = (command, args = [], options) => {
+    const encoded = args.includes('-EncodedCommand') ? Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le') : '';
+    const browser = command === 'open' || /xdg-open$/.test(command) || encoded.startsWith('Start ');
+    if (browser) {
+      const url = encoded ? encoded.split('"').find(part => part.startsWith('http')) : args.at(-1);
+      if (mode === 'open-throw') throw new Error('Cannot launch ' + url);
+      if (mode === 'open-error') return spawn(process.env.HOME + '/missing-browser', [], {});
+      if (mode === 'open-exit') return fixture('process.exit(1)', options);
+      writeFileSync(process.env.QR_TEST_URL, url, { mode: 0o600 });
+      return fixture('', options);
     }
-    // Never probe a developer's native store, even on macOS.
-    if (command === 'which' && args[0] === 'security') {
-      return spawn(process.execPath, ['-e', ['interrupt-write', 'hold-write', 'keychain'].includes(mode) ? 'process.stdout.write("security")' : 'process.exit(1)'], options);
+    if ((command === 'which' && ['security', 'secret-tool'].includes(args[0])) || (command === 'where' && args[0] === 'powershell.exe')) {
+      return fixture(native ? 'process.stdout.write("fixture-helper")' : 'process.exit(1)', options);
     }
-    if (command === 'security') {
-      if (mode === 'keychain' && args[0] === 'find-generic-password') {
-        return spawn(process.execPath, ['-e', 'process.stdout.write("saved-keychain-value")'], options);
+    if (command === 'secret-tool' && args[0] === 'search') return fixture('', options);
+    if (command === 'security' || command === 'secret-tool' || encoded.includes('[Win32.CredApi]')) {
+      let action, account, value;
+      if (command === 'security') {
+        action = { 'find-generic-password': 'read', 'add-generic-password': 'write', 'delete-generic-password': 'delete' }[args[0]];
+        account = args[args.indexOf('-a') + 1];
+        value = args[args.indexOf('-w') + 1];
+      } else if (command === 'secret-tool') {
+        action = { lookup: 'read', store: 'write', clear: 'delete' }[args[0]];
+        account = args[args.indexOf('account') + 1];
+      } else {
+        action = encoded.includes('::CredReadW($target') ? 'read' : encoded.includes('::CredWriteW([ref]') ? 'write' : 'delete';
+        account = options.env.SWITCHBOT_CRED_TARGET.replace('com.openclaw.switchbot:', '');
+        value = options.env.SWITCHBOT_CRED_VALUE;
       }
-      if (args[0] === 'add-generic-password') {
-        const account = args[args.indexOf('-a') + 1];
-        if (mode === 'interrupt-write' && account === 'work:token') process.emit('SIGINT');
-        writeFileSync(process.env.HOME + '/' + account, args[args.indexOf('-w') + 1]);
-        if (mode === 'hold-write' && account === 'work:token') {
-          return spawn(process.execPath, ['-e', \`
-            const fs = require("node:fs");
-            const home = process.env.HOME;
-            const ready = () => { if (fs.existsSync(home + "/release")) process.exit(0); };
-            fs.watch(home, ready);
-            ready();
-          \`], options);
+      if (!action || !/^[A-Za-z0-9_-]+:(token|secret)$/.test(account)) throw new Error('Unexpected native fixture call');
+      if (mode === 'interrupt-write' && action === 'write' && account === 'work:token') process.emit('SIGINT');
+      return fixture(\`
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const file = path.join(process.env.HOME, process.env.FIXTURE_ACCOUNT.replace(':', '-'));
+        const action = process.env.FIXTURE_ACTION;
+        if (action === 'read') {
+          if (process.env.QR_TEST_MODE === 'unreadable-native') process.exit(5);
+          const value = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : process.env.QR_TEST_MODE === 'keychain' ? 'saved-keychain-value' : null;
+          if (value === null) process.exit(Number(process.env.FIXTURE_MISS));
+          process.stdout.write(process.env.FIXTURE_BASE64 === 'yes' ? Buffer.from(value).toString('base64') : value);
+        } else if (action === 'delete') fs.rmSync(file, { force: true });
+        else {
+          const save = value => {
+            fs.writeFileSync(file, value);
+            if (process.env.QR_TEST_MODE === 'hold-write' && process.env.FIXTURE_ACCOUNT === 'work:token') {
+              const ready = () => { if (fs.existsSync(path.join(process.env.HOME, 'release'))) process.exit(0); };
+              fs.watch(process.env.HOME, ready); ready();
+            }
+          };
+          if (process.env.FIXTURE_STDIN === 'yes') {
+            let value = ''; process.stdin.on('data', chunk => value += chunk); process.stdin.on('end', () => save(value));
+          } else save(process.env.FIXTURE_VALUE);
         }
-      }
-      return spawn(process.execPath, ['-e', args[0] === 'find-generic-password' ? 'process.exit(44)' : ''], options);
+      \`, options, {
+        FIXTURE_ACTION: action, FIXTURE_ACCOUNT: account, FIXTURE_VALUE: value ?? '',
+        FIXTURE_STDIN: command === 'secret-tool' ? 'yes' : 'no',
+        FIXTURE_BASE64: encoded ? 'yes' : 'no',
+        FIXTURE_MISS: command === 'security' ? '44' : command === 'secret-tool' ? '1' : '2',
+      });
     }
     return spawn(command, args, options);
   };
@@ -306,6 +343,7 @@ describe('trusted agent QR login', () => {
     expect(result.out + result.err).not.toMatch(/fixture-private|fixture-scan|53424f54|53454352|example\.test/);
     expect(result.out + result.err).not.toContain(home);
     expect(existsSync(urlFile)).toBe(false);
+    expect(readFileSync(join(home, 'fixture-platform'), 'utf8')).toBe(process.platform);
     const data = JSON.parse(result.out).data;
     expect(data).toMatchObject({ state: 'waiting_scan', sessionId: expect.any(String), expiresAt: expect.any(String) });
     return data;
@@ -321,6 +359,46 @@ describe('trusted agent QR login', () => {
       return data;
     }, { timeout: 6_000, interval: 150 });
   }
+
+  it('rejects a pending native QR save after install commits the same profile', async () => {
+    const start = await background('keychain', '--profile', 'work');
+    const input = join(home, 'install-input.txt');
+    writeFileSync(input, 'installed-token\ninstalled-secret\n');
+    const install = await cli(['--profile', 'work', '--json', 'install', '--agent', 'none', '--token-file', input, '--skip', 'scaffold-policy,symlink-skill'], 'keychain');
+    expect(install.code, install.out + install.err).toBe(0);
+    await vi.waitFor(async () => {
+      const result = await qr('--profile', 'work', '--status', start.sessionId);
+      expect(JSON.parse(result.out).data.state).toBe('awaiting_confirmation');
+    }, { timeout: 6_000 });
+    const confirm = await qr('--profile', 'work', '--confirm', start.sessionId);
+    expect(confirm.code).toBe(1);
+    expect(JSON.parse(confirm.out).error.state).toBe('failed');
+    expect(readFileSync(join(home, 'work-token'), 'utf8')).toBe('installed-token');
+    expect(readFileSync(join(home, 'work-secret'), 'utf8')).toBe('installed-secret');
+  }, 15_000);
+
+  it('treats one native field as replacement and rejects a changed field on confirmation', async () => {
+    writeFileSync(join(home, 'work-token'), 'partial-token');
+    const start = await background('partial-native', '--profile', 'work');
+    expect(start.replacing).toBe(true);
+    writeFileSync(join(home, 'work-secret'), 'external-secret');
+    await vi.waitFor(async () => {
+      expect(JSON.parse((await qr('--profile', 'work', '--status', start.sessionId)).out).data.state).toBe('awaiting_confirmation');
+    }, { timeout: 6_000 });
+    const confirm = await qr('--profile', 'work', '--confirm', start.sessionId);
+    expect(confirm.code).toBe(1);
+    expect(JSON.parse(confirm.out).error.state).toBe('failed');
+    expect(readFileSync(join(home, 'work-token'), 'utf8')).toBe('partial-token');
+    expect(readFileSync(join(home, 'work-secret'), 'utf8')).toBe('external-secret');
+  }, 12_000);
+
+  it('refuses to start QR authorization when the native destination cannot be read', async () => {
+    const result = await cli(['--profile', 'work', '--json', 'auth', 'qr', '--no-wait'], 'unreadable-native');
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error).toMatchObject({ kind: 'runtime', message: expect.stringMatching(/credential destination/i) });
+    expect(result.out).not.toContain(home);
+    expect(existsSync(join(home, 'work-token'))).toBe(false);
+  });
 
   it('keeps the image private, waits for explicit confirmation, and invalidates a replaced login', async () => {
     const png = join(home, 'sign in.png');
@@ -1221,7 +1299,7 @@ describe('direct SwitchBot scan login', () => {
       expect(await tty.done).toBe(0);
       expect(tty.output()).not.toMatch(/saved-keychain-value|credentials automatically/);
       expect(tty.output()).toContain('connected for profile "default"');
-      expect(readFileSync(join(home, 'default:token'), 'utf8')).toBe('53424f54');
+      expect(readFileSync(join(home, 'default-token'), 'utf8')).toBe('53424f54');
     }, 8_000);
 
     it.each(['before', 'after', 'equals'] as const)('saves only to the explicit --config file without prompting (%s)', async placement => {
@@ -1386,7 +1464,7 @@ describe('direct SwitchBot scan login', () => {
 
     it('prevents a second CLI from changing the same profile between native writes', async () => {
       const tty = terminal('', 'hold-write');
-      const firstToken = join(home, 'work:token');
+      const firstToken = join(home, 'work-token');
       await vi.waitFor(() => expect(existsSync(firstToken)).toBe(true), { timeout: 5_000 });
       const change = (name: string) => cli(['--profile', name, 'config', 'set-token', 'other', 'secret']);
       try {
@@ -1400,7 +1478,7 @@ describe('direct SwitchBot scan login', () => {
       }
       expect(await tty.done).toBe(0);
       expect(readFileSync(firstToken, 'utf8')).toBe('53424f54');
-      expect(readFileSync(join(home, 'work:secret'), 'utf8')).toBe('53454352');
+      expect(readFileSync(join(home, 'work-secret'), 'utf8')).toBe('53454352');
       expect((await change('work')).code).toBe(0);
     }, 14_000);
 
@@ -1425,8 +1503,8 @@ describe('direct SwitchBot scan login', () => {
       expect(await tty.done).toBe(0);
       expect(tty.output()).toContain('connected for profile "work"');
       expect(tty.output()).not.toContain('cancelled');
-      expect(readFileSync(join(home, 'work:token'), 'utf8')).toBe('53424f54');
-      expect(readFileSync(join(home, 'work:secret'), 'utf8')).toBe('53454352');
+      expect(readFileSync(join(home, 'work-token'), 'utf8')).toBe('53424f54');
+      expect(readFileSync(join(home, 'work-secret'), 'utf8')).toBe('53454352');
     }, 10_000);
   });
 });

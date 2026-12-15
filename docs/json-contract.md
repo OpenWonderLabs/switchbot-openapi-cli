@@ -178,3 +178,15 @@ envelope.
    `data.resources.version`, not on the outer envelope version.
 
 Human-readable output and stderr are not versioned machine contracts.
+
+## Credential lifecycle compatibility
+
+The envelope remains `1.2`. Browser login with an explicit `--config` keeps the
+existing `data.profile` field and adds `data.target: "config"`; no file path is
+added to the login success payload. QR status continues to identify its target.
+Credential failures distinguish `saved_unsynced` / `deleted_unsynced` (committed,
+cache synchronization pending) from `verification_required` (storage outcome
+must be verified). Unreadable revision/pending files return a single runtime
+error envelope and exit 1 without native helper output, secret values or stacks.
+Migration cleanup failures return exit 1 with `error.migrated: true` and false
+`sourceDeleted` / `sourceScrubbed`, so consumers can retain the source safely.

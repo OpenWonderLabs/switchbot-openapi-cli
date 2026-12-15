@@ -18,14 +18,18 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (BREAKING)
 
-- `auth login --config <file> --json` now returns `target: "config"` instead of `profile`. Check `target` before reading a profile name. The file path is not returned.
 - Supply `--config` and `--profile` at most once each. Blank targets, command names used as profiles, and filenames reserved for SwitchBot caches or credential state are rejected. Move existing credentials out of reserved files before upgrading.
 - Stop older MCP servers and daemons before switching accounts with the new CLI. Upgrade all copies and restart them: older versions cannot detect changes published to the new per-file `--config` cache.
-- `reset` without `--config` now includes the default keychain even with a named `--profile`. Preview with `reset --dry-run` or use `--keep-credentials`. JSON results report individual `devices` and `status` caches (with a profile hash suffix for named caches) instead of removing entire cache and profile directories.
+- `reset` JSON results report individual `devices` and `status` caches (with a profile hash suffix for named caches) instead of removing entire cache and profile directories. Preview with `reset --dry-run` or use `--keep-credentials`. The native deletion set remains the selected and discovered profiles; removing only the default config file preserves its native entry and guard.
 - Removing a native keychain entry no longer reactivates an older account from a backup file. Select that file explicitly with `--config` only if you want to use it.
 
 ### Fixed
 
+- QR, browser and install credential writes share strict field snapshots, destination locks and revision publication. Installation rollback refuses to overwrite a later account or report incomplete synchronization as a complete rollback.
+- Deletion migration rejects linked or shared account files and rechecks source identity and content immediately before cleanup. Unavailable native stores retain the source; successful migration with failed cleanup reports a partial result.
+- Partial or uncertain native changes remain blocked as `verification_required`. `auth keychain recover` verifies the same native profile under its lock; ordinary `cache clear` only completes a committed change after both caches clear. Old clients and MQTT subscriptions stay invalidated.
+- Unreadable credential revisions or pending state produce one redacted runtime JSON error and exit 1. `auth login --config --json` retains `data.profile` and adds `target: "config"`; the envelope remains `1.2`.
+- Windows account lifecycle CI now includes background QR login with the real platform, isolated native/browser helpers and portable fixture filenames. Real keychain smoke remains a separate job step; Linux PTY checks have an explicit platform boundary.
 - MCP device lists now accept missing family names from the cloud without returning `null` for the optional `familyName` string in structured results.
 - MCP stops serving the previous account's live MQTT events after a credential change. Restart the server to subscribe to the new account. Saved history is retained.
 - Direct QR sign-in now requests the same SwitchBot service as the official sign-in page, instead of identifying itself as IFTTT.

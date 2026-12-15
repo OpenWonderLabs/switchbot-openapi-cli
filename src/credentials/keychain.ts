@@ -23,8 +23,9 @@
  *     OS-provided CLI / interpreter, which keeps `npm install` free of
  *     compile steps on CI machines.
  *   - Errors never leak credential material to logs or stderr. On any
- *     subprocess failure backends return `null` (read) or throw a
- *     `KeychainError` without the input token/secret in the message.
+ *     subprocess failure strict field reads throw `CredentialReadError`;
+ *     legacy bundle lookups return `null`. Mutation errors never include
+ *     input token/secret values.
  *   - Service / account namespacing is identical across backends
  *     (`com.openclaw.switchbot` / `<profile>:<field>`) so a user can
  *     move between machines and expect `switchbot auth keychain get`
@@ -38,6 +39,19 @@ export type CredentialField = (typeof CREDENTIAL_FIELDS)[number];
 export interface CredentialBundle {
   token: string;
   secret: string;
+}
+
+/** null means a positively missing field; failures must throw, never look empty. */
+export interface CredentialFields {
+  token: string | null;
+  secret: string | null;
+}
+
+export class CredentialReadError extends Error {
+  constructor() {
+    super('Cannot read the credential destination. Unlock the credential store and check permissions before retrying.');
+    this.name = 'CredentialReadError';
+  }
 }
 
 export type CredentialBackendName = 'keychain' | 'credman' | 'secret-service' | 'file';
@@ -55,10 +69,23 @@ export interface CredentialStoreDescribe {
 
 export interface CredentialStore {
   readonly name: CredentialBackendName;
+  read(profile: string): Promise<CredentialFields>;
   get(profile: string): Promise<CredentialBundle | null>;
-  set(profile: string, creds: CredentialBundle): Promise<void>;
+  set(profile: string, creds: CredentialBundle, previous?: CredentialFields): Promise<void>;
   delete(profile: string): Promise<void>;
   describe(): CredentialStoreDescribe;
+}
+
+export function sameFields(a: CredentialFields, b: CredentialFields): boolean {
+  return a.token === b.token && a.secret === b.secret;
+}
+
+export async function readStoreFields(store: CredentialStore, profile: string): Promise<CredentialFields> {
+  try {
+    const fields = await store.read(profile);
+    if (!fields || !['token', 'secret'].every(key => fields[key as keyof CredentialFields] === null || typeof fields[key as keyof CredentialFields] === 'string')) throw new Error();
+    return { ...fields };
+  } catch { throw new CredentialReadError(); }
 }
 
 /**

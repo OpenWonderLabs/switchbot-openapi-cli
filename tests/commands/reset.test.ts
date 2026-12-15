@@ -32,7 +32,7 @@ beforeEach(() => {
   vi.spyOn(os, 'homedir').mockReturnValue(home);
   process.argv = ['node', 'switchbot'];
   deleteCredentials.mockReset().mockResolvedValue(undefined);
-  selectMock.mockReset().mockResolvedValue({ name: 'keychain', delete: deleteCredentials });
+  selectMock.mockReset().mockResolvedValue({ name: 'keychain', delete: deleteCredentials, read: async () => ({ token: null, secret: null }) });
 });
 
 afterEach(() => {
@@ -79,7 +79,8 @@ describe('reset --yes (skip confirmation)', () => {
     const res = await runCli(registerResetCommand, ['--profile', 'office', 'reset', '--yes']);
     expect(res.exitCode).toBeNull();
     for (const { profile, scope, file, caches } of sessions) {
-      expect(deleteCredentials).toHaveBeenCalledWith(profile);
+      if (profile === 'default') expect(deleteCredentials).not.toHaveBeenCalledWith(profile);
+      else expect(deleteCredentials).toHaveBeenCalledWith(profile);
       expect(fs.existsSync(file)).toBe(false);
       for (const cache of caches) expect(fs.existsSync(cache)).toBe(false);
       expect(() => assertCredentialScope(scope, profile)).toThrow(CredentialScopeChangedError);
@@ -194,18 +195,18 @@ describe('reset --json', () => {
     expect(Array.isArray(data['results'])).toBe(true);
   });
 
-  it('previews the default keychain removal for a named reset and reports the individual cache results', async () => {
+  it('previews default file-only cleanup for a named reset and reports the individual cache results', async () => {
     const root = readCredentialScope().cacheDir;
     write(path.join(root, 'devices.json'));
     const preview = await runCli(registerResetCommand, ['--profile', 'office', 'reset', '--dry-run', '--json']);
     expect(JSON.parse(preview.stdout.join('')).data.wouldDelete).toEqual(expect.arrayContaining([
-      'Credentials (office)', 'Credentials (default)', 'Devices list cache', 'Status cache',
+      'Credentials (office)', 'Config file (config.json)', 'Devices list cache', 'Status cache',
     ]));
     expect(deleteCredentials).not.toHaveBeenCalled();
     const result = await runCli(registerResetCommand, ['--profile', 'office', 'reset', '--yes', '--json']);
     expect(result.exitCode).toBeNull();
     expect(JSON.parse(result.stdout.join('')).data.results).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: 'creds:default', status: 'removed' }),
+      expect.objectContaining({ key: 'creds:office', status: 'removed' }),
       expect.objectContaining({ key: 'devices', status: 'removed' }),
       expect.objectContaining({ key: 'status', status: 'absent' }),
     ]));

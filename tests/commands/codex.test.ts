@@ -40,7 +40,10 @@ vi.mock('../../src/auth/terminal-scan-login.js', () => ({ runTerminalScanLogin: 
 const readStore = vi.hoisted(() => vi.fn());
 vi.mock('../../src/credentials/keychain.js', async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
-  selectCredentialStore: async () => ({ name: 'keychain', get: readStore }),
+  selectCredentialStore: async () => ({
+    name: 'keychain', get: readStore,
+    read: async (profile: string) => await readStore(profile) ?? { token: null, secret: null },
+  }),
 }));
 
 const tryLoadConfigMock = vi.hoisted(() => vi.fn());
@@ -278,7 +281,7 @@ describe('Codex QR authentication', () => {
     tryLoadConfigMock.mockImplementation(() => { throw new CredentialChangePendingError(); });
     const { exitCode, stdout } = await run('repair');
     expect(exitCode).toBe(1);
-    expect(stdout.join(' ')).toContain('switchbot cache clear');
+    expect(stdout.join(' ')).toContain('verify the same credential destination');
     expect(terminalLogin).not.toHaveBeenCalled();
   });
 

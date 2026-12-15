@@ -1,10 +1,10 @@
 import { createScanChallenge, pollScanChallenge, redeemScanChallenge } from './scan-exchange.js';
 import type { ExchangeResult } from './token-exchange.js';
-import { CredentialSyncError } from '../credentials/change.js';
+import { CredentialSyncError, CredentialMutationUncertainError } from '../credentials/change.js';
 
 type State = 'waiting_scan' | 'waiting_app' | 'awaiting_confirmation' | 'connecting' |
-  'connected' | 'saved_unsynced' | 'changed' | 'expired' | 'cancelled' | 'failed';
-type TerminalState = Extract<State, 'connected' | 'saved_unsynced' | 'expired' | 'cancelled' | 'failed'>;
+  'connected' | 'saved_unsynced' | 'verification_required' | 'changed' | 'expired' | 'cancelled' | 'failed';
+type TerminalState = Extract<State, 'connected' | 'saved_unsynced' | 'verification_required' | 'expired' | 'cancelled' | 'failed'>;
 
 export interface LocalScanStatus {
   state: State;
@@ -46,6 +46,7 @@ const MESSAGES: Record<State, string> = {
   connecting: 'Verifying access and saving credentials…',
   connected: 'SwitchBot is connected.',
   saved_unsynced: 'Credentials saved, but account cache synchronization failed.',
+  verification_required: 'Credential change incomplete. Verify the native destination before recovery; do not repeat login.',
   changed: 'Credentials changed after this login. Check the current account before continuing.',
   expired: 'The QR login expired. Start a new login.',
   cancelled: 'SwitchBot login was cancelled.',
@@ -134,6 +135,7 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
       finish('connected');
     } catch (error) {
       if (error instanceof CredentialSyncError) finish('saved_unsynced', error.message);
+      else if (error instanceof CredentialMutationUncertainError) finish('verification_required', error.message);
       else finish('failed', error instanceof Error ? error.message : MESSAGES.failed);
     }
     return done;

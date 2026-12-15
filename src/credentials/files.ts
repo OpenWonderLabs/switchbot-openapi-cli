@@ -38,15 +38,20 @@ const configFields = new Set(['token', 'secret', 'accountName', 'label', 'limits
 
 /** A missing file is a new account. An unreadable or unrelated file is not. */
 export function readConfigForUpdate(file: string): Partial<SwitchBotConfig> {
-  let value: unknown;
   try {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return {};
     if (!stat.isFile()) throw new InvalidCredentialFileError();
-    value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parseConfigForUpdate(fs.readFileSync(file, 'utf8'));
   } catch {
     throw new InvalidCredentialFileError();
   }
+}
+
+/** Validate the exact bytes used for an ownership snapshot. */
+export function parseConfigForUpdate(raw: string): Partial<SwitchBotConfig> {
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { throw new InvalidCredentialFileError(); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InvalidCredentialFileError();
   const keys = Object.keys(value);
   if (keys.length && !keys.some(key => configFields.has(key)) && !(keys.length === 1 && keys[0] === 'description')) {

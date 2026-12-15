@@ -8,6 +8,7 @@ const headings: Record<LocalScanStatus['state'], string> = {
   connecting: 'Connecting…',
   connected: 'Sign-in complete',
   saved_unsynced: 'Credentials saved · Action required',
+  verification_required: 'Credential state requires verification',
   expired: 'Code expired',
   cancelled: 'Sign-in cancelled',
   failed: 'Sign-in failed',

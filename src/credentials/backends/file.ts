@@ -33,6 +33,10 @@ function readJson(file: string): Record<string, unknown> | null {
 export function createFileBackend(): CredentialStore {
   return {
     name: 'file',
+    async read(profile) {
+      const data = readConfigForUpdate(canonicalPath(profileFilePath(profile)));
+      return { token: data.token ?? null, secret: data.secret ?? null };
+    },
     async get(profile: string): Promise<CredentialBundle | null> {
       const data = readJson(profileFilePath(profile));
       if (!data) return null;

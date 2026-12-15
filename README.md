@@ -352,7 +352,7 @@ switchbot auth keychain set/get/delete          # OS keychain management
 ### Switching accounts and caches
 
 Successful `auth login`, `auth qr`, local MCP login, `auth keychain set/delete/migrate`,
-`config set-token`, and credential removal by `reset` or `uninstall --remove-creds`
+`config set-token`, install writes/rollbacks, and credential removal by `reset` or `uninstall --remove-creds`
 invalidate the affected credential scope's device list,
 status, primed credentials, and idempotency results. Other running CLI/MCP
 processes observe the change at their next cache or request boundary. A request
@@ -378,13 +378,32 @@ Concurrent credential updates to the same file are rejected, including when
 one command uses `--profile` and another selects its file with `--config`.
 These selectors keep separate device caches because only the profile can
 read the native keychain. Existing file settings are preserved when changing
-credentials. Back up and repair invalid JSON before trying to save again.
+credentials. QR login, browser login and install snapshot the actual destination
+before waiting, then strictly reread each field under the write lock. A missing
+field differs from a read error; external edits or changed revisions require a
+new explicit operation. Install rollback only restores the version it still owns.
+Back up and repair invalid JSON before trying to save again.
 
 `saved_unsynced` means the credentials were saved but refresh failed.
 Stop affected processes and run a full `switchbot cache clear` with the same
 `--config` or `--profile`. This completes a pending credential refresh,
 including the native keychain requirement. Clearing just `--list` or `--status`
 does not repair it. Restart and verify the account. Do not repeat the login blindly.
+
+`verification_required` means a native write/delete has an uncertain result.
+Keep affected processes stopped and repair a partial pair in the OS store.
+Run `switchbot --profile <name> auth keychain recover` explicitly: under the same
+lock it checks each field, verifies a complete pair against OpenAPI (or confirms
+both fields absent), rereads it, then clears both caches and publishes the revision.
+A partial pair, unreadable store, wrong backend or changed scope remains blocked.
+Ordinary `cache clear` cannot publish this state. Pending state from older writers
+without ownership information requires manual inspection; it is not automatically accepted.
+
+`auth keychain migrate --delete-file` requires a regular, unshared profile source.
+Symlinks and shared targets are refused before native writes. Copy-only migration
+keeps the requested source path in JSON and invalidates only the changed native
+scope. Cleanup rechecks file identity and content; a replaced or unreadable source
+is kept and reported as a partial migration with exit 1.
 
 Direct edits to credential files, environment variables, or an external
 keychain tool do not publish this invalidation. Stop affected long-running
@@ -477,7 +496,7 @@ switchbot auth qr --no-wait --json [--output <new-file.png>]
 switchbot auth qr --status [sessionId]
 switchbot auth qr --confirm <sessionId>
 switchbot auth qr --cancel <sessionId>
-switchbot auth keychain describe/set/get/migrate/delete
+switchbot auth keychain describe/set/get/migrate/delete/recover
 ```
 
 ### `config`
@@ -581,8 +600,9 @@ switchbot completion bash/zsh/fish/powershell
 ```
 
 **Preview with `switchbot reset --dry-run` before using `--yes`.** Without
-`--config`, reset includes the default keychain, the selected profile and
-profiles found on disk. `--profile` does not limit reset to a single account.
+`--config`, reset deletes native entries for the selected profile and profiles
+found on disk, and removes the default config file. The default native entry and
+its guard remain when only that default file is removed. `--profile` does not limit reset to a single account.
 Use `--keep-credentials` to preserve credentials. With `--config`, reset
 targets the selected file and its local data, not the OS keychain.
 
