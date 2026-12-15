@@ -1,0 +1,41 @@
+tests/commands/scan-login.test.ts
+  s_b6da50760aae44::t_fcf4cee355eae9 22-39,74-82,214,224-246,252-254,257,261-266,273,288,293-295,303-310,432-449,517-519
+  s_b6da50760aae44::t_5ae34e22a06876 223,255-256,296-297
+  s_b6da50760aae44::t_13573c0287edbd 1
+tests/helpers/fixture-path.ts
+  s_b6da50760aae44::t_af8fd83f641164 1-19,23-32
+  s_b6da50760aae44::t_ea73b9e60cea16 20-22
+.github/workflows/keychain-matrix.yml
+  s_b6da50760aae44::t_dbad9922f15ff5 118,121,131-132
+scripts/test-isolated.mjs
+  s_b6da50760aae44::t_0ddca0f78e0362 7,30-32
+src/auth/background-scan-login.ts
+  s_b6da50760aae44::t_dbad9922f15ff5 80,103,111,113,116-119,133
+  s_b6da50760aae44::t_5ae34e22a06876 104-110
+tests/credentials/write-safety.test.ts
+  s_b6da50760aae44::t_47b337131417ca 19,319-320,325-327,331,334-358
+tests/install/default-steps.test.ts
+  s_b6da50760aae44::t_41442855b29e78 5-6,56,66,70,75,77,83-85,97-101,103,106-114
+  s_b6da50760aae44::t_5ae34e22a06876 94
+docs/credential-safety-verification.md
+  s_b6da50760aae44::t_bdf8cf368137bf 33-52,107-115,120-122
+  s_b6da50760aae44::t_0ddca0f78e0362 24-26
+tests/build/test-isolation.test.ts
+  s_b6da50760aae44::t_0ddca0f78e0362 11-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2f66e16cbfbd1a4ddf43a0f939d52b491ad33d20",
+  "prompts": {},
+  "sessions": {
+    "s_b6da50760aae44": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278cf-2220-76e2-84ce-786e0b1516cf",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
