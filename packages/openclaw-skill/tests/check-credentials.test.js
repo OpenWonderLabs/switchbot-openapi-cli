@@ -46,18 +46,20 @@ describe('makeCheckCredentials', () => {
     assert.deepEqual(await check(), { ok: true });
   });
 
-  it('rejects missing credentials even when the keychain backend is available', async () => {
+  it('offers only profile login when a legacy CLI reports missing credentials', async () => {
     const exec = async (_cmd, args) => {
       if (args[0] === 'doctor') return { stdout: JSON.stringify({ data: {
         checks: [{ name: 'credentials', status: 'fail', detail: { source: 'none' } }],
       } }) };
-      return { stdout: JSON.stringify({ data: { backend: 'file', available: true, present: false } }) };
+      if (args[1] === 'keychain') return { stdout: JSON.stringify({ data: { backend: 'file', available: true, present: false } }) };
+      return { stdout: JSON.stringify({ data: { subcommands: [{ name: 'login' }] } }) };
     };
     const result = await makeCheckCredentials(exec)();
     assert.equal(result.ok, false);
     assert.equal(result.errorKey, 'auth-not-configured');
-    assert.match(result.message, /switchbot auth qr/);
-    assert.match(result.message, /private terminal/);
+    assert.match(result.message, /Fix:\s+switchbot auth login/);
+    assert.match(result.message, /profiles only/i);
+    assert.doesNotMatch(result.message, /auth qr/);
   });
 
   it('does not infer missing credentials from an unexplained diagnostic failure', async () => {
@@ -71,13 +73,24 @@ describe('makeCheckCredentials', () => {
   });
 
   it('offers QR sign-in on a rejected credential without clearing it', async () => {
-    const exec = async () => {
+    const exec = async (_cmd, args) => {
+      if (args[0] === 'auth') return { stdout: JSON.stringify({ subcommands: [{ name: 'qr' }] }) };
       throw Object.assign(new Error('doctor failed'), { stdout: JSON.stringify({ error: { kind: 'auth' } }) });
     };
     const result = await makeCheckCredentials(exec)();
     assert.equal(result.errorKey, 'credentials-invalid');
     assert.match(result.message, /switchbot auth qr/);
     assert.doesNotMatch(result.message, /auth logout/);
+  });
+
+  it('does not trust a failed help command even when stdout advertises login', async () => {
+    const result = await makeCheckCredentials(async (_cmd, args) => {
+      if (args[0] === 'doctor') return { stdout: JSON.stringify({ error: { kind: 'auth' } }) };
+      throw Object.assign(new Error('private diagnostic'), { stdout: '{"subcommands":[{"name":"login"}]}' });
+    })();
+    assert.equal(result.errorKey, 'credentials-invalid');
+    assert.match(result.message, /Fix:\s+npm install -g @switchbot\/openapi-cli@latest/);
+    assert.doesNotMatch(result.message, /private diagnostic|auth (login|qr)/);
   });
 
   it('classifies an unusable doctor result separately from authentication failure', async () => {

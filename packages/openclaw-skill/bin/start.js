@@ -21,6 +21,15 @@ import { switchbotInvocation } from '../setup/cli-invocation.js';
 
 const cmd = process.argv[2];
 
+if (process.argv.some(arg => /^--(?:profile|config)(?:=|$)/.test(arg))) {
+  process.stderr.write(
+    '[switchbot-channel] This launcher checks the active profile only. ' +
+    'Use the CLI with the same --profile or --config in a private terminal. ' +
+    'Upgrade first if QR support is unknown or unavailable for --config.\n',
+  );
+  process.exit(2);
+}
+
 if (cmd === 'setup') {
   const { runSetup } = await import('./setup-flow.js');
   await runSetup();
