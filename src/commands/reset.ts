@@ -10,7 +10,7 @@ import { credentialProfileName } from '../credentials/files.js';
 import { listProfiles } from '../config.js';
 import { getActiveProfile } from '../lib/request-context.js';
 import { resetListCache, resetStatusCache } from '../devices/cache.js';
-import { assertCredentialStore, commitCredentialChange, CredentialMutationUncertainError, CredentialSyncError } from '../credentials/change.js';
+import { assertCredentialStore, commitCredentialChange, CredentialMutationUncertainError, CredentialSyncError, unlinkCredentialAlias } from '../credentials/change.js';
 import { configCacheDir, profileCacheDir, readCredentialScope, CredentialScopeChangedError } from '../credentials/scope.js';
 import { idempotencyCache } from '../lib/idempotency.js';
 import { resolveDeviceHistoryDir } from '../mcp/device-history.js';
@@ -119,6 +119,9 @@ function planReset(profile: string, configOverride: string | undefined, keepCred
     profiles.set(credentialProfileName(profile), profile);
     for (const discovered of listProfiles()) {
       const name = credentialProfileName(discovered);
+      if (name === 'default' && discovered !== name) {
+        throw new Error('Move the conflicting legacy Windows profile out of profiles before resetting. Use --config to select just one file.');
+      }
       if (!profiles.has(name)) profiles.set(name, discovered);
     }
   }
@@ -206,10 +209,9 @@ With --config, only the selected file and its local data are targeted, not the k
             rejectSymlink(path.dirname(scope.stateDir));
             rejectSymlink(scope.stateDir);
           }
-          const cleared = await commitCredentialChange(scope, 'deleted', () => {
-            // Unlink the requested directory entry, never the target of a symlink.
-            return removeItem(scope.sourceFile);
-          });
+          const cleared = fs.lstatSync(scope.sourceFile, { throwIfNoEntry: false })?.isSymbolicLink()
+            ? unlinkCredentialAlias(scope)
+            : await commitCredentialChange(scope, 'deleted', () => removeItem(scope.sourceFile));
           recordCaches(scope.cacheDir, cleared);
           results.push({ ...target, status: cleared.result });
         } catch (err) {

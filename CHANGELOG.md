@@ -19,7 +19,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed (BREAKING)
 
 - Supply `--config` and `--profile` at most once each. Blank targets, command names used as profiles, and filenames reserved for SwitchBot caches or credential state are rejected. Move existing credentials out of reserved files before upgrading.
-- Windows credential profiles now match Credential Manager without regard to case. Names such as `Work` and `work` share credentials and cache invalidation. Restart older clients before upgrading.
+- Windows credential profiles now match Credential Manager without regard to case. Names such as `Work` and `work` share credentials and cache invalidation. Stop older clients before upgrading. Move any conflicting `profiles/Default.json` before using the alias or resetting accounts.
 - Stop older MCP servers and daemons before switching accounts with the new CLI. Upgrade all copies and restart them: older versions cannot detect changes published to the new per-file `--config` cache.
 - `reset` JSON results report individual `devices` and `status` caches (with a profile hash suffix for named caches) instead of removing entire cache and profile directories. Preview with `reset --dry-run` or use `--keep-credentials`. The native deletion set remains the selected and discovered profiles; removing only the default config file preserves its native entry and guard.
 - Removing a native keychain entry no longer reactivates an older account from a backup file. Select that file explicitly with `--config` only if you want to use it.
@@ -28,6 +28,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - QR, browser and install credential writes share strict field snapshots, destination locks and revision publication. Installation rollback refuses to overwrite a later account or report incomplete synchronization as a complete rollback.
+- Windows upgrades respect earlier keychain-only `Default` sign-ins and unfinished credential changes. Long-running clients also check backups that appear after startup. A conflicting or inaccessible legacy `Default.json` produces a redacted error under `--json`.
+- On Windows, an interrupted file write or an unreadable legacy record with a known owner no longer blocks unrelated profiles.
+- After deleting file credentials or migrating them to the keychain, you can sign in again without losing custom profile fields. Interrupted copies can be recovered when both the source file and the native credentials are gone.
+- Ordinary `--fields` and `--audit-log-path` values such as `auth`, `policy` and `rules` remain valid even though these names are reserved for credential selectors.
 - Deletion migration rejects linked or shared account files and rechecks source identity and content immediately before cleanup. Unavailable native stores retain the source; successful migration with failed cleanup reports a partial result.
 - Missing credentials no longer terminate ordinary MCP sessions. Reset and uninstall identify the required recovery on each affected credential, and partial migrations retain both cleanup and synchronization errors.
 - For `verification_required`, use `config recover` for a file or `auth keychain recover` for a native entry. Use the original `--profile` or `--config`. A full `cache clear` only completes a committed save or deletion after both caches clear.
@@ -42,6 +46,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Login confirmation identifies the actual credential destination. Conflicting options and concurrent writes are rejected. A save followed by a refresh failure reports `saved_unsynced` instead of inviting another login.
 - `--config` isolates caches per file under `.switchbot-cache`, leaving sibling `devices.json` and `status.json` untouched. Selecting the same credential file through another path now shares write protection and invalidation. Resetting or uninstalling credentials invalidates existing logins.
 - File updates preserve metadata, replace credentials with private permissions, and refuse malformed or unrelated JSON. A full `cache clear` can finish an interrupted refresh without another login.
+- Interactive `config set-token` refuses to overwrite a concurrent login. Copying a profile to the keychain keeps unchanged file sessions current. When link cleanup fails, `reset` keeps the link so you can retry.
+- OpenClaw setup and startup recommend a sign-in command supported by the installed CLI, or an upgrade when no suitable command is available.
 - Invalid login options no longer expose private paths in errors. Only a bare Enter accepts the default selection. If the login link fails, the terminal offers a QR alternative for the selected destination.
 
 ## [3.11.1]

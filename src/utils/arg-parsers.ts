@@ -80,19 +80,22 @@ export function stringArg(
   };
 }
 
-export const TOP_LEVEL_COMMANDS = [
+// Preserve the existing missing-value checks for ordinary string options.
+export const AMBIGUOUS_OPTION_VALUES = [
   'config', 'devices', 'scenes', 'webhook', 'completion', 'mcp',
   'quota', 'catalog', 'cache', 'events', 'doctor', 'schema',
   'history', 'plan', 'capabilities', 'agent-bootstrap', 'install', 'uninstall', 'status-sync',
   'health', 'upgrade-check', 'daemon', 'reset', 'codex', 'claude-code', 'gemini', 'mindclip',
 ] as const;
 
+const reservedTargets = new Set([...AMBIGUOUS_OPTION_VALUES, 'policy', 'rules', 'auth']);
+
 // Commander prefixes InvalidArgumentError with the raw argument before writing
 // to stderr. Report credential target errors directly, without the private value.
 function checkTarget(flag: '--profile' | '--config', value: string, previous?: string): void {
   if (previous !== undefined) throw new UsageError(`Specify only one ${flag}.`);
   if (value.startsWith('--')) throw new UsageError(`${flag} requires a value. The next argument looks like another option.`);
-  if (TOP_LEVEL_COMMANDS.some(command => command === value)) {
+  if (reservedTargets.has(value)) {
     throw new UsageError(`${flag} requires a value, not a subcommand name.`);
   }
 }

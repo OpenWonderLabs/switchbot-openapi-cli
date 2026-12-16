@@ -217,6 +217,14 @@ describe('Windows Credential Manager profile aliases', () => {
   beforeEach(() => { Object.defineProperty(process, 'platform', { value: 'win32' }); });
   afterEach(() => { Object.defineProperty(process, 'platform', { value: platform }); });
 
+  function restartReader() {
+    // Rebuild the Windows index without relocating the original recovery scope.
+    __resetPrimedCredentials();
+    vi.mocked(os.homedir).mockReturnValue(path.join(home, 'other-home'));
+    readCredentialScope('default', true);
+    vi.mocked(os.homedir).mockReturnValue(home);
+  }
+
   it.each(['Work', 'DEFAULT'])('retires %s caches, subscriptions and waiting writers when its alias changes', async profile => {
     const alias = profile.toLowerCase();
     const cache = new IdempotencyCache(60_000, 8, readCredentialScope);
@@ -255,14 +263,192 @@ describe('Windows Credential Manager profile aliases', () => {
     expect(readCredentialScope('Work').requireKeychain).toBe(true);
   });
 
-  it('does not unlock an existing mixed-case keychain profile during upgrade', async () => {
+  it.each(['Work', 'work', 'WORK'])('keeps a legacy keychain guard when opening the backup as %s', async profile => {
     const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
     write(profileFilePath('Work'), old);
     boundary.select.mockResolvedValue(createFileBackend());
-    await expect(primeCredentials('Work')).rejects.toThrow(/keychain/i);
-    expect(withRequestContext({ profile: 'Work' }, tryLoadConfig)).toBeNull();
+    await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+    expect(withRequestContext({ profile }, tryLoadConfig)).toBeNull();
+    await expect(captureCredentialTarget(profile)).rejects.toThrow(/keychain/i);
+    process.argv.push('--config', profileFilePath(profile));
+    expect(loadConfig()).toEqual(old);
+  });
+
+  it.each(['Default', 'dEFAult'])('protects the default account after keychain-only sign-in as %s', async spelling => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update(spelling).digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
+    write(profileFilePath('default'), old);
+    write(profileFilePath('personal'), next);
+    boundary.select.mockResolvedValue(createFileBackend());
+    for (const profile of [spelling, 'default', 'DEFAULT']) {
+      await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+      expect(withRequestContext({ profile }, tryLoadConfig)).toBeNull();
+      await expect(captureCredentialTarget(profile)).rejects.toThrow(/keychain/i);
+    }
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+    process.argv.push('--config', profileFilePath('default'));
+    expect(loadConfig()).toEqual(old);
+  });
+
+  it('does not downgrade a named native-only legacy profile to a new file', async () => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
+    boundary.select.mockResolvedValue(createFileBackend());
+    await expect(captureCredentialTarget('Work')).rejects.toThrow(/keychain/i);
+    expect(fs.existsSync(profileFilePath('Work'))).toBe(false);
+  });
+
+  it('protects a backup created via --config after a long-lived reader indexed a legacy guard', async () => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('personal');
+    const file = profileFilePath('work');
+    process.argv.push('--config', file);
+    await saveCredentialTarget(await captureCredentialTarget('default'), old);
+    expect(loadConfig()).toEqual(old);
+    process.argv = ['node', 'switchbot'];
+    for (const profile of ['work', 'WORK', 'Work']) {
+      await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+      expect(withRequestContext({ profile }, tryLoadConfig)).toBeNull();
+      await expect(captureCredentialTarget(profile)).rejects.toThrow(/keychain/i);
+    }
+  });
+
+  it.each(['pending', 'revision'])('isolates unreadable legacy %s state to its known owner', async kind => {
+    write(path.join(home, '.switchbot', 'profiles', 'Work.json'), old);
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    if (kind === 'pending') fs.writeFileSync(path.join(dir, '.credential-pending'), '{truncated');
+    else fs.mkdirSync(path.join(dir, '.credential-revision'));
+    boundary.select.mockResolvedValue(createFileBackend());
+    for (const profile of ['personal', 'default']) write(profileFilePath(profile), next);
+    for (const profile of ['personal', 'default']) {
+      await primeCredentials(profile);
+      expect(withRequestContext({ profile }, loadConfig)).toEqual(next);
+    }
+    for (const profile of ['WORK', 'work', 'Work']) {
+      await expect(primeCredentials(profile)).rejects.toThrow(kind === 'pending' ? /pending/i : /revision/i);
+    }
+  });
+
+  it.each(['create', 'delete'])('keeps an interrupted current file %s local when the file is absent on restart', async operation => {
+    write(profileFilePath('personal'), next);
+    const file = profileFilePath('work');
+    if (operation === 'delete') write(file, old);
+    const scope = readCredentialScope('work');
+    await expect(commitCredentialChange(scope, operation === 'delete' ? 'deleted' : 'file', () => {
+      if (operation === 'delete') fs.unlinkSync(file);
+      throw new Error('interrupted');
+    }, { unchanged: () => false })).rejects.toThrow(/verification/);
+    expect(fs.existsSync(file)).toBe(false);
+    restartReader();
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+    expect(() => readCredentialScope('WORK')).toThrow(/in progress or incomplete/);
+    const recovered = await runCli(registerConfigCommand, ['--profile', 'Work', 'config', 'recover', '--json']);
+    expect(JSON.parse(recovered.stdout[0]).data).toEqual({ recovered: true });
+    expect(readCredentialScope('work').requireKeychain).toBe(false);
+  });
+
+  it('recovers a committed --config deletion only via its original selector without blocking another profile', async () => {
+    write(profileFilePath('personal'), next);
+    const file = profileFilePath('work');
+    write(file, old);
+    process.argv.push('--config', file);
+    const scope = readCredentialScope();
+    const blocked = path.join(scope.cacheDir, 'status.json');
+    fs.mkdirSync(blocked, { recursive: true });
+    await expect(commitCredentialChange(scope, 'deleted', () => fs.unlinkSync(file))).rejects.toThrow(/deleted.*synchronization/i);
+    fs.rmdirSync(blocked);
+    process.argv = ['node', 'switchbot'];
+    restartReader();
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+    const clear = (flags: string[]) => runCli(registerCacheCommand, [...flags, 'cache', 'clear', '--json']);
+    expect((await clear(['--profile', 'work'])).exitCode).toBe(1);
+    expect(() => readCredentialScope('WORK')).toThrow(/in progress or incomplete/);
+    expect(JSON.parse((await clear(['--config', file])).stdout[0]).data.credentialsSynchronized).toBe(true);
+    expect(readCredentialScope('work').requireKeychain).toBe(false);
+  });
+
+  it.each(['verification_required', 'committed'])('blocks a legacy %s native write across spellings without a published revision', async state => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    const marker = path.join(dir, '.credential-pending');
+    const pending = { state, profile: 'Work', store: 'credman', revision: 'keychain:84cae174-daa6-40b8-bbbe-592cf205d382' };
+    write(marker, pending);
+    write(profileFilePath('work'), old);
+    write(profileFilePath('personal'), next);
+    for (const profile of ['Work', 'work', 'WORK']) {
+      await expect(primeCredentials(profile)).rejects.toThrow(/incomplete/i);
+      await expect(captureCredentialTarget(profile)).rejects.toThrow(/incomplete/i);
+    }
+    expect(store.get).not.toHaveBeenCalled();
+    expect(store.set).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(marker, 'utf8'))).toEqual(pending);
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+  });
+
+  it.each(['before', 'after'])('blocks an ownerless pending write for a backup present %s startup', async timing => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    write(path.join(dir, '.credential-pending'), {
+      state: 'verification_required', revision: '84cae174-daa6-40b8-bbbe-592cf205d382',
+    });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'plain-file-revision');
+    if (timing === 'after') readCredentialScope('default');
+    write(profileFilePath('work'), old);
+    await expect(primeCredentials('WORK')).rejects.toThrow(/incomplete/i);
+    expect(store.get).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a new keychain-only entry as an unowned legacy guard on restart', async () => {
+    await saveCredentialTarget(await captureCredentialTarget('CloudOnly'), next);
+    write(profileFilePath('local'), old);
+    const root = path.join(home, '.switchbot');
+    const copy = path.join(home, 'restart');
+    fs.cpSync(root, path.join(copy, '.switchbot'), { recursive: true });
+    vi.mocked(os.homedir).mockReturnValue(copy);
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('local');
+    expect(withRequestContext({ profile: 'local' }, loadConfig)).toEqual(old);
+    await expect(primeCredentials('CLOUDONLY')).rejects.toThrow(/keychain/i);
+  });
+
+  it('keeps a known legacy guard local to the owning Windows profile', async () => {
+    const file = path.join(home, '.switchbot', 'profiles', 'Team.json');
+    write(file, old);
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Team').digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
+    write(profileFilePath('personal'), next);
+    boundary.select.mockResolvedValue(createFileBackend());
+    expect(readCredentialScope('TEAM').requireKeychain).toBe(true);
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+  });
+
+  it('never redirects a legacy Default.json to config.json on upgrade', async () => {
+    const primary = profileFilePath('default');
+    const legacy = path.join(home, '.switchbot', 'profiles', 'Default.json');
+    write(primary, old);
+    write(legacy, next);
+    await expect(captureCredentialTarget('Default')).rejects.toThrow(/--config/);
+    const reset = await runCli(registerResetCommand, ['--profile', 'work', 'reset', '--yes', '--json']);
+    expect(reset.exitCode).toBe(1);
+    expect(store.delete).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(primary, 'utf8'))).toEqual(old);
+    process.argv.push('--config', legacy);
+    expect(loadConfig()).toEqual(next);
   });
 });
 
@@ -615,6 +801,126 @@ describe('credential write ownership regressions', () => {
     expect(readCredentialScope('personal', true)).toEqual(original);
     expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ fixture: 'personal' });
     expect(JSON.parse(fs.readFileSync(other, 'utf8'))).toEqual(old);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['default', 'work'])('copying regular %s leaves file readers and reverse links current', async profile => {
+    const source = profileFilePath(profile);
+    const link = profileFilePath('personal');
+    write(source, old);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(source, link);
+    const asLink = <T>(fn: () => T) => withRequestContext({ profile: 'personal' }, fn);
+    const previous = readCredentialScope(profile);
+    process.argv.push('--config', source);
+    await commitCredentialChange(readCredentialScope(), 'file', () => write(source, next));
+    const before = readCredentialScope();
+    const account = loadMqttAccount()!;
+    const inventory = { deviceList: [{ deviceId: 'A', deviceName: 'Bot' }], infraredRemoteList: [] };
+    updateCacheFromDeviceList(inventory);
+    process.argv = ['node', 'switchbot'];
+    asLink(() => updateCacheFromDeviceList(inventory));
+    const personal = asLink(() => loadMqttAccount()!);
+    const nativeBefore = readCredentialScope(profile);
+    expect(nativeBefore.revision).not.toBe(previous.revision);
+    store.set.mockImplementation(async (_profile, value) => {
+      expect(asLink(personal.isCurrent)).toBe(true);
+      fields = { ...value };
+    });
+    for (let i = 0; i < 2; i++) await migrateCredentials(profile, store, false);
+    expect(fields).toEqual(next);
+    const current = readCredentialScope(profile);
+    expect(current.requireKeychain).toBe(true);
+    expect(current.revision).not.toBe(nativeBefore.revision);
+    expect(asLink(personal.isCurrent)).toBe(true);
+    expect(asLink(loadCache)?.devices.A.name).toBe('Bot');
+    process.argv.push('--config', source);
+    expect(readCredentialScope().revision).toBe(before.revision);
+    expect(account.isCurrent()).toBe(true);
+    expect(loadCache()?.devices.A.name).toBe('Bot');
+    await commitCredentialChange(readCredentialScope(), 'file', () => write(source, old));
+    expect(account.isCurrent()).toBe(false);
+    process.argv = ['node', 'switchbot'];
+    expect(asLink(personal.isCurrent)).toBe(false);
+    expect(readCredentialScope(profile).requireKeychain).toBe(true);
+  });
+
+  it('recovers an interrupted copy after both native fields and the source have disappeared', async () => {
+    const file = profileFilePath('default');
+    write(file, next);
+    store.set.mockImplementation(async () => {
+      fields = { token: null, secret: null };
+      throw new Error('write reply lost');
+    });
+    await expect(migrateCredentials('default', store, false)).rejects.toThrow(/verification/);
+    fs.unlinkSync(file);
+    const recover = () => runCli(registerAuthCommand, ['auth', 'keychain', 'recover', '--json']);
+    expect(JSON.parse((await recover()).stdout[0]).data).toMatchObject({ recovered: true });
+    expect(boundary.verify).not.toHaveBeenCalled();
+    expect(readCredentialScope().requireKeychain).toBe(false);
+    expect(JSON.parse((await recover()).stdout[0]).data).toMatchObject({ recovered: false });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it.each(['delete', 'migrate'])('can sign back in to a credential file with extensions after %s', async operation => {
+    const file = profileFilePath('default');
+    const metadata = { label: 'office', custom: { keep: true } };
+    write(file, { ...old, ...metadata, accountName: 'old-owner' });
+    if (operation === 'delete') {
+      boundary.select.mockResolvedValue(createFileBackend());
+      const result = await runCli(registerAuthCommand, ['auth', 'keychain', 'delete', '--yes', '--json']);
+      expect(JSON.parse(result.stdout[0]).data.deleted).toBe(true);
+    } else {
+      await migrateCredentials('default', store, true);
+      process.argv.push('--config', file);
+    }
+    const scrubbed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(scrubbed).toMatchObject(metadata);
+    expect(scrubbed).not.toHaveProperty('token');
+    expect(scrubbed).not.toHaveProperty('secret');
+    const target = await captureCredentialTarget('default');
+    expect(target.fields).toEqual({ token: null, secret: null });
+    await saveCredentialTarget(target, next);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ...metadata, ...next });
+  });
+
+  it('preserves sign-in eligibility after an install rolls back to scrubbed metadata', async () => {
+    const file = profileFilePath('default');
+    const metadata = { custom: { keep: true } };
+    write(file, { ...old, ...metadata });
+    const backend = createFileBackend();
+    boundary.select.mockResolvedValue(backend);
+    await backend.delete('default');
+    const step = stepWriteKeychain();
+    const ctx = context();
+    await step.execute(ctx);
+    await step.undo(ctx);
+    expect(await backend.get('default')).toBeNull();
+    const result = await runCli(registerConfigCommand, ['config', 'set-token', next.token, next.secret, '--json']);
+    expect(result.exitCode).toBeNull();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ...metadata, ...next });
+  });
+
+  it('keeps the original file revision through recovery of an interrupted copy', async () => {
+    const file = profileFilePath('default');
+    write(file, next);
+    process.argv.push('--config', file);
+    const original = readCredentialScope();
+    process.argv = ['node', 'switchbot'];
+    store.set.mockImplementation(async (_profile, value) => {
+      fields = { ...value };
+      throw new Error('write reply lost');
+    });
+    await expect(migrateCredentials('default', store, false)).rejects.toThrow(/verification/);
+    expect(() => readCredentialScope()).toThrow(/incomplete/);
+    process.argv.push('--config', file);
+    expect(readCredentialScope()).toEqual(original);
+    await expect(commitCredentialChange(readCredentialScope(), 'file', () => write(file, old))).rejects.toThrow(/incomplete/);
+    process.argv = ['node', 'switchbot'];
+    expect(await recoverNativeCredentialChange('default', store, async () => true)).toBe(true);
+    expect(readCredentialScope().requireKeychain).toBe(true);
+    process.argv.push('--config', file);
+    expect(readCredentialScope()).toEqual(original);
+    expect(loadConfig()).toEqual(next);
   });
 
   it('keeps the source when no native backend is available', async () => {

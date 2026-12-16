@@ -279,7 +279,7 @@ HTTP client from the old scope fails closed, including on a 429 retry. An
 already dispatched mutation is not repeated automatically and may have taken
 effect; check its outcome before retrying.
 
-Login and install bind their destination and strict field snapshot before waiting.
+Login, interactive `config set-token` and install snapshot the destination before waiting.
 A target lock covers the reread, revision/path/cancellation checks and write.
 Installation rollback only restores credentials while it still owns their exact
 contents and revision. A later login is retained and reported as rollback residue.
@@ -329,8 +329,16 @@ and unknown-profile lookup failures remain transport errors.
 Implicit and explicit `default` use the same legacy cache paths. Named
 profiles use the full SHA-256 of their name for credential/cache isolation.
 On Windows, credential profile names are case-insensitive: `Work` and `work`
-share a credential destination, lock and cache. Use the original spelling
-when upgrading an existing profile. Other platforms retain case distinctions.
+share a credential destination, lock and cache. Older Windows installations
+may have a protected keychain entry whose original profile spelling is unknown.
+If the owner cannot be determined, automatic fallback to named backup files
+is blocked. Use `--config` only after the user verifies the intended account.
+This also protects `default` if the older CLI saved a keychain entry as
+`Default` without creating a matching file. If an older Windows client left
+an incomplete credential change, stop other clients and finish recovery with
+the original CLI and profile spelling before upgrading. Do not remove the marker.
+Move a conflicting legacy `profiles/Default.json` before using a default alias
+or resetting discovered profiles. Other platforms retain case distinctions.
 Obsolete short-hash inventory/status caches are ignored, not migrated.
 Refresh inventory with `switchbot --profile <name> devices list`.
 `--config` isolates each file's caches under a sibling `.switchbot-cache`

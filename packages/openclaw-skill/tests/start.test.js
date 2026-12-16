@@ -70,7 +70,7 @@ describe('MCP bootstrap', () => {
     await assert.rejects(readFile(installMarker), { code: 'ENOENT' });
   });
 
-  it('offers direct private chat sign-in or a private terminal without starting either on launch', async () => {
+  it('gives setup and MCP users a supported fix without starting sign-in', async () => {
     const binDir = await mkdtemp(join(tmpdir(), 'switchbot-openclaw-auth-'));
     emptyPaths.push(binDir);
     const cliPath = process.platform === 'win32'
@@ -84,35 +84,71 @@ describe('MCP bootstrap', () => {
       "else if (process.argv[2] === 'doctor') {",
       "  console.log(process.env.DOCTOR_RESPONSE);",
       "  process.exitCode = 1;",
+      "} else if (process.argv.slice(2).join(' ') === 'auth --help --json' && process.env.AUTH_HELP) {",
+      "  console.log(process.env.AUTH_HELP);",
       "} else fs.appendFileSync(process.env.TRACE_FILE, process.argv.slice(2).join(' '));",
     ].join('\n'));
     await chmod(cliPath, 0o755);
     if (process.platform === 'win32') await writeFile(join(binDir, 'switchbot.cmd'), '@echo off\r\n');
 
     const trace = join(binDir, 'unexpected-command');
-    for (const [response, reason] of [
-      [{ data: { checks: [{ name: 'credentials', status: 'fail', detail: { source: 'none' } }] } }, /not configured/],
-      [{ error: { kind: 'auth' } }, /rejected/],
+    const missing = { data: { checks: [{ name: 'credentials', status: 'fail', detail: { source: 'none' } }] } };
+    const invalid = { error: { kind: 'auth' } };
+    const diagnostic = { error: { kind: 'runtime', message: 'Incomplete credential change' } };
+    for (const [response, help, fix] of [
+      [missing, JSON.stringify({ data: { subcommands: [{ name: 'login' }, { name: 'qr' }] } }), 'switchbot auth qr'],
+      [invalid, JSON.stringify({ subcommands: [{ name: 'login' }] }), 'switchbot auth login'],
+      [missing, 'private malformed help', 'npm install -g @switchbot/openapi-cli@latest'],
+      [diagnostic, '', 'switchbot doctor --section credentials --json'],
     ]) {
-      const env = { TRACE_FILE: trace, DOCTOR_RESPONSE: JSON.stringify(response) };
+      const env = { TRACE_FILE: trace, DOCTOR_RESPONSE: JSON.stringify(response), AUTH_HELP: help };
       const mcp = await runBootstrap(binDir, env);
       assert.equal(mcp.code, 1);
       assert.equal(mcp.stdout, '');
       const setup = await runBootstrap(binDir, env, ['setup']);
       assert.equal(setup.code, 1);
       for (const advice of [mcp.stderr, setup.stdout]) {
-        assert.match(advice, reason);
-        assert.match(advice, /switchbot auth qr[\s\S]*private terminal/);
-        assert.match(advice, /same --profile or --config/);
-        assert.match(advice, /switchbot auth --help.*switchbot auth login.*profiles only.*private terminal/);
-        assert.match(advice, /[Uu]pgrade.*--config.*QR.*unknown/);
-        assert.match(advice, /private chat.*show the QR and official link directly/);
-        assert.match(advice, /Never.*group.*public/);
-        assert.match(advice, /Confirm before saving/);
-        assert.doesNotMatch(advice, /auth logout|iVBOR|sp\.oauth|127\.0\.0\.1/);
+        assert.equal(advice.match(/Fix:\s*([^\n]+)/)?.[1], fix);
+        assert.doesNotMatch(advice, /auth logout|iVBOR|sp\.oauth|127\.0\.0\.1|private malformed help/);
+        if (response === diagnostic) {
+          assert.match(advice, /diagnostic failed/);
+          assert.doesNotMatch(advice, /auth (qr|login)|npm install/);
+          continue;
+        }
+        assert.match(advice, response === missing ? /not configured/ : /rejected/);
+        assert.match(advice, /private terminal/);
+        if (fix === 'switchbot auth qr') {
+          assert.match(advice, /same --profile or --config/);
+          assert.match(advice, /private chat.*show the QR and official link directly/);
+          assert.match(advice, /Never.*group.*public/);
+          assert.match(advice, /Confirm before saving/);
+          assert.doesNotMatch(advice, /auth login/);
+        } else {
+          assert.doesNotMatch(advice, /auth qr|private chat/);
+          if (fix === 'switchbot auth login') {
+            assert.match(advice, /profiles only/i);
+            assert.match(advice, /--config.*upgrade.*npm install -g @switchbot\/openapi-cli@latest/i);
+          } else {
+            assert.match(advice, /switchbot auth --help/);
+            assert.doesNotMatch(advice, /auth login/);
+          }
+        }
       }
     }
     await assert.rejects(readFile(trace), { code: 'ENOENT' });
+  });
+
+  it('never silently substitutes the active profile for an explicit CLI destination', async () => {
+    const binDir = await mkdtemp(join(tmpdir(), 'switchbot-openclaw-destination-'));
+    emptyPaths.push(binDir);
+    for (const args of [['setup', '--config', 'private.json'], ['--config=private.json'], ['--profile', 'office']]) {
+      const result = await runBootstrap(binDir, {}, args);
+      assert.equal(result.code, 2);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /same --profile or --config.*private terminal/);
+      assert.match(result.stderr, /upgrade.*QR/i);
+      assert.doesNotMatch(result.stderr, /private\.json|office|auth (login|qr)/);
+    }
   });
 
   it('rejects a CLI below 3.9.0 before invoking any MCP bootstrap checks', async () => {

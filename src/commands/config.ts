@@ -10,7 +10,8 @@ import { saveConfig, showConfig, getConfigSummary, listProfiles, readProfileMeta
 import { isJsonMode, printJson, exitWithError } from '../utils/output.js';
 import { commitCredentialChange, CredentialMutationUncertainError, CredentialSyncError, recoverFileCredentialChange } from '../credentials/change.js';
 import { verifyCredentials } from '../auth/verify.js';
-import { readCredentialScope } from '../credentials/scope.js';
+import { CredentialScopeChangedError, readCredentialScope } from '../credentials/scope.js';
+import { InvalidCredentialFileError, parseConfigForUpdate } from '../credentials/files.js';
 import chalk from 'chalk';
 
 function parseEnvFile(file: string): { token?: string; secret?: string } {
@@ -141,6 +142,52 @@ function fileCredentialError(error: unknown): never {
   });
 }
 
+function missingTokenInput(): never {
+  exitWithError({
+    code: 2,
+    kind: 'usage',
+    message: 'Missing token/secret. Run interactively, or use --from-env-file / --from-op, or pass positional arguments (discouraged).',
+  });
+}
+
+function snapshotTokenFile(file: string) {
+  try {
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isFile()) throw new InvalidCredentialFileError();
+    return { stat, bytes: fs.readFileSync(file) };
+  } catch {
+    throw new InvalidCredentialFileError();
+  }
+}
+
+// set-token always targets the file, even when the profile requires a native
+// keychain for reads. Keep this snapshot in memory only, outside the write lock.
+function prepareTokenWrite() {
+  try {
+    const scope = readCredentialScope();
+    const original = snapshotTokenFile(scope.file);
+    if (original) parseConfigForUpdate(original.bytes.toString('utf8'));
+    const unchanged = () => {
+      const current = snapshotTokenFile(scope.file);
+      if (!original || !current) return original === current;
+      return current.stat.dev === original.stat.dev && current.stat.ino === original.stat.ino &&
+        current.stat.ctimeNs === original.stat.ctimeNs && current.bytes.equals(original.bytes);
+    };
+    return {
+      scope,
+      checks: {
+        unchanged,
+        // The lock already checked the selected path and revision. Also catch
+        // external replacements and edits that did not publish a revision.
+        beginCommit() {
+          if (!unchanged()) throw new CredentialScopeChangedError();
+        },
+      },
+    };
+  } catch (error) { fileCredentialError(error); }
+}
+
 export function registerConfigCommand(program: Command): void {
   const config = program
     .command('config')
@@ -213,27 +260,38 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
         console.error('  Prefer: switchbot config set-token (interactive), --from-env-file, or --from-op.');
       }
 
+      if (options.fromEnvFile && !fs.existsSync(options.fromEnvFile)) {
+        exitWithError({
+          code: 2,
+          kind: 'usage',
+          message: `--from-env-file: file not found: ${options.fromEnvFile}`,
+        });
+      }
+      if (options.fromOp && !options.opSecret) {
+        exitWithError({
+          code: 2,
+          kind: 'usage',
+          message: '--from-op requires --op-secret <ref> for the secret reference.',
+        });
+      }
+      const interactive = (!token || !secret) && !options.fromEnvFile && !options.fromOp;
+      if (interactive && !process.stdin.isTTY) missingTokenInput();
+      if (interactive && isJsonMode()) {
+        exitWithError({
+          code: 2,
+          kind: 'usage',
+          message: 'Interactive mode cannot run under --json. Provide token/secret via --from-env-file, --from-op, or positional args.',
+        });
+      }
+
+      const { scope, checks } = prepareTokenWrite();
       if (options.fromEnvFile) {
-        if (!fs.existsSync(options.fromEnvFile)) {
-          exitWithError({
-            code: 2,
-            kind: 'usage',
-            message: `--from-env-file: file not found: ${options.fromEnvFile}`,
-          });
-        }
         const parsed = parseEnvFile(options.fromEnvFile);
         token = token ?? parsed.token;
         secret = secret ?? parsed.secret;
       }
 
-      if (options.fromOp) {
-        if (!options.opSecret) {
-          exitWithError({
-            code: 2,
-            kind: 'usage',
-            message: '--from-op requires --op-secret <ref> for the secret reference.',
-          });
-        }
+      if (options.fromOp && options.opSecret) {
         try {
           token = readFromOp(options.fromOp);
           secret = readFromOp(options.opSecret);
@@ -247,15 +305,7 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
         }
       }
 
-      // No credentials yet and stdin is a TTY → interactive prompt (safest path).
-      if ((!token || !secret) && !options.fromEnvFile && !options.fromOp && process.stdin.isTTY) {
-        if (isJsonMode()) {
-          exitWithError({
-            code: 2,
-            kind: 'usage',
-            message: 'Interactive mode cannot run under --json. Provide token/secret via --from-env-file, --from-op, or positional args.',
-          });
-        }
+      if (interactive) {
         try {
           if (!token) token = (await promptSecret('Token: ')).trim();
           if (!secret) secret = (await promptSecret('Secret: ')).trim();
@@ -265,18 +315,10 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
         }
       }
 
-      if (!token || !secret) {
-        exitWithError({
-          code: 2,
-          kind: 'usage',
-          message: 'Missing token/secret. Run interactively, or use --from-env-file / --from-op, or pass positional arguments (discouraged).',
-        });
-      }
+      if (!token || !secret) missingTokenInput();
 
-      let guarded: boolean;
+      const guarded = scope.requireKeychain;
       try {
-        const scope = readCredentialScope();
-        guarded = scope.requireKeychain;
         await commitCredentialChange(scope, 'file', () => saveConfig(token, secret, {
           label: options.label,
           description: options.description,
@@ -284,7 +326,7 @@ Files are written with mode 0600. Named profiles live under ~/.switchbot/profile
           defaults: options.defaultFlags
             ? { flags: options.defaultFlags.split(',').map(s => s.trim()).filter(Boolean) }
             : undefined,
-        }));
+        }), checks);
       } catch (error) { fileCredentialError(error); }
       const notice = 'This profile still requires the OS keychain. To use the file instead, select it explicitly with --config.';
       if (isJsonMode()) {

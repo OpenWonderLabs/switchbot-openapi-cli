@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { InvalidArgumentError } from 'commander';
-import { intArg, durationArg, stringArg, enumArg, dateArg, weekArg, isLongISOYear } from '../../src/utils/arg-parsers.js';
+import { buildProgram } from '../../src/program-builder.js';
+import { intArg, durationArg, stringArg, profileArg, configArg, enumArg, dateArg, weekArg, isLongISOYear } from '../../src/utils/arg-parsers.js';
 
 describe('intArg', () => {
   const parse = intArg('--max');
@@ -101,6 +102,28 @@ describe('stringArg', () => {
     expect(() => parseWithDisallow('devices')).toThrow(/subcommand name/);
     expect(() => parseWithDisallow('scenes')).toThrow(/subcommand name/);
     expect(parseWithDisallow('home')).toBe('home');
+  });
+});
+
+describe('credential targets', () => {
+  const commands = buildProgram().commands.flatMap(command => [command.name(), ...command.aliases()]);
+
+  it.each(commands)('rejects the root command %s as a profile or config value', name => {
+    expect(() => profileArg(name)).toThrow(/--profile requires a value, not a subcommand name/);
+    expect(() => configArg(name)).toThrow(/--config requires a value, not a subcommand name/);
+  });
+
+  it.each(['auth', 'policy', 'rules'])('keeps %s usable as a field name and an audit file', value => {
+    const program = buildProgram();
+    program.exitOverride();
+    program.parseOptions([`--audit-log-path=${value}`, '--fields', value]);
+    expect(program.opts()).toMatchObject({ auditLogPath: value, fields: value });
+  });
+
+  it('only reserves exact root command tokens', () => {
+    expect(profileArg('Auth')).toBe('Auth');
+    expect(profileArg('list')).toBe('list');
+    expect(configArg('./rules')).toBe('./rules');
   });
 });
 

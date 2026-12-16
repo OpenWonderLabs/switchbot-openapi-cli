@@ -4,6 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 const keychainMock = vi.hoisted(() => vi.fn());
+const readOp = vi.hoisted(() => vi.fn());
+
+vi.mock('node:child_process', async importOriginal => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  execFileSync: readOp,
+}));
 
 vi.mock('../../src/credentials/keychain.js', () => ({
   selectCredentialStore: keychainMock,
@@ -21,6 +27,7 @@ vi.mock('../../src/config.js', () => configMock);
 
 
 import { registerConfigCommand } from '../../src/commands/config.js';
+import { publishCredentialRevision, readCredentialScope } from '../../src/credentials/scope.js';
 import { runCli } from '../helpers/cli.js';
 import { expectJsonEnvelopeShape } from '../helpers/contracts.js';
 
@@ -96,6 +103,14 @@ describe('config command', () => {
       expect(configMock.saveConfig).not.toHaveBeenCalled();
       expect(res.exitCode).toBe(2);
       expect(res.stderr.join('\n').toLowerCase()).toMatch(/missing token\/secret/);
+    });
+
+    it('reports missing input as usage before inspecting an invalid destination', async () => {
+      const file = path.join(isolatedHome, 'invalid.json');
+      fs.writeFileSync(file, '{');
+      const result = await runCli(registerConfigCommand, ['--json', '--config', file, 'config', 'set-token']);
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout.join('')).error.kind).toBe('usage');
     });
 
     it('fails when secret is missing', async () => {
@@ -195,6 +210,76 @@ describe('config command', () => {
       const combined = res.stdout.join('\n');
       expect(combined).toContain('Home Account');
       expect(combined).toContain('dailyCap=500');
+    });
+  });
+
+  describe('set-token --from-op', () => {
+    const args = ['--json', 'config', 'set-token', '--from-op', 'op://fixture/token', '--op-secret', 'op://fixture/secret'];
+
+    beforeEach(() => {
+      const home = vi.spyOn(os, 'homedir').mockReturnValue(isolatedHome);
+      readOp.mockReset();
+      return () => home.mockRestore();
+    });
+
+    it.each(['new revision', 'file replacement', 'file removal'])('rejects a %s during the first 1Password read', async change => {
+      const scope = readCredentialScope();
+      fs.mkdirSync(path.dirname(scope.file), { recursive: true });
+      fs.writeFileSync(scope.file, '{}');
+      let revision = scope.revision;
+      readOp.mockImplementationOnce(() => {
+        if (change === 'new revision') revision = publishCredentialRevision(scope, true);
+        else if (change === 'file removal') fs.unlinkSync(scope.file);
+        else {
+          fs.writeFileSync(`${scope.file}.replacement`, '{}');
+          fs.renameSync(`${scope.file}.replacement`, scope.file);
+        }
+        return 'fixture-token';
+      }).mockReturnValueOnce('fixture-secret');
+
+      const result = await runCli(registerConfigCommand, args);
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout.join('')).error).toMatchObject({
+        kind: 'runtime', message: expect.stringContaining('Credentials changed'),
+      });
+      expect(configMock.saveConfig).not.toHaveBeenCalled();
+      expect(readCredentialScope().revision).toBe(revision);
+    });
+
+    it('checks the file again after input returns, inside the write lock', async () => {
+      const scope = readCredentialScope();
+      fs.mkdirSync(path.dirname(scope.file), { recursive: true });
+      const external = JSON.stringify({ label: 'Edited' });
+      readOp.mockReturnValueOnce('fixture-token').mockImplementationOnce(() => {
+        queueMicrotask(() => fs.writeFileSync(scope.file, external));
+        return 'fixture-secret';
+      });
+
+      const result = await runCli(registerConfigCommand, args);
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout.join('')).error.message).toContain('Credentials changed');
+      expect(fs.readFileSync(scope.file, 'utf8')).toBe(external);
+      expect(readCredentialScope().revision).toBe(scope.revision);
+    });
+
+    it.skipIf(process.platform === 'win32')('rejects a symlink retargeted to an identical file during input', async () => {
+      const link = readCredentialScope().sourceFile;
+      const first = path.join(isolatedHome, 'first.json');
+      const second = path.join(isolatedHome, 'second.json');
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.writeFileSync(first, '{}');
+      fs.writeFileSync(second, '{}');
+      fs.symlinkSync(first, link);
+      readOp.mockImplementationOnce(() => {
+        fs.unlinkSync(link);
+        fs.symlinkSync(second, link);
+        return 'fixture-token';
+      }).mockReturnValueOnce('fixture-secret');
+
+      const result = await runCli(registerConfigCommand, args);
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout.join('')).error.message).toContain('Credentials changed');
+      expect(configMock.saveConfig).not.toHaveBeenCalled();
     });
   });
 

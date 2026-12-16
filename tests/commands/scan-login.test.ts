@@ -351,10 +351,11 @@ function cli(args: string[], mode = '', timeoutMs = 8_000) {
 function terminal(
   flag: '--ascii' | '--browser' | '' = '', mode = '', profile = 'work',
   placement: 'before' | 'after' | 'equals' = 'before', extraFlags = '',
+  action: 'auth qr' | 'config set-token' = 'auth qr',
 ) {
   const profileArg = !profile ? '' : placement === 'equals' ? '--profile="$PROFILE"' : '--profile "$PROFILE"';
   const configArg = mode !== 'config' ? '' : placement === 'equals' ? '--config="$QR_CONFIG"' : '--config "$QR_CONFIG"';
-  const command = 'auth qr ${FLAG:+"$FLAG"}';
+  const command = action + ' ${FLAG:+"$FLAG"}';
   const args = placement === 'before' ? `${profileArg} ${configArg} ${command}` : `${command} ${profileArg} ${configArg}`;
   const child = spawn('/usr/bin/script', ['-qefc',
     'stty rows "$ROWS" cols 80; exec "$NODE" --input-type=module --eval "$SETUP" -- --no-quota ' + args + ' ' + extraFlags,
@@ -371,7 +372,7 @@ function terminal(
   let text = '';
   child.stdout.on('data', chunk => { text += chunk; });
   child.stderr.on('data', chunk => { text += chunk; });
-  const record = startPhase('auth qr terminal', child.pid);
+  const record = startPhase(`${action} terminal`, child.pid);
   const done = once(child, 'close').then(([code]) => {
     record.elapsedMs = performance.now() - record.started;
     record.state = `exit_${code}`;
@@ -1212,6 +1213,33 @@ describe('direct SwitchBot scan login', () => {
 
   describe.runIf(process.platform === 'linux' && existsSync('/usr/bin/script'))('interactive terminal', () => {
     const workFile = () => join(home, '.switchbot', 'profiles', 'work.json');
+
+    qrTest.each(['QR login', 'second set-token', 'external edit'])('interactive set-token preserves a concurrent %s', async writer => {
+      const explicit = writer === 'QR login';
+      const file = explicit ? config : workFile();
+      if (!explicit) {
+        mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+        writeFileSync(file, JSON.stringify({ token: 'first', secret: 'original', label: 'Office' }));
+      }
+      const tty = terminal('', explicit ? 'config' : 'unreadable-native', explicit ? '' : 'work', 'before', '', 'config set-token');
+      await vi.waitFor(() => expect(tty.output()).toContain('Token: '), { timeout: 5_000 });
+      if (explicit) {
+        expect(await terminal('', 'config', '').done).toBe(0);
+      } else if (writer === 'second set-token') {
+        const result = await cli(['--profile', 'work', '--json', 'config', 'set-token', 'second', 'new-secret'], 'unreadable-native');
+        expect(result.code).toBe(0);
+        expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ token: 'second', secret: 'new-secret', label: 'Office' });
+      } else {
+        writeFileSync(file, JSON.stringify({ token: 'first', secret: 'original', label: 'New office' }));
+      }
+      const updated = readFileSync(file, 'utf8');
+      await tty.answer('stale-token', /Token: /);
+      await tty.answer('stale-secret', /Secret: /);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('Credentials changed');
+      expect(tty.output()).not.toContain('Credentials saved');
+      expect(readFileSync(file, 'utf8')).toBe(updated);
+    }, 14_000);
 
     qrTest.each(['save', 'replace'])('scopes private PNG commands and warns before %s without --json', async operation => {
       const original = JSON.stringify({ token: 'original', secret: 'original-secret' });

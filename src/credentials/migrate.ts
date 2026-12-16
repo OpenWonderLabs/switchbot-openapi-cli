@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { canonicalPath, parseConfigForUpdate, profileFilePath, writeConfigFile } from './files.js';
+import { canonicalPath, parseConfigForUpdate, profileFilePath, scrubCredentialFile } from './files.js';
 import { commitCredentialChange, CredentialMutationUncertainError, CredentialSyncError } from './change.js';
 import { captureCredentialTarget, assertCredentialTarget, targetUnchanged } from './target.js';
 import { CredentialScopeChangedError, type CredentialScope } from './scope.js';
@@ -76,16 +76,7 @@ export async function migrateCredentials(profile: string, store: CredentialStore
       try {
         // No await between the final identity/content check and cleanup.
         assertSource();
-        const next = { ...source.document };
-        delete next.token;
-        delete next.secret;
-        if (Object.keys(next).length) {
-          writeConfigFile(scope.sourceFile, next);
-          cleanup = 'scrubbed';
-        } else {
-          fs.unlinkSync(scope.sourceFile);
-          cleanup = 'deleted';
-        }
+        cleanup = scrubCredentialFile(scope.sourceFile, source.document);
       } catch { cleanupFailed = true; }
     }
   }, {

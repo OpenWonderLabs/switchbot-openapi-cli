@@ -48,6 +48,19 @@ async function tryKeychainGet(exec) {
   }
 }
 
+async function loginCommand(exec) {
+  try {
+    const { stdout } = await exec('switchbot', ['auth', '--help', '--json'], { timeout: 8000 });
+    const help = JSON.parse(stdout);
+    const commands = (help?.data ?? help)?.subcommands;
+    if (!Array.isArray(commands)) return;
+    if (commands.some(command => command?.name === 'qr')) return 'qr';
+    if (commands.some(command => command?.name === 'login')) return 'login';
+  } catch {
+    // Unreadable or failed help is not evidence of either login method.
+  }
+}
+
 export function makeCheckCredentials(exec) {
   return async function checkCredentials() {
     let result;
@@ -59,7 +72,9 @@ export function makeCheckCredentials(exec) {
     }
     if (result.ok) return result;
     const errorKey = result.reason;
-    return { ok: false, errorKey, message: formatError(errorKey) };
+    const command = errorKey === 'auth-not-configured' || errorKey === 'credentials-invalid'
+      ? await loginCommand(exec) : undefined;
+    return { ok: false, errorKey, message: formatError(errorKey, command) };
   };
 }
 

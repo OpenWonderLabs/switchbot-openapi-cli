@@ -4,7 +4,8 @@ import { emitJsonError, exitWithError, isJsonMode, printJson, UsageError } from 
 import { commandToJson, resolveTargetCommand } from './utils/help-json.js';
 import { buildProgram } from './program-builder.js';
 import { KeychainCredentialsUnavailableError, primeCredentials } from './credentials/prime.js';
-import { CredentialChangePendingError, CredentialScopeChangedError, CredentialStateError, readCredentialScope } from './credentials/scope.js';
+import { CredentialChangePendingError, CredentialScopeChangedError, readCredentialScope } from './credentials/scope.js';
+import { CredentialStateError } from './credentials/files.js';
 import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile } from './lib/request-context.js';
 

@@ -11,7 +11,7 @@
  */
 
 import fs from 'node:fs';
-import { canonicalPath, InvalidCredentialFileError, profileFilePath, readConfigForUpdate, writeConfigFile, writeCredentials } from '../files.js';
+import { canonicalPath, InvalidCredentialFileError, profileFilePath, readConfigForUpdate, scrubCredentialFile, writeCredentials } from '../files.js';
 import {
   CredentialBundle,
   CredentialStore,
@@ -57,12 +57,9 @@ export function createFileBackend(): CredentialStore {
       const file = canonicalPath(profileFilePath(profile));
       if (!fs.existsSync(file)) return;
       const existing = readConfigForUpdate(file);
-      delete existing.token;
-      delete existing.secret;
       delete existing.accountName;
       try {
-        if (Object.keys(existing).length === 0) fs.unlinkSync(file);
-        else writeConfigFile(file, existing);
+        scrubCredentialFile(file, existing);
       } catch {
         throw new KeychainError('file', 'delete', 'Cannot remove credentials. Check directory permissions.');
       }
