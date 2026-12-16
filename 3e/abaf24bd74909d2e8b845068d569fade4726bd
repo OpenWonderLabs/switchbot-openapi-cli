@@ -1,0 +1,19 @@
+tests/commands/scan-login.test.ts
+  s_9620e37bffd92a::t_98c5947204e359 95-98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3eabaf24bd74909d2e8b845068d569fade4726bd",
+  "prompts": {},
+  "sessions": {
+    "s_9620e37bffd92a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cfe-3c99-7ee3-bb02-9117bdcaae15",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
