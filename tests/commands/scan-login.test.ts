@@ -92,7 +92,10 @@ const boundaries = `
       if (mode === 'open-throw') throw new Error('Cannot launch ' + url);
       if (mode === 'open-error') return spawn(process.env.HOME + '/missing-browser', [], {});
       if (mode === 'open-exit') return fixture('process.exit(1)', options);
-      writeFileSync(process.env.QR_TEST_URL, url, { mode: 0o600 });
+      // The parent waits for this file to appear before reading the URL.
+      const pending = process.env.QR_TEST_URL + '.tmp';
+      writeFileSync(pending, url, { mode: 0o600 });
+      fs.renameSync(pending, process.env.QR_TEST_URL);
       return fixture('', options);
     }
     if ((command === 'which' && ['security', 'secret-tool'].includes(args[0])) || (command === 'where' && args[0] === 'powershell.exe')) {

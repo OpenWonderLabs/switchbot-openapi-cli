@@ -1,6 +1,6 @@
 {
   "name": "@switchbot/gemini-extension",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "SwitchBot Gemini CLI extension \u2014 wires Gemini CLI to the SwitchBot MCP server using the default tool profile via the native Extension system",
   "homepage": "https://github.com/OpenWonderLabs/switchbot-openapi-cli/tree/main/packages/gemini-extension",
