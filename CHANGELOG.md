@@ -13,22 +13,22 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- CLI 3.12.0 adds QR sign-in and credential recovery, with QR setup guidance in all four 0.3.0 integrations.
+- CLI 3.12.0 adds QR sign-in and credential recovery, and all four plugins (0.3.0) guide you through sign-in.
 - Run `switchbot auth qr` in a private terminal or add `--browser` for a private page. Trusted local stdio MCP hosts can enable `auth_login` with `mcp serve --local-auth`. Only share a code or sign-in link in a trusted private chat.
 - An explicit `--profile` or `--config` skips the terminal prompt and replaces credentials at the selected destination. `--config` takes precedence. Private QR pages still require confirmation.
 - Codex, Claude Code, Gemini CLI and OpenClaw check which sign-in commands the installed CLI supports. Non-interactive setup gives instructions without waiting for a browser.
 
 ### Changed (BREAKING)
 
-- Profile names and config paths have stricter validation. Use `--config` and `--profile` at most once each. Blank targets, command names as profiles and reserved credential or cache filenames are rejected. Move credentials out of reserved files first. Windows now treats profile names as case-insensitive, so resolve any conflicting `profiles/Default.json` before upgrading.
-- Upgrade and restart all MCP servers and daemons before switching accounts. Older clients cannot detect account changes in the new per-file `--config` cache. `reset` now reports individual device and status caches in JSON. Preview changes with `reset --dry-run`.
-- Keychain deletion no longer restores file credentials. Removing a keychain entry no longer reactivates an older account, and `config set-token` cannot unlock a protected profile when the keychain is unavailable. Select a saved file explicitly with `--config` to use it.
+- Profile and path checks are stricter, and `reset` JSON now lists individual caches. Use `--config` and `--profile` at most once each. Blank targets, command names as profiles and reserved credential or cache filenames are rejected. Move credentials out of reserved files first. Preview device and status cache removal with `reset --dry-run`.
+- Upgrade and restart all MCP servers and daemons before switching accounts. Older clients cannot detect account changes in the new per-file `--config` cache.
+- Deleting keychain credentials no longer activates backups. If the keychain is unavailable, `config set-token` cannot unlock a protected profile. Select a saved file explicitly with `--config` to use it.
 
 ### Fixed
 
 - Sign-in, setup and rollback now detect concurrent credential changes. Failed refreshes after a successful save report `saved_unsynced`. Run `cache clear` to finish the refresh without signing in again.
 - For `verification_required`, use `config recover` for a file or `auth keychain recover` for a native entry. Use the original `--profile` or `--config`. Migration preserves custom fields and reports incomplete cleanup.
-- Windows upgrades recognize earlier keychain-only `Default` sign-ins. Interrupted writes and unreadable records no longer block unrelated profiles with known owners.
+- Windows now uses the same credentials and cache for `Work` and `work`, matching Credential Manager. If you have a legacy `profiles/Default.json`, move it before using a default alias or resetting profiles. Upgrades recognize earlier keychain-only `Default` sign-ins. Interrupted writes and unreadable records no longer block unrelated profiles with known owners.
 - Each `--config` file gets isolated caches under `.switchbot-cache`. MCP, `events mqtt-tail` and live rules stop processing the previous account's events when credentials change. Restart to subscribe to the new account.
 - Missing credentials no longer terminate ordinary MCP sessions. MCP device lists omit unavailable family names instead of returning `null`.
 - Login errors redact private paths. `auth login --config --json` retains `data.profile` and adds `target: "config"` in the existing 1.2 envelope.
