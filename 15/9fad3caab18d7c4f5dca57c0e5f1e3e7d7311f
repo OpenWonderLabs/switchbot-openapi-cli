@@ -1,0 +1,19 @@
+.orca/tasks/REQ-latest.md
+  s_46ee564c9f77d8::t_38aa79b16bf8f2 1-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "159fad3caab18d7c4f5dca57c0e5f1e3e7d7311f",
+  "prompts": {},
+  "sessions": {
+    "s_46ee564c9f77d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27e83-9017-7180-a295-9c8dd9bfacda",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
