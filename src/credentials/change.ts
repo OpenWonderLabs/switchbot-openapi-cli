@@ -7,7 +7,7 @@ import { readStoreFields, sameFields, type CredentialStore, type CredentialBundl
 import { canonicalPath, credentialProfileName, readConfigForUpdate } from './files.js';
 import {
   credentialDestination, CredentialScopeChangedError, destinationRevision, discardPendingRevision,
-  markCredentialCommitted, publishPendingRevision, readCredentialRevision, readPendingRevision,
+  invalidateLinkTarget, markCredentialCommitted, publishPendingRevision, readCredentialRevision, readPendingRevision,
   profileCacheDir, recoveryScopeId, stageCredentialRevision, type CredentialDestination, type CredentialScope,
 } from './scope.js';
 
@@ -66,6 +66,33 @@ export async function deleteStoredCredentials(scope: CredentialScope, store: Cre
   });
 }
 
+// Unlinking a selector changes where its next invocation would look for a
+// pending marker. Finish all fallible synchronization before removing it.
+export function unlinkCredentialAlias(scope: CredentialScope) {
+  const lock = lockDestination(scope.stateDir);
+  try {
+    const assertLink = () => {
+      lock.assert();
+      if (!fs.lstatSync(scope.sourceFile, { throwIfNoEntry: false })?.isSymbolicLink() ||
+          canonicalPath(scope.sourceFile) !== scope.file) throw new CredentialScopeChangedError();
+    };
+    assertLink();
+    if (destinationRevision(scope) !== scope.revision) throw new CredentialScopeChangedError();
+    try {
+      const devices = clearCache(scope);
+      const status = clearStatusCache(scope);
+      if (devices === 'failed' || status === 'failed') throw new Error();
+      assertLink();
+      invalidateLinkTarget(scope.stateDir);
+      assertLink();
+      fs.unlinkSync(scope.sourceFile);
+      return { result: 'removed' as const, devices, status };
+    } catch {
+      throw new Error('Could not reset the config link. The link was kept; check permissions and retry reset.');
+    }
+  } finally { lock.release(); }
+}
+
 export interface CredentialChangeChecks {
   validate?: () => void | Promise<void>;
   /** Last synchronous cancellation boundary, after all awaited reads and lock checks. */
@@ -116,8 +143,12 @@ export async function commitCredentialChange<T>(
       // Updating a file cannot authorize switching away from a protected native account.
       return (dir === scope.cacheDir && scope.requireKeychain) || readCredentialRevision(dir).startsWith('keychain:');
     });
+    const fileRevision = backend === 'keychain' && options.changesFile === false && scope.stateDir === scope.cacheDir
+      ? readCredentialRevision(scope.stateDir, true) : undefined;
     options.beginCommit?.();
-    for (let i = 0; i < revisionDirs.length; i++) stageCredentialRevision(revisionDirs[i], !!guards[i], owner);
+    for (let i = 0; i < revisionDirs.length; i++) {
+      stageCredentialRevision(revisionDirs[i], !!guards[i], { ...owner, fileRevision });
+    }
     try {
       result = await write();
       written = true;
@@ -224,6 +255,7 @@ async function verifyPendingChange(destination: CredentialDestination, verify: V
       const guarded = native ? !empty || !!fs.lstatSync(destination.file, { throwIfNoEntry: false }) : pending.revision.startsWith('keychain:');
       stageCredentialRevision(dir, guarded, {
         store: pending.store, profile: pending.profile, scopeId: recoveryScopeId(destination), deleted: empty,
+        fileRevision: pending.fileRevision,
       });
       markCredentialCommitted(dir);
     } catch (error) {

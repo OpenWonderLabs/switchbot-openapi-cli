@@ -83,7 +83,8 @@ export function stringArg(
 export const TOP_LEVEL_COMMANDS = [
   'config', 'devices', 'scenes', 'webhook', 'completion', 'mcp',
   'quota', 'catalog', 'cache', 'events', 'doctor', 'schema',
-  'history', 'plan', 'capabilities', 'agent-bootstrap', 'install', 'uninstall', 'status-sync',
+  'history', 'plan', 'capabilities', 'agent-bootstrap', 'policy', 'rules', 'auth',
+  'install', 'uninstall', 'status-sync',
   'health', 'upgrade-check', 'daemon', 'reset', 'codex', 'claude-code', 'gemini', 'mindclip',
 ] as const;
 

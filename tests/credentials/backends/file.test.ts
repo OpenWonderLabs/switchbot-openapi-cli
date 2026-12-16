@@ -71,6 +71,47 @@ describe('file backend — default profile round-trip', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('{damaged');
   });
 
+  it.each([
+    { name: 'project', description: 'not an account' },
+    { name: 'project', limits: { dailyCap: 10 } },
+    { name: 'project', token: 'project-token' },
+    { name: 'project', token: '', secret: '' },
+    { label: 42 },
+    { description: { text: 'project' } },
+    { accountName: ['project'] },
+    { limits: { cpu: 2 } },
+    { limits: { dailyCap: 'ten' } },
+    { defaults: {} },
+    { defaults: { flags: [false] } },
+    { defaults: { flags: [], region: 'west' } },
+  ])('refuses to update or delete unrelated or malformed data: %j', async data => {
+    const file = path.join(tmpHome, '.switchbot', 'config.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const original = JSON.stringify(data);
+    fs.writeFileSync(file, original);
+
+    const backend = createFileBackend();
+    await expect(backend.set('default', { token: 'new', secret: 'new' })).rejects.toThrow(/invalid/i);
+    await expect(backend.delete('default')).rejects.toThrow(/invalid/i);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
+  it.each([
+    { label: 'office' },
+    { description: 'primary' },
+    { limits: { dailyCap: 100 } },
+    { defaults: { flags: ['audit-log'] } },
+    { label: 'agent', description: 'agent account', limits: { dailyCap: 100 }, defaults: { auditLog: true } },
+  ])('adds credentials to a metadata-only profile without changing its settings: %j', async metadata => {
+    const file = path.join(tmpHome, '.switchbot', 'config.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(metadata));
+    const credentials = { token: 'new-token', secret: 'new-secret' };
+
+    await createFileBackend().set('default', credentials);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ...metadata, ...credentials });
+  });
+
   it('preserves existing label/description/limits when overwriting credentials', async () => {
     const file = path.join(tmpHome, '.switchbot', 'config.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });

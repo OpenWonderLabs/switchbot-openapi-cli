@@ -12,9 +12,13 @@ export function credentialProfileName(profile: string): string {
 
 export function profileFilePath(profile: string): string {
   assertValidProfileName(profile);
-  profile = credentialProfileName(profile);
+  const name = credentialProfileName(profile);
   const root = path.join(os.homedir(), '.switchbot');
-  return profile === 'default' ? path.join(root, 'config.json') : path.join(root, 'profiles', `${profile}.json`);
+  if (name !== 'default') return path.join(root, 'profiles', `${name}.json`);
+  if (profile !== name && fs.lstatSync(path.join(root, 'profiles', `${profile}.json`), { throwIfNoEntry: false })) {
+    throw new Error('A legacy Windows profile conflicts with default. Use --config to select the intended file and move the legacy profile before continuing.');
+  }
+  return path.join(root, 'config.json');
 }
 
 /** Resolve existing links, including a linked parent of a not-yet-created file. */
@@ -40,7 +44,23 @@ export class InvalidCredentialFileError extends Error {
   }
 }
 
-const configFields = new Set(['token', 'secret', 'accountName', 'label', 'limits', 'defaults']);
+function isProfileField(key: string, value: unknown): boolean {
+  if (typeof value === 'string') {
+    return key === 'token' || key === 'secret' || key === 'accountName' || key === 'label' || key === 'description';
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (key === 'limits') {
+    return 'dailyCap' in value && typeof value.dailyCap === 'number' && Number.isSafeInteger(value.dailyCap) &&
+      value.dailyCap > 0 && Object.keys(value).length === 1;
+  }
+  if (key !== 'defaults') return false;
+  const keys = Object.keys(value);
+  return keys.length > 0 && keys.every(name => {
+    // `config agent-profile` writes auditLog instead of flags.
+    if (name === 'auditLog') return 'auditLog' in value && typeof value.auditLog === 'boolean';
+    return name === 'flags' && 'flags' in value && Array.isArray(value.flags) && value.flags.every(flag => typeof flag === 'string');
+  });
+}
 
 /** A missing file is a new account. An unreadable or unrelated file is not. */
 export function readConfigForUpdate(file: string): Partial<SwitchBotConfig> {
@@ -59,12 +79,14 @@ export function parseConfigForUpdate(raw: string): Partial<SwitchBotConfig> {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new InvalidCredentialFileError(); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InvalidCredentialFileError();
-  const keys = Object.keys(value);
-  if (keys.length && !keys.some(key => configFields.has(key)) && !(keys.length === 1 && keys[0] === 'description')) {
-    throw new InvalidCredentialFileError();
-  }
-  if (('token' in value && typeof value.token !== 'string') || ('secret' in value && typeof value.secret !== 'string')) {
-    throw new InvalidCredentialFileError();
+  // Only a complete credential pair allows extensions. Otherwise the
+  // entire document must match the profile format, not just one generic key.
+  const hasCredentials = 'token' in value && typeof value.token === 'string' && value.token.trim() &&
+    'secret' in value && typeof value.secret === 'string' && value.secret.trim();
+  if (!hasCredentials) {
+    for (const [key, field] of Object.entries(value)) {
+      if (!isProfileField(key, field)) throw new InvalidCredentialFileError();
+    }
   }
   return value;
 }

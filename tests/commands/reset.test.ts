@@ -342,6 +342,34 @@ describe('reset --config <path>', () => {
     expect(readCredentialScope('office', true).requireKeychain).toBe(true);
   });
 
+  it.skipIf(process.platform === 'win32').each(['cache', 'publication'])('keeps an alias usable when %s fails before unlink', async fault => {
+    const file = write(path.join(home, 'account.json'));
+    const link = path.join(home, 'linked.json');
+    fs.symlinkSync(path.basename(file), link);
+    const reset = () => runCli(registerResetCommand, ['--config', link, '--json', 'reset', '--yes']);
+    const cache = path.join(configCacheDir(file), 'status.json');
+    if (fault === 'cache') fs.mkdirSync(cache, { recursive: true });
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (fault === 'publication' && String(to).endsWith('.credential-revision')) throw new Error('disk full');
+      rename(from, to);
+    });
+    const failed = await reset();
+    spy.mockRestore();
+    expect(failed.exitCode).toBe(1);
+    expect(JSON.parse(failed.stdout.join('')).error.results[0]).toMatchObject({
+      status: 'failed', error: expect.stringMatching(/link.*kept/i),
+    });
+    expect(fs.readlinkSync(link)).toBe(path.basename(file));
+    process.argv.push('--config', file);
+    expect(readCredentialScope().revision).toBe('');
+    if (fault === 'cache') fs.rmdirSync(cache);
+    expect((await reset()).exitCode).toBeNull();
+    expect(fs.existsSync(link)).toBe(false);
+    expect(fs.readFileSync(file, 'utf8')).toBe('fixture');
+    expect(readCredentialScope().revision).not.toBe('');
+  });
+
   it.skipIf(process.platform === 'win32')('unlinks only the requested symlink and leaves unrelated project metadata alone', async () => {
     const file = write(path.join(home, 'account.json'));
     const metadata = write(path.join(home, 'device-meta.json'), '{"project":true}');

@@ -13,7 +13,7 @@ export interface CredentialDestination {
   sourceFile: string;
   file: string;
   explicit: boolean;
-  legacyCacheDir?: string;
+  legacyGuard?: boolean;
 }
 
 export interface CredentialScope extends CredentialDestination {
@@ -58,6 +58,56 @@ function fileStateDir(file: string): string {
   return fileCacheDir(file);
 }
 
+// Before Windows profile names were folded, only the hash of the original
+// spelling was persisted. Index those immutable legacy guards once at startup.
+// Old clients must be stopped during upgrades; new Windows records are tagged.
+let windowsGuards: { root: string; names: Set<string> } | undefined;
+
+function legacyWindowsGuard(profile: string): boolean {
+  const root = profileCacheDir('default');
+  if (windowsGuards?.root !== root) {
+    const names = new Set<string>();
+    const cache = path.join(root, 'cache');
+    const profiles = path.join(root, 'profiles');
+    try {
+      if (fs.existsSync(cache)) {
+        const owners = new Map<string, string>();
+        const canonical = new Set<string>();
+        if (fs.existsSync(profiles)) {
+          for (const entry of fs.readdirSync(profiles)) {
+            if (!/^[a-z0-9][a-z0-9_-]*\.json$/i.test(entry)) continue;
+            const name = entry.slice(0, -5);
+            const folded = credentialProfileName(name);
+            owners.set(hash(name), folded);
+            canonical.add(hash(folded));
+          }
+        }
+        for (const entry of fs.readdirSync(cache, { withFileTypes: true })) {
+          // Canonical markers are always checked live by destinationRevision.
+          if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name) || canonical.has(entry.name)) continue;
+          let value: string;
+          try { value = fs.readFileSync(path.join(cache, entry.name, REVISION_FILE), 'utf8'); }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            throw error;
+          }
+          if (!value.startsWith('keychain:') || value.startsWith('keychain:win32:')) continue;
+          const owner = owners.get(entry.name);
+          if (owner) names.add(owner);
+          else {
+            // A backup can predate migration under a different spelling. An
+            // opaque hash cannot identify which existing backup is safe.
+            for (const candidate of owners.values()) names.add(candidate);
+            break;
+          }
+        }
+      }
+    } catch { throw new CredentialStateError(); }
+    windowsGuards = { root, names };
+  }
+  return windowsGuards.names.has(credentialProfileName(profile));
+}
+
 export function credentialDestination(profile = getActiveProfile() ?? 'default', ignoreConfigOverride = false): CredentialDestination {
   const override = ignoreConfigOverride ? undefined : getConfigPath();
   const sourceFile = override ? path.resolve(override) : profileFilePath(profile);
@@ -65,7 +115,9 @@ export function credentialDestination(profile = getActiveProfile() ?? 'default',
   const cacheDir = override ? fileCacheDir(file) : profileCacheDir(profile);
   const stateDir = !override && file === sourceFile ? cacheDir : fileStateDir(file);
   const destination: CredentialDestination = { key: cacheDir, cacheDir, stateDir, file, sourceFile, explicit: !!override };
-  if (!override && credentialProfileName(profile) !== profile) destination.legacyCacheDir = cacheDirForName(profile);
+  if (!override && process.platform === 'win32' && credentialProfileName(profile) !== 'default') {
+    destination.legacyGuard = legacyWindowsGuard(profile);
+  }
   return destination;
 }
 
@@ -82,15 +134,23 @@ export class CredentialChangePendingError extends CredentialStateError {
   }
 }
 
-export function readCredentialRevision(stateDir: string): string {
+export function readCredentialRevision(stateDir: string, fileOnly = false): string {
   let revision = '';
   try {
     revision = fs.readFileSync(path.join(stateDir, REVISION_FILE), 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new CredentialStateError('Cannot read the credential revision. Check directory permissions.');
   }
-  if (hasPendingRevision(stateDir)) throw new CredentialChangePendingError();
-  return revision;
+  const pending = readPendingRevision(stateDir);
+  if (pending) {
+    if (fileOnly && pending.fileRevision !== undefined) return pending.fileRevision;
+    throw new CredentialChangePendingError();
+  }
+  // Copy-only migration rotates the native revision without changing the
+  // shared file. Both generations are published in one atomic rename.
+  const separator = revision.indexOf('\n');
+  if (separator === -1) return revision;
+  return fileOnly ? revision.slice(separator + 1) : revision.slice(0, separator);
 }
 
 type PendingRevision = {
@@ -100,13 +160,14 @@ type PendingRevision = {
   profile?: string;
   scopeId?: string;
   deleted?: boolean;
+  fileRevision?: string;
 };
 
 /** Profile and --config aliases can share a marker but never a cache. */
 export function recoveryScopeId(destination: CredentialDestination): string {
   return hash(`${destination.cacheDir}\0${destination.file}`);
 }
-const revisionPattern = /^(keychain:)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const revisionPattern = /^(keychain:(win32:)?)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 export function readPendingRevision(stateDir: string): PendingRevision | undefined {
   try {
@@ -123,6 +184,8 @@ export function readPendingRevision(stateDir: string): PendingRevision | undefin
         (pending.scopeId !== undefined && (typeof pending.scopeId !== 'string' || !/^[a-f0-9]{64}$/.test(pending.scopeId))) ||
         (pending.profile !== undefined && (typeof pending.profile !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(pending.profile))) ||
         (pending.store !== undefined && !['keychain', 'credman', 'secret-service', 'file'].includes(pending.store)) ||
+        (pending.fileRevision !== undefined && (pending.store === 'file' || !pending.revision.startsWith('keychain:') ||
+          typeof pending.fileRevision !== 'string' || pending.fileRevision.includes('\n'))) ||
         (pending.deleted !== undefined && typeof pending.deleted !== 'boolean')) throw new Error();
     return pending;
   } catch {
@@ -130,24 +193,16 @@ export function readPendingRevision(stateDir: string): PendingRevision | undefin
   }
 }
 
-export function hasPendingRevision(stateDir: string): boolean {
-  return !!readPendingRevision(stateDir);
-}
-
 /** A linked profile has two independent sources: the original native store
  * and the shared file. A file rotation invalidates both readers, but cannot
  * remove the profile's keychain requirement or import another profile's. */
 export function destinationRevision(destination: CredentialDestination): string {
-  const shared = readCredentialRevision(destination.stateDir);
-  if (destination.explicit) return shared;
-  const linked = destination.stateDir !== destination.cacheDir;
-  const native = linked ? readCredentialRevision(destination.cacheDir) : shared;
-  // Older Windows versions hashed the original spelling. Never let the move
-  // to a shared scope silently reactivate a protected profile's backup file.
-  const guarded = native.startsWith('keychain:') || (destination.legacyCacheDir &&
-    readCredentialRevision(destination.legacyCacheDir).startsWith('keychain:'));
-  if (!linked) return guarded && !native.startsWith('keychain:') ? `keychain:${native}` : native;
-  const prefix = guarded ? 'keychain:' : '';
+  if (destination.explicit) return readCredentialRevision(destination.stateDir, true);
+  let native = readCredentialRevision(destination.cacheDir);
+  if (destination.legacyGuard && !native.startsWith('keychain:')) native = `keychain:${native}`;
+  if (destination.stateDir === destination.cacheDir) return native;
+  const shared = readCredentialRevision(destination.stateDir, true);
+  const prefix = native.startsWith('keychain:') ? 'keychain:' : '';
   return prefix + hash(`${native}\0${destination.file}\0${shared}`);
 }
 
@@ -185,8 +240,7 @@ function writePendingRevision(stateDir: string, pending: PendingRevision): void 
 }
 
 export function stageCredentialRevision(stateDir: string, requireKeychain: boolean, owner: Omit<PendingRevision, 'revision' | 'state'> = {}): string {
-  const id = randomUUID();
-  const revision = requireKeychain ? `keychain:${id}` : id;
+  const revision = newRevision(requireKeychain);
   writePendingRevision(stateDir, { ...owner, revision, state: 'verification_required' });
   return revision;
 }
@@ -201,18 +255,34 @@ export function discardPendingRevision(stateDir: string): void {
   fs.unlinkSync(path.join(stateDir, PENDING_FILE));
 }
 
-export function publishPendingRevision(stateDir: string): string {
-  const pending = readPendingRevision(stateDir);
-  if (!pending || pending.state !== 'committed') throw new CredentialChangePendingError();
+function newRevision(guarded: boolean): string {
+  const id = randomUUID();
+  if (!guarded) return id;
+  return process.platform === 'win32' ? `keychain:win32:${id}` : `keychain:${id}`;
+}
+
+function writeRevision(stateDir: string, revision: string): void {
   const temporary = path.join(stateDir, `${REVISION_FILE}.${randomUUID()}.tmp`);
   try {
-    fs.writeFileSync(temporary, pending.revision, { mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(temporary, revision, { mode: 0o600, flag: 'wx' });
     fs.renameSync(temporary, path.join(stateDir, REVISION_FILE));
-    discardPendingRevision(stateDir);
   } catch {
     try { fs.rmSync(temporary, { force: true }); } catch { /* preserve pending */ }
     throw new CredentialStateError('Cannot publish the credential revision. Check directory permissions and retry cache clear.');
   }
+}
+
+/** Invalidate readers under the target lock before unlinking an alias. No store contents change. */
+export function invalidateLinkTarget(stateDir: string): void {
+  writeRevision(stateDir, newRevision(readCredentialRevision(stateDir).startsWith('keychain:')));
+}
+
+export function publishPendingRevision(stateDir: string): string {
+  const pending = readPendingRevision(stateDir);
+  if (!pending || pending.state !== 'committed') throw new CredentialChangePendingError();
+  const { revision, fileRevision } = pending;
+  writeRevision(stateDir, fileRevision === undefined ? revision : `${revision}\n${fileRevision}`);
+  discardPendingRevision(stateDir);
   return readCredentialRevision(stateDir);
 }
 
