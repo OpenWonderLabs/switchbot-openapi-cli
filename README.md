@@ -125,6 +125,8 @@ codex plugin marketplace add OpenWonderLabs/switchbot-openapi-cli
 codex plugin add switchbot@switchbot
 ```
 
+The root `marketplace.json` is for Codex's Git marketplace (Route B).
+Claude Code uses `.claude-plugin/marketplace.json` instead.
 Restart Codex and ask it to list your SwitchBot devices.
 
 ## Claude Code integration
