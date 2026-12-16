@@ -13,6 +13,7 @@ const preload = `
   import cp from 'node:child_process';
   import { syncBuiltinESMExports } from 'node:module';
   const fault = process.env.DIAGNOSTIC_FAULT;
+  if (fault === 'default-alias') Object.defineProperty(process, 'platform', { value: 'win32' });
   const read = fs.readFileSync;
   fs.readFileSync = (file, ...args) => {
     if (fault === 'revision' && String(file).endsWith('.credential-revision')) throw Object.assign(new Error('PRIVATE-SENTINEL ' + file), { code: 'EACCES' });
@@ -62,6 +63,21 @@ describe('credential state runtime JSON boundary', () => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).data.checks[0].status).toBe('ok');
   });
+  for (const args of [['--profile', 'Default', 'config', 'show'], ['config', 'list-profiles']]) {
+    it(`returns one redacted error for conflicting Windows profiles: ${args.join(' ')}`, () => {
+      const dir = path.join(home, '.switchbot', 'profiles');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'Default.json'), JSON.stringify({ token: 'PRIVATE-SENTINEL', secret: 'other' }));
+      const result = diagnostic('default', [...args, '--json'], 'default-alias');
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        schemaVersion: '1.2', error: { code: 1, kind: 'runtime', message: expect.stringMatching(/conflicts.*--config/) },
+      });
+      expect(result.stdout + result.stderr).not.toMatch(/PRIVATE-SENTINEL|FIXTURE-TOKEN|FIXTURE-SECRET|Error:|at file:/);
+      expect(result.stdout + result.stderr).not.toContain(home);
+    });
+  }
+
   it('gives an actionable text error without a stack', () => {
     const result = diagnostic('config', ['doctor', '--section', 'credentials'], 'revision');
     expect(result.status, result.stdout + result.stderr).toBe(1);

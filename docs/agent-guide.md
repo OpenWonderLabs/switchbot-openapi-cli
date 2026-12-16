@@ -333,6 +333,10 @@ share a credential destination, lock and cache. Older Windows installations
 may have a protected keychain entry whose original profile spelling is unknown.
 If the owner cannot be determined, automatic fallback to named backup files
 is blocked. Use `--config` only after the user verifies the intended account.
+This also protects `default` if the older CLI saved a keychain entry as
+`Default` without creating a matching file. If an older Windows client left
+an incomplete credential change, stop other clients and finish recovery with
+the original CLI and profile spelling before upgrading. Do not remove the marker.
 Move a conflicting legacy `profiles/Default.json` before using a default alias
 or resetting discovered profiles. Other platforms retain case distinctions.
 Obsolete short-hash inventory/status caches are ignored, not migrated.

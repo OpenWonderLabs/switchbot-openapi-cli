@@ -73,6 +73,9 @@ describe('file backend — default profile round-trip', () => {
 
   it.each([
     { name: 'project', description: 'not an account' },
+    { label: 'office', custom: { keep: true } },
+    { label: 'office', custom: { keep: true }, $switchbotProfile: 'other' },
+    { token: 42, secret: 'other', $switchbotProfile: 'metadata/v1' },
     { name: 'project', limits: { dailyCap: 10 } },
     { name: 'project', token: 'project-token' },
     { name: 'project', token: '', secret: '' },

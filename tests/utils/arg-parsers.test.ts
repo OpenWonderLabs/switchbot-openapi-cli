@@ -113,6 +113,13 @@ describe('credential targets', () => {
     expect(() => configArg(name)).toThrow(/--config requires a value, not a subcommand name/);
   });
 
+  it.each(['auth', 'policy', 'rules'])('keeps %s usable as a field name and an audit file', value => {
+    const program = buildProgram();
+    program.exitOverride();
+    program.parseOptions([`--audit-log-path=${value}`, '--fields', value]);
+    expect(program.opts()).toMatchObject({ auditLogPath: value, fields: value });
+  });
+
   it('only reserves exact root command tokens', () => {
     expect(profileArg('Auth')).toBe('Auth');
     expect(profileArg('list')).toBe('list');

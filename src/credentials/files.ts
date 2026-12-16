@@ -10,13 +10,20 @@ export function credentialProfileName(profile: string): string {
   return process.platform === 'win32' ? profile.toLowerCase() : profile;
 }
 
+export class CredentialStateError extends Error {
+  constructor(message = 'Cannot read credential synchronization state. Check directory permissions before continuing.') {
+    super(message);
+    this.name = 'CredentialStateError';
+  }
+}
+
 export function profileFilePath(profile: string): string {
   assertValidProfileName(profile);
   const name = credentialProfileName(profile);
   const root = path.join(os.homedir(), '.switchbot');
   if (name !== 'default') return path.join(root, 'profiles', `${name}.json`);
   if (profile !== name && fs.lstatSync(path.join(root, 'profiles', `${profile}.json`), { throwIfNoEntry: false })) {
-    throw new Error('A legacy Windows profile conflicts with default. Use --config to select the intended file and move the legacy profile before continuing.');
+    throw new CredentialStateError('A legacy Windows profile conflicts with default. Use --config to select the intended file and move the legacy profile before continuing.');
   }
   return path.join(root, 'config.json');
 }
@@ -74,21 +81,44 @@ export function readConfigForUpdate(file: string): Partial<SwitchBotConfig> {
   }
 }
 
+const profileMarker = 'metadata/v1';
+function isScrubbedProfile(value: object): value is { $switchbotProfile?: string } {
+  return '$switchbotProfile' in value && value.$switchbotProfile === profileMarker &&
+    !('token' in value) && !('secret' in value);
+}
+
 /** Validate the exact bytes used for an ownership snapshot. */
 export function parseConfigForUpdate(raw: string): Partial<SwitchBotConfig> {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new InvalidCredentialFileError(); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InvalidCredentialFileError();
-  // Only a complete credential pair allows extensions. Otherwise the
-  // entire document must match the profile format, not just one generic key.
+  // Extensions require either credentials or an explicit ownership marker
+  // left when the CLI removed them. A generic label alone is not evidence.
   const hasCredentials = 'token' in value && typeof value.token === 'string' && value.token.trim() &&
     'secret' in value && typeof value.secret === 'string' && value.secret.trim();
-  if (!hasCredentials) {
+  if (!hasCredentials && !isScrubbedProfile(value)) {
     for (const [key, field] of Object.entries(value)) {
       if (!isProfileField(key, field)) throw new InvalidCredentialFileError();
     }
   }
   return value;
+}
+
+/** Keep extension fields recognizable without granting arbitrary project JSON write access. */
+export function scrubCredentialFile(file: string, document: Partial<SwitchBotConfig>): 'deleted' | 'scrubbed' {
+  delete document.token;
+  delete document.secret;
+  const entries = Object.entries(document);
+  if (!entries.length) {
+    fs.unlinkSync(file);
+    return 'deleted';
+  }
+  if (!isScrubbedProfile(document) && entries.some(([key, field]) => !isProfileField(key, field))) {
+    if ('$switchbotProfile' in document) throw new InvalidCredentialFileError();
+    Object.assign(document, { $switchbotProfile: profileMarker });
+  }
+  writeConfigFile(file, document);
+  return 'scrubbed';
 }
 
 /** Replace the inode so even an existing 0644 file never contains the new secret. */
@@ -108,6 +138,7 @@ export function writeConfigFile(file: string, cfg: Partial<SwitchBotConfig>): vo
 export function writeCredentials(file: string, token: string, secret: string, extras?: Partial<SwitchBotConfig>): void {
   const target = canonicalPath(file);
   const cfg = readConfigForUpdate(target);
+  if (isScrubbedProfile(cfg)) delete cfg.$switchbotProfile;
   if (cfg.token !== token || cfg.secret !== secret) delete cfg.accountName;
   cfg.token = token;
   cfg.secret = secret;

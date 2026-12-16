@@ -255,7 +255,9 @@ async function verifyPendingChange(destination: CredentialDestination, verify: V
       const guarded = native ? !empty || !!fs.lstatSync(destination.file, { throwIfNoEntry: false }) : pending.revision.startsWith('keychain:');
       stageCredentialRevision(dir, guarded, {
         store: pending.store, profile: pending.profile, scopeId: recoveryScopeId(destination), deleted: empty,
-        fileRevision: pending.fileRevision,
+        // With no native entry or source file left, there is no unchanged
+        // file generation to publish alongside the keychain revision.
+        fileRevision: guarded ? pending.fileRevision : undefined,
       });
       markCredentialCommitted(dir);
     } catch (error) {

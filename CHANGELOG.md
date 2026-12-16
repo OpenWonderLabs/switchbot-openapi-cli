@@ -28,6 +28,9 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - QR, browser and install credential writes share strict field snapshots, destination locks and revision publication. Installation rollback refuses to overwrite a later account or report incomplete synchronization as a complete rollback.
+- Windows upgrades respect earlier keychain-only `Default` sign-ins and unfinished credential changes. A conflicting legacy `Default.json` now produces a structured error under `--json`.
+- After deleting file credentials or migrating them to the keychain, you can sign in again without losing custom profile fields. Interrupted copies can be recovered when both the source file and the native credentials are gone.
+- Ordinary `--fields` and `--audit-log-path` values such as `auth`, `policy` and `rules` remain valid even though these names are reserved for credential selectors.
 - Deletion migration rejects linked or shared account files and rechecks source identity and content immediately before cleanup. Unavailable native stores retain the source; successful migration with failed cleanup reports a partial result.
 - Missing credentials no longer terminate ordinary MCP sessions. Reset and uninstall identify the required recovery on each affected credential, and partial migrations retain both cleanup and synchronization errors.
 - For `verification_required`, use `config recover` for a file or `auth keychain recover` for a native entry. Use the original `--profile` or `--config`. A full `cache clear` only completes a committed save or deletion after both caches clear.

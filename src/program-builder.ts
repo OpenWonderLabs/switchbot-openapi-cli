@@ -1,6 +1,6 @@
 import { Command, InvalidArgumentError } from 'commander';
 import { createRequire } from 'node:module';
-import { intArg, stringArg, enumArg, TOP_LEVEL_COMMANDS, profileArg, configArg } from './utils/arg-parsers.js';
+import { intArg, stringArg, enumArg, AMBIGUOUS_OPTION_VALUES, profileArg, configArg } from './utils/arg-parsers.js';
 import { parseDurationToMs } from './utils/flags.js';
 import { isJsonMode } from './utils/output.js';
 import { PRODUCT_TAGLINE } from './commands/identity.js';
@@ -74,7 +74,7 @@ export function buildProgram(): Command {
     .option('--no-color', 'Disable ANSI colors in output')
     .option('--json', 'Output raw JSON response (disables tables; useful for pipes/scripts)')
     .option('--format <type>', 'Output format: table (default), json, jsonl, tsv, yaml, id, markdown', enumArg('--format', ['table', 'json', 'jsonl', 'tsv', 'yaml', 'id', 'markdown']))
-    .option('--fields <csv>', 'Comma-separated list of columns to include (e.g. --fields=id,name,type)', stringArg('--fields', { disallow: TOP_LEVEL_COMMANDS }))
+    .option('--fields <csv>', 'Comma-separated list of columns to include (e.g. --fields=id,name,type)', stringArg('--fields', { disallow: AMBIGUOUS_OPTION_VALUES }))
     .option('--table-style <style>', 'Table rendering style: unicode (default on TTY), ascii (default on pipes), simple, markdown', enumArg('--table-style', ['unicode', 'ascii', 'simple', 'markdown']))
     .option('-v, --verbose', 'Log HTTP request/response details to stderr')
     .option('--dry-run', 'Preview supported mutations without applying them; other mutations fail before any changes (GETs may still execute)')
@@ -88,7 +88,7 @@ export function buildProgram(): Command {
     .option('--config <path>', 'Override credential file location (default: ~/.switchbot/config.json)', configArg)
     .option('--profile <name>', 'Use a named profile: ~/.switchbot/profiles/<name>.json', profileArg)
     .option('--audit-log', 'Append every mutating command to JSONL audit log (default path: ~/.switchbot/audit.log)')
-    .option('--audit-log-path <path>', 'Custom audit log file path; use together with --audit-log', stringArg('--audit-log-path', { disallow: TOP_LEVEL_COMMANDS }))
+    .option('--audit-log-path <path>', 'Custom audit log file path; use together with --audit-log', stringArg('--audit-log-path', { disallow: AMBIGUOUS_OPTION_VALUES }))
     .showHelpAfterError('(run with --help to see usage)')
     .showSuggestionAfterError();
   program.hook('preAction', (_, command) => guardCommandPreview(command));

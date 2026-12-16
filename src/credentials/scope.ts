@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { getConfigPath } from '../utils/flags.js';
 import { getActiveProfile } from '../lib/request-context.js';
-import { canonicalPath, credentialProfileName, profileFilePath } from './files.js';
+import { canonicalPath, credentialProfileName, CredentialStateError, profileFilePath } from './files.js';
 
 export interface CredentialDestination {
   key: string;
@@ -58,54 +58,93 @@ function fileStateDir(file: string): string {
   return fileCacheDir(file);
 }
 
-// Before Windows profile names were folded, only the hash of the original
-// spelling was persisted. Index those immutable legacy guards once at startup.
-// Old clients must be stopped during upgrades; new Windows records are tagged.
-let windowsGuards: { root: string; names: Set<string> } | undefined;
+// Only the original spelling's hash survives a keychain-only upgrade.
+// Unlike arbitrary profile names, 'default' has just 127 noncanonical spellings.
+let defaultAliases: Set<string> | undefined;
+function isDefaultAlias(id: string): boolean {
+  if (!defaultAliases) {
+    const name = 'default';
+    defaultAliases = new Set();
+    for (let mask = 1; mask < 1 << name.length; mask++) {
+      const spelling = name.replace(/./g, (letter, i) => mask & (1 << i) ? letter.toUpperCase() : letter);
+      defaultAliases.add(hash(spelling));
+    }
+  }
+  return defaultAliases.has(id);
+}
 
+type LegacyState = 'guarded' | 'pending';
+
+// Older clients must be stopped before upgrading. Index their immutable
+// records once, leaving canonical records to the live revision checks.
+function indexWindowsState(root: string) {
+  const names = new Map<string, LegacyState>();
+  const unknown = new Map<string, LegacyState>();
+  const cache = path.join(root, 'cache');
+  const profiles = path.join(root, 'profiles');
+  if (!fs.existsSync(cache)) return { root, names, unknown };
+  const owners = new Map<string, string>();
+  const canonical = new Set<string>();
+  if (fs.existsSync(profiles)) {
+    for (const entry of fs.readdirSync(profiles)) {
+      if (!/^[a-z0-9][a-z0-9_-]*\.json$/i.test(entry)) continue;
+      const name = entry.slice(0, -5);
+      const folded = credentialProfileName(name);
+      owners.set(hash(name), folded);
+      if (folded !== 'default') canonical.add(hash(folded));
+    }
+  }
+  function protect(name: string, state: LegacyState) {
+    if (names.get(name) !== 'pending') names.set(name, state);
+  }
+  for (const entry of fs.readdirSync(cache, { withFileTypes: true })) {
+    const id = entry.name;
+    if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(id) || canonical.has(id)) continue;
+    const dir = path.join(cache, id);
+    const pending = readPendingRevision(dir);
+    let owner = owners.get(id);
+    if (pending?.profile) {
+      const folded = credentialProfileName(pending.profile);
+      if (hash(folded) === id) continue;
+      if (hash(pending.profile) === id) owner = folded;
+    }
+    if (!pending) {
+      let value: string;
+      try { value = fs.readFileSync(path.join(dir, REVISION_FILE), 'utf8'); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      if (!value.startsWith('keychain:') || value.startsWith('keychain:win32:')) continue;
+    }
+    const state = pending ? 'pending' : 'guarded';
+    if (owner) protect(owner, state);
+    else if (isDefaultAlias(id)) protect('default', state);
+    else unknown.set(id, state);
+  }
+  // A file can predate migration under a different spelling. In that case
+  // an opaque hash cannot tell us which named backup is safe to reactivate.
+  if (unknown.size) {
+    const state = [...unknown.values()].includes('pending') ? 'pending' : 'guarded';
+    for (const name of owners.values()) if (name !== 'default') protect(name, state);
+  }
+  return { root, names, unknown };
+}
+
+let windowsState: ReturnType<typeof indexWindowsState> | undefined;
 function legacyWindowsGuard(profile: string): boolean {
   const root = profileCacheDir('default');
-  if (windowsGuards?.root !== root) {
-    const names = new Set<string>();
-    const cache = path.join(root, 'cache');
-    const profiles = path.join(root, 'profiles');
-    try {
-      if (fs.existsSync(cache)) {
-        const owners = new Map<string, string>();
-        const canonical = new Set<string>();
-        if (fs.existsSync(profiles)) {
-          for (const entry of fs.readdirSync(profiles)) {
-            if (!/^[a-z0-9][a-z0-9_-]*\.json$/i.test(entry)) continue;
-            const name = entry.slice(0, -5);
-            const folded = credentialProfileName(name);
-            owners.set(hash(name), folded);
-            canonical.add(hash(folded));
-          }
-        }
-        for (const entry of fs.readdirSync(cache, { withFileTypes: true })) {
-          // Canonical markers are always checked live by destinationRevision.
-          if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name) || canonical.has(entry.name)) continue;
-          let value: string;
-          try { value = fs.readFileSync(path.join(cache, entry.name, REVISION_FILE), 'utf8'); }
-          catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-            throw error;
-          }
-          if (!value.startsWith('keychain:') || value.startsWith('keychain:win32:')) continue;
-          const owner = owners.get(entry.name);
-          if (owner) names.add(owner);
-          else {
-            // A backup can predate migration under a different spelling. An
-            // opaque hash cannot identify which existing backup is safe.
-            for (const candidate of owners.values()) names.add(candidate);
-            break;
-          }
-        }
-      }
-    } catch { throw new CredentialStateError(); }
-    windowsGuards = { root, names };
+  if (windowsState?.root !== root) {
+    try { windowsState = indexWindowsState(root); }
+    catch { throw new CredentialStateError(); }
   }
-  return windowsGuards.names.has(credentialProfileName(profile));
+  const name = credentialProfileName(profile);
+  const state = windowsState.names.get(name) ??
+    (name !== profile && windowsState.unknown.size ? windowsState.unknown.get(hash(profile)) : undefined);
+  if (state === 'pending') {
+    throw new CredentialStateError('Incomplete credential change from an older Windows CLI. Stop other clients and finish recovery with the original CLI and profile spelling before upgrading.');
+  }
+  return state === 'guarded';
 }
 
 export function credentialDestination(profile = getActiveProfile() ?? 'default', ignoreConfigOverride = false): CredentialDestination {
@@ -115,17 +154,10 @@ export function credentialDestination(profile = getActiveProfile() ?? 'default',
   const cacheDir = override ? fileCacheDir(file) : profileCacheDir(profile);
   const stateDir = !override && file === sourceFile ? cacheDir : fileStateDir(file);
   const destination: CredentialDestination = { key: cacheDir, cacheDir, stateDir, file, sourceFile, explicit: !!override };
-  if (!override && process.platform === 'win32' && credentialProfileName(profile) !== 'default') {
+  if (!override && process.platform === 'win32') {
     destination.legacyGuard = legacyWindowsGuard(profile);
   }
   return destination;
-}
-
-export class CredentialStateError extends Error {
-  constructor(message = 'Cannot read credential synchronization state. Check directory permissions before continuing.') {
-    super(message);
-    this.name = 'CredentialStateError';
-  }
 }
 
 export class CredentialChangePendingError extends CredentialStateError {

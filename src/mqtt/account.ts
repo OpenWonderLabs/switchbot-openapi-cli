@@ -1,5 +1,6 @@
 import { tryLoadConfig } from '../config.js';
-import { assertCredentialScope, CredentialStateError, readCredentialScope } from '../credentials/scope.js';
+import { assertCredentialScope, readCredentialScope } from '../credentials/scope.js';
+import { CredentialStateError } from '../credentials/files.js';
 import type { MqttState, SwitchBotMqttClient } from './client.js';
 import { fetchMqttCredential } from './credential.js';
 

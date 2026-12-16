@@ -268,6 +268,63 @@ describe('Windows Credential Manager profile aliases', () => {
     expect(loadConfig()).toEqual(old);
   });
 
+  it.each(['Default', 'dEFAult'])('protects the default account after keychain-only sign-in as %s', async spelling => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update(spelling).digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
+    write(profileFilePath('default'), old);
+    write(profileFilePath('personal'), next);
+    boundary.select.mockResolvedValue(createFileBackend());
+    for (const profile of [spelling, 'default', 'DEFAULT']) {
+      await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+      expect(withRequestContext({ profile }, tryLoadConfig)).toBeNull();
+      await expect(captureCredentialTarget(profile)).rejects.toThrow(/keychain/i);
+    }
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+    process.argv.push('--config', profileFilePath('default'));
+    expect(loadConfig()).toEqual(old);
+  });
+
+  it('does not downgrade a named native-only legacy profile to a new file', async () => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
+    boundary.select.mockResolvedValue(createFileBackend());
+    await expect(captureCredentialTarget('Work')).rejects.toThrow(/keychain/i);
+    expect(fs.existsSync(profileFilePath('Work'))).toBe(false);
+  });
+
+  it.each(['verification_required', 'committed'])('blocks a legacy %s native write across spellings without a published revision', async state => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    const marker = path.join(dir, '.credential-pending');
+    const pending = { state, profile: 'Work', store: 'credman', revision: 'keychain:84cae174-daa6-40b8-bbbe-592cf205d382' };
+    write(marker, pending);
+    write(profileFilePath('work'), old);
+    write(profileFilePath('personal'), next);
+    for (const profile of ['Work', 'work', 'WORK']) {
+      await expect(primeCredentials(profile)).rejects.toThrow(/incomplete/i);
+      await expect(captureCredentialTarget(profile)).rejects.toThrow(/incomplete/i);
+    }
+    expect(store.get).not.toHaveBeenCalled();
+    expect(store.set).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(marker, 'utf8'))).toEqual(pending);
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+  });
+
+  it('blocks an ownerless pending write even when the legacy revision was not guarded', async () => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    write(path.join(dir, '.credential-pending'), {
+      state: 'verification_required', revision: '84cae174-daa6-40b8-bbbe-592cf205d382',
+    });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'plain-file-revision');
+    write(profileFilePath('work'), old);
+    await expect(primeCredentials('WORK')).rejects.toThrow(/incomplete/i);
+    expect(store.get).not.toHaveBeenCalled();
+  });
+
   it('does not treat a new keychain-only entry as an unowned legacy guard on restart', async () => {
     await saveCredentialTarget(await captureCredentialTarget('CloudOnly'), next);
     write(profileFilePath('local'), old);
@@ -699,6 +756,62 @@ describe('credential write ownership regressions', () => {
     process.argv = ['node', 'switchbot'];
     expect(asLink(personal.isCurrent)).toBe(false);
     expect(readCredentialScope(profile).requireKeychain).toBe(true);
+  });
+
+  it('recovers an interrupted copy after both native fields and the source have disappeared', async () => {
+    const file = profileFilePath('default');
+    write(file, next);
+    store.set.mockImplementation(async () => {
+      fields = { token: null, secret: null };
+      throw new Error('write reply lost');
+    });
+    await expect(migrateCredentials('default', store, false)).rejects.toThrow(/verification/);
+    fs.unlinkSync(file);
+    const recover = () => runCli(registerAuthCommand, ['auth', 'keychain', 'recover', '--json']);
+    expect(JSON.parse((await recover()).stdout[0]).data).toMatchObject({ recovered: true });
+    expect(boundary.verify).not.toHaveBeenCalled();
+    expect(readCredentialScope().requireKeychain).toBe(false);
+    expect(JSON.parse((await recover()).stdout[0]).data).toMatchObject({ recovered: false });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it.each(['delete', 'migrate'])('can sign back in to a credential file with extensions after %s', async operation => {
+    const file = profileFilePath('default');
+    const metadata = { label: 'office', custom: { keep: true } };
+    write(file, { ...old, ...metadata, accountName: 'old-owner' });
+    if (operation === 'delete') {
+      boundary.select.mockResolvedValue(createFileBackend());
+      const result = await runCli(registerAuthCommand, ['auth', 'keychain', 'delete', '--yes', '--json']);
+      expect(JSON.parse(result.stdout[0]).data.deleted).toBe(true);
+    } else {
+      await migrateCredentials('default', store, true);
+      process.argv.push('--config', file);
+    }
+    const scrubbed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(scrubbed).toMatchObject(metadata);
+    expect(scrubbed).not.toHaveProperty('token');
+    expect(scrubbed).not.toHaveProperty('secret');
+    const target = await captureCredentialTarget('default');
+    expect(target.fields).toEqual({ token: null, secret: null });
+    await saveCredentialTarget(target, next);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ...metadata, ...next });
+  });
+
+  it('preserves sign-in eligibility after an install rolls back to scrubbed metadata', async () => {
+    const file = profileFilePath('default');
+    const metadata = { custom: { keep: true } };
+    write(file, { ...old, ...metadata });
+    const backend = createFileBackend();
+    boundary.select.mockResolvedValue(backend);
+    await backend.delete('default');
+    const step = stepWriteKeychain();
+    const ctx = context();
+    await step.execute(ctx);
+    await step.undo(ctx);
+    expect(await backend.get('default')).toBeNull();
+    const result = await runCli(registerConfigCommand, ['config', 'set-token', next.token, next.secret, '--json']);
+    expect(result.exitCode).toBeNull();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ...metadata, ...next });
   });
 
   it('keeps the original file revision through recovery of an interrupted copy', async () => {
