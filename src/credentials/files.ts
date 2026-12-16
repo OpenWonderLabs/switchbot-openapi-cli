@@ -17,12 +17,21 @@ export class CredentialStateError extends Error {
   }
 }
 
+/** A missing entry is safe to distinguish from an inaccessible one. Never expose its path. */
+export function credentialEntryExists(file: string): boolean {
+  try {
+    return !!fs.lstatSync(file, { throwIfNoEntry: false });
+  } catch {
+    throw new CredentialStateError();
+  }
+}
+
 export function profileFilePath(profile: string): string {
   assertValidProfileName(profile);
   const name = credentialProfileName(profile);
   const root = path.join(os.homedir(), '.switchbot');
   if (name !== 'default') return path.join(root, 'profiles', `${name}.json`);
-  if (profile !== name && fs.lstatSync(path.join(root, 'profiles', `${profile}.json`), { throwIfNoEntry: false })) {
+  if (profile !== name && credentialEntryExists(path.join(root, 'profiles', `${profile}.json`))) {
     throw new CredentialStateError('A legacy Windows profile conflicts with default. Use --config to select the intended file and move the legacy profile before continuing.');
   }
   return path.join(root, 'config.json');

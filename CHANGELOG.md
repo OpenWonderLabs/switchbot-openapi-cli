@@ -28,7 +28,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - QR, browser and install credential writes share strict field snapshots, destination locks and revision publication. Installation rollback refuses to overwrite a later account or report incomplete synchronization as a complete rollback.
-- Windows upgrades respect earlier keychain-only `Default` sign-ins and unfinished credential changes. A conflicting legacy `Default.json` now produces a structured error under `--json`.
+- Windows upgrades respect earlier keychain-only `Default` sign-ins and unfinished credential changes. Long-running clients also check backups that appear after startup. A conflicting or inaccessible legacy `Default.json` produces a redacted error under `--json`.
+- On Windows, an interrupted file write or an unreadable legacy record with a known owner no longer blocks unrelated profiles.
 - After deleting file credentials or migrating them to the keychain, you can sign in again without losing custom profile fields. Interrupted copies can be recovered when both the source file and the native credentials are gone.
 - Ordinary `--fields` and `--audit-log-path` values such as `auth`, `policy` and `rules` remain valid even though these names are reserved for credential selectors.
 - Deletion migration rejects linked or shared account files and rechecks source identity and content immediately before cleanup. Unavailable native stores retain the source; successful migration with failed cleanup reports a partial result.

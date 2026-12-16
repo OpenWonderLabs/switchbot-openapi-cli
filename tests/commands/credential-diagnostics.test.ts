@@ -12,8 +12,8 @@ const preload = `
   import fs from 'node:fs';
   import cp from 'node:child_process';
   import { syncBuiltinESMExports } from 'node:module';
-  const fault = process.env.DIAGNOSTIC_FAULT;
-  if (fault === 'default-alias') Object.defineProperty(process, 'platform', { value: 'win32' });
+  const fault = process.env.DIAGNOSTIC_FAULT ?? '';
+  if (fault.startsWith('default-alias')) Object.defineProperty(process, 'platform', { value: 'win32' });
   const read = fs.readFileSync;
   fs.readFileSync = (file, ...args) => {
     if (fault === 'revision' && String(file).endsWith('.credential-revision')) throw Object.assign(new Error('PRIVATE-SENTINEL ' + file), { code: 'EACCES' });
@@ -21,6 +21,9 @@ const preload = `
   };
   const stat = fs.lstatSync;
   fs.lstatSync = (file, ...args) => {
+    if (fault.startsWith('default-alias-') && String(file).endsWith('Default.json')) {
+      throw Object.assign(new Error('PRIVATE-SENTINEL ' + file), { code: fault.split('-').at(-1) });
+    }
     if (fault === 'pending' && String(file).endsWith('.credential-pending')) throw Object.assign(new Error('PRIVATE-SENTINEL ' + file), { code: 'EACCES' });
     return stat(file, ...args);
   };
@@ -77,6 +80,16 @@ describe('credential state runtime JSON boundary', () => {
       expect(result.stdout + result.stderr).not.toContain(home);
     });
   }
+
+  it.each(['EACCES', 'EPERM'])('redacts %s while checking the legacy Windows default alias', code => {
+    const result = diagnostic('default', ['--profile', 'Default', 'config', 'show', '--json'], `default-alias-${code}`);
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).not.toMatch(/PRIVATE-SENTINEL|FIXTURE-TOKEN|FIXTURE-SECRET|Error:|at file:/);
+    expect(result.stdout + result.stderr).not.toContain(home);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      schemaVersion: '1.2', error: { code: 1, kind: 'runtime', message: expect.stringMatching(/permissions/i) },
+    });
+  });
 
   it('gives an actionable text error without a stack', () => {
     const result = diagnostic('config', ['doctor', '--section', 'credentials'], 'revision');

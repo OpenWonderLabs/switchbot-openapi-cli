@@ -217,6 +217,14 @@ describe('Windows Credential Manager profile aliases', () => {
   beforeEach(() => { Object.defineProperty(process, 'platform', { value: 'win32' }); });
   afterEach(() => { Object.defineProperty(process, 'platform', { value: platform }); });
 
+  function restartReader() {
+    // Rebuild the Windows index without relocating the original recovery scope.
+    __resetPrimedCredentials();
+    vi.mocked(os.homedir).mockReturnValue(path.join(home, 'other-home'));
+    readCredentialScope('default', true);
+    vi.mocked(os.homedir).mockReturnValue(home);
+  }
+
   it.each(['Work', 'DEFAULT'])('retires %s caches, subscriptions and waiting writers when its alias changes', async profile => {
     const alias = profile.toLowerCase();
     const cache = new IdempotencyCache(60_000, 8, readCredentialScope);
@@ -295,6 +303,83 @@ describe('Windows Credential Manager profile aliases', () => {
     expect(fs.existsSync(profileFilePath('Work'))).toBe(false);
   });
 
+  it('protects a backup created via --config after a long-lived reader indexed a legacy guard', async () => {
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.credential-revision'), 'keychain:pre-upgrade');
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('personal');
+    const file = profileFilePath('work');
+    process.argv.push('--config', file);
+    await saveCredentialTarget(await captureCredentialTarget('default'), old);
+    expect(loadConfig()).toEqual(old);
+    process.argv = ['node', 'switchbot'];
+    for (const profile of ['work', 'WORK', 'Work']) {
+      await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
+      expect(withRequestContext({ profile }, tryLoadConfig)).toBeNull();
+      await expect(captureCredentialTarget(profile)).rejects.toThrow(/keychain/i);
+    }
+  });
+
+  it.each(['pending', 'revision'])('isolates unreadable legacy %s state to its known owner', async kind => {
+    write(path.join(home, '.switchbot', 'profiles', 'Work.json'), old);
+    const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    if (kind === 'pending') fs.writeFileSync(path.join(dir, '.credential-pending'), '{truncated');
+    else fs.mkdirSync(path.join(dir, '.credential-revision'));
+    boundary.select.mockResolvedValue(createFileBackend());
+    for (const profile of ['personal', 'default']) write(profileFilePath(profile), next);
+    for (const profile of ['personal', 'default']) {
+      await primeCredentials(profile);
+      expect(withRequestContext({ profile }, loadConfig)).toEqual(next);
+    }
+    for (const profile of ['WORK', 'work', 'Work']) {
+      await expect(primeCredentials(profile)).rejects.toThrow(kind === 'pending' ? /pending/i : /revision/i);
+    }
+  });
+
+  it.each(['create', 'delete'])('keeps an interrupted current file %s local when the file is absent on restart', async operation => {
+    write(profileFilePath('personal'), next);
+    const file = profileFilePath('work');
+    if (operation === 'delete') write(file, old);
+    const scope = readCredentialScope('work');
+    await expect(commitCredentialChange(scope, operation === 'delete' ? 'deleted' : 'file', () => {
+      if (operation === 'delete') fs.unlinkSync(file);
+      throw new Error('interrupted');
+    }, { unchanged: () => false })).rejects.toThrow(/verification/);
+    expect(fs.existsSync(file)).toBe(false);
+    restartReader();
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+    expect(() => readCredentialScope('WORK')).toThrow(/in progress or incomplete/);
+    const recovered = await runCli(registerConfigCommand, ['--profile', 'Work', 'config', 'recover', '--json']);
+    expect(JSON.parse(recovered.stdout[0]).data).toEqual({ recovered: true });
+    expect(readCredentialScope('work').requireKeychain).toBe(false);
+  });
+
+  it('recovers a committed --config deletion only via its original selector without blocking another profile', async () => {
+    write(profileFilePath('personal'), next);
+    const file = profileFilePath('work');
+    write(file, old);
+    process.argv.push('--config', file);
+    const scope = readCredentialScope();
+    const blocked = path.join(scope.cacheDir, 'status.json');
+    fs.mkdirSync(blocked, { recursive: true });
+    await expect(commitCredentialChange(scope, 'deleted', () => fs.unlinkSync(file))).rejects.toThrow(/deleted.*synchronization/i);
+    fs.rmdirSync(blocked);
+    process.argv = ['node', 'switchbot'];
+    restartReader();
+    boundary.select.mockResolvedValue(createFileBackend());
+    await primeCredentials('personal');
+    expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
+    const clear = (flags: string[]) => runCli(registerCacheCommand, [...flags, 'cache', 'clear', '--json']);
+    expect((await clear(['--profile', 'work'])).exitCode).toBe(1);
+    expect(() => readCredentialScope('WORK')).toThrow(/in progress or incomplete/);
+    expect(JSON.parse((await clear(['--config', file])).stdout[0]).data.credentialsSynchronized).toBe(true);
+    expect(readCredentialScope('work').requireKeychain).toBe(false);
+  });
+
   it.each(['verification_required', 'committed'])('blocks a legacy %s native write across spellings without a published revision', async state => {
     const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
     const marker = path.join(dir, '.credential-pending');
@@ -314,12 +399,13 @@ describe('Windows Credential Manager profile aliases', () => {
     expect(withRequestContext({ profile: 'personal' }, loadConfig)).toEqual(next);
   });
 
-  it('blocks an ownerless pending write even when the legacy revision was not guarded', async () => {
+  it.each(['before', 'after'])('blocks an ownerless pending write for a backup present %s startup', async timing => {
     const dir = path.join(home, '.switchbot', 'cache', createHash('sha256').update('Work').digest('hex'));
     write(path.join(dir, '.credential-pending'), {
       state: 'verification_required', revision: '84cae174-daa6-40b8-bbbe-592cf205d382',
     });
     fs.writeFileSync(path.join(dir, '.credential-revision'), 'plain-file-revision');
+    if (timing === 'after') readCredentialScope('default');
     write(profileFilePath('work'), old);
     await expect(primeCredentials('WORK')).rejects.toThrow(/incomplete/i);
     expect(store.get).not.toHaveBeenCalled();
