@@ -1,0 +1,52 @@
+packages/openclaw-skill/package.json
+  s_9620e37bffd92a::t_135dcce2bbd541 3
+.claude-plugin/marketplace.json
+  s_9620e37bffd92a::t_135dcce2bbd541 11
+docs/host-compatibility.md
+  s_9620e37bffd92a::t_135dcce2bbd541 5-8
+packages/codex-plugin/.codex-plugin/plugin.json
+  s_9620e37bffd92a::t_135dcce2bbd541 3
+CHANGELOG.md
+  s_9620e37bffd92a::t_936a255b849d8d 12-13,16-19
+  s_9620e37bffd92a::t_3078df23f23371 23-25,29-34
+packages/claude-code-plugin/plugins/switchbot/.claude-plugin/plugin.json
+  s_9620e37bffd92a::t_135dcce2bbd541 4
+packages/claude-code-plugin/package.json
+  s_9620e37bffd92a::t_135dcce2bbd541 3
+packages/gemini-extension/gemini-extension.json
+  s_9620e37bffd92a::t_135dcce2bbd541 3
+packages/openclaw-skill/README.md
+  s_9620e37bffd92a::t_135dcce2bbd541 53,80
+packages/gemini-extension/package.json
+  s_9620e37bffd92a::t_135dcce2bbd541 3
+packages/claude-code-plugin/.claude-plugin/marketplace.json
+  s_9620e37bffd92a::t_135dcce2bbd541 13
+README.md
+  s_9620e37bffd92a::t_135dcce2bbd541 162-163
+packages/codex-plugin/package.json
+  s_9620e37bffd92a::t_135dcce2bbd541 3
+packages/openclaw-skill/.claude-plugin/plugin.json
+  s_9620e37bffd92a::t_135dcce2bbd541 4
+package.json
+  s_9620e37bffd92a::t_135dcce2bbd541 3
+packages/codex-plugin/plugins/switchbot/.codex-plugin/plugin.json
+  s_9620e37bffd92a::t_135dcce2bbd541 3
+package-lock.json
+  s_9620e37bffd92a::t_d0198afe930c36 3,10,6899,6921,6944,6958
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2108e6aefc9c837e20ad189718e9562739c93fc3",
+  "prompts": {},
+  "sessions": {
+    "s_9620e37bffd92a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cfe-3c99-7ee3-bb02-9117bdcaae15",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
