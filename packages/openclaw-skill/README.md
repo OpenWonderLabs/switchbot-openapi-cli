@@ -50,7 +50,7 @@ openclaw plugins install --link --force --accept-capabilities ./packages/opencla
 
 ```bash
 npm pack ./packages/openclaw-skill
-openclaw plugins install --force --accept-capabilities ./switchbot-openclaw-skill-0.2.0.tgz
+openclaw plugins install --force --accept-capabilities ./switchbot-openclaw-skill-0.3.0.tgz
 ```
 
 The prepack hook bundles the installed YAML runtime dependency. Archive
@@ -77,7 +77,7 @@ by the npm package name. For archive upgrades, reinstall the new tarball;
 If a previous uninstall left the plugin disabled, explicitly enable it.
 
 ```bash
-openclaw plugins install --force --accept-capabilities ./switchbot-openclaw-skill-0.2.0.tgz
+openclaw plugins install --force --accept-capabilities ./switchbot-openclaw-skill-0.3.0.tgz
 openclaw plugins enable switchbot
 openclaw plugins uninstall switchbot
 ```
