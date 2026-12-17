@@ -1,0 +1,31 @@
+CHANGELOG.md
+  s_9620e37bffd92a::t_9dbd2c0114e721 31-32
+src/credentials/scope.ts
+  s_9620e37bffd92a::t_23c350f6326a54 148-152
+  s_9620e37bffd92a::t_ec97764ffd6048 7,81,83,86,89,102-118,125-130,132,136,143-147,153,156,167,178,180,182-183,185-188,209,233,291-292
+tests/credentials/write-safety.test.ts
+  s_9620e37bffd92a::t_dfda2317715806 220-227,351,358-379,402,408
+  s_9620e37bffd92a::t_a32a583af880f3 306-350,352-357,380-382
+src/credentials/files.ts
+  s_9620e37bffd92a::t_8ff939d55eee56 20-28,34
+tests/commands/credential-diagnostics.test.ts
+  s_9620e37bffd92a::t_ee65858fc3c85f 16,24-26,84-92
+  s_9620e37bffd92a::t_e3b965e04c3b4b 15
+  s_9620e37bffd92a::t_a4bdf582eeab42 93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3631bb2a86366394b39f1c0a18fc217cfb893786",
+  "prompts": {},
+  "sessions": {
+    "s_9620e37bffd92a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cfe-3c99-7ee3-bb02-9117bdcaae15",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
