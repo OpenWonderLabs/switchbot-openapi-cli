@@ -1,0 +1,116 @@
+src/index.ts
+  s_5fca8f0db87b81::t_6e7f4d50ccd023 28-31
+src/config.ts
+  s_5fca8f0db87b81::t_432dbf3cb8b762 57,61-64,89
+src/utils/output.ts
+  s_5fca8f0db87b81::t_432dbf3cb8b762 372-377
+src/utils/help-json.ts
+  s_5fca8f0db87b81::t_17227888666020 2,37,74-76
+  s_5fca8f0db87b81::t_cd35450ab034f4 77
+src/commands/agent-bootstrap.ts
+  s_5fca8f0db87b81::t_5a546447a1fea4 10-14,52-53,98,104,108-127,129-132,135-137,255-256,273
+  s_5fca8f0db87b81::t_a04f62bd70bf12 128,134
+  s_5fca8f0db87b81::t_5a78f883ea51b2 2
+  s_5fca8f0db87b81::t_17227888666020 133
+src/auth/background-scan-login.ts
+  s_5fca8f0db87b81::t_01d92802d8c545 18,70-71,172,197
+  s_5fca8f0db87b81::t_2bc9141f06abd2 90-97
+  s_5fca8f0db87b81::t_fe2d30b4bdb513 223,227
+  s_5fca8f0db87b81::t_5a78f883ea51b2 8,16
+  s_5fca8f0db87b81::t_2a67e2f38636fa 11,17,87,107,113-114,121-130,135,153,203,234-237,249,253-258
+src/auth/login-recovery.ts
+  s_5fca8f0db87b81::t_99441a106ca8f4 1-26
+tests/commands/scan-login.test.ts
+  s_5fca8f0db87b81::t_13839e829f4b00 363,1542-1550
+  s_5fca8f0db87b81::t_dd554f3401624f 488-489,491-497
+  s_5fca8f0db87b81::t_92679306553724 679-686
+  s_5fca8f0db87b81::t_a06d1e74236da1 332,630-641,645-649
+  s_5fca8f0db87b81::t_24dbcfb5eb1809 107,659-669
+  s_5fca8f0db87b81::t_02c6e3362ae2fa 535
+  s_5fca8f0db87b81::t_8a470a1e388a56 179,670-676
+  s_5fca8f0db87b81::t_9b8c1fb729efb7 169-170,582-590,650,777-780,796
+  s_5fca8f0db87b81::t_559cec5c390cf1 530-534,536-555
+  s_5fca8f0db87b81::t_1a526f07c5aea2 556-564,580-581
+  s_5fca8f0db87b81::t_902ab06b5959d8 168,591-611,614-617
+  s_5fca8f0db87b81::t_1517e36bdf3636 490
+  s_5fca8f0db87b81::t_9dbe8ce623f0a5 208,565-579
+  s_5fca8f0db87b81::t_2c07d34e8b2a62 505,512-527
+  s_5fca8f0db87b81::t_5a0d6b14d49fc2 612-613,618-629
+  s_5fca8f0db87b81::t_b020cdc5e2d2d3 642-644
+  s_5fca8f0db87b81::t_052a974d285420 651-658,677-678
+  s_5fca8f0db87b81::t_6093360c2db621 738-747
+  s_5fca8f0db87b81::t_b9427aa36f658d 748-757
+  s_5fca8f0db87b81::t_cbcc80ca2434ea 498-504,506-511,528
+  s_5fca8f0db87b81::t_b083dddec6c00d 813-815
+  s_5fca8f0db87b81::t_a04f62bd70bf12 762
+  s_5fca8f0db87b81::t_9d64b5b5089889 1552-1561
+  s_5fca8f0db87b81::t_4a6b0c59938886 529,1551
+tests/commands/auth.test.ts
+  s_5fca8f0db87b81::t_9fea228c450458 481-490
+src/auth/scan-session.ts
+  s_5fca8f0db87b81::t_b020cdc5e2d2d3 28
+  s_5fca8f0db87b81::t_62b628a3c09718 34
+  s_5fca8f0db87b81::t_fe2d30b4bdb513 1,27,63
+  s_5fca8f0db87b81::t_bf85863f8dc1e8 35,142,165-168
+  s_5fca8f0db87b81::t_4091fd4134b6ec 132
+src/auth/local-scan-login.ts
+  s_5fca8f0db87b81::t_5a78f883ea51b2 60-62
+  s_5fca8f0db87b81::t_62b628a3c09718 55,82
+  s_5fca8f0db87b81::t_b79534ca52b3ec 54,56-59,68,81,83-86,105,119,122,153
+src/commands/auth.ts
+  s_5fca8f0db87b81::t_b79534ca52b3ec 247,257,259-261,269,300,304,341
+  s_5fca8f0db87b81::t_a2386e0c743811 612-613
+  s_5fca8f0db87b81::t_17227888666020 44,602-607
+  s_5fca8f0db87b81::t_90ba264def94cc 229-243,280-282,286-291
+  s_5fca8f0db87b81::t_5a78f883ea51b2 38,137-139
+  s_5fca8f0db87b81::t_fe2d30b4bdb513 32,102-103,105,109,115-116,135,248,276-278,283-285,301,340,611,614,622
+  s_5fca8f0db87b81::t_dae25c50c18cb8 129-132,136
+  s_5fca8f0db87b81::t_deaa7ae1dca33d 23,118-120
+  s_5fca8f0db87b81::t_80751e114c186c 156,160,314-322,367,601,626-630
+  s_5fca8f0db87b81::t_bf85863f8dc1e8 302-303,305,307
+  s_5fca8f0db87b81::t_5a4d5b2b8c7ece 346-351,624
+  s_5fca8f0db87b81::t_01d92802d8c545 33,95-98
+  s_5fca8f0db87b81::t_1517e36bdf3636 615-617
+  s_5fca8f0db87b81::t_853c1ca9ae58b6 18,610
+  s_5fca8f0db87b81::t_5405c7d700a44a 618-621,623,625
+  s_5fca8f0db87b81::t_b020cdc5e2d2d3 121-128,134
+src/auth/agent-scan-login.ts
+  s_5fca8f0db87b81::t_5a78f883ea51b2 70-73,115,117
+  s_5fca8f0db87b81::t_4091fd4134b6ec 93-98,126-127
+  s_5fca8f0db87b81::t_62b628a3c09718 103,105,107,114,118
+  s_5fca8f0db87b81::t_b020cdc5e2d2d3 67-69,77
+  s_5fca8f0db87b81::t_bf85863f8dc1e8 3,11,29,34-36
+  s_5fca8f0db87b81::t_fe2d30b4bdb513 4,12,45-46
+  s_5fca8f0db87b81::t_b79534ca52b3ec 5-6,24-27,32-33,37-42,44,47,76,80-81,84,99-102,104,106,108-110,113,116,119-121
+  s_5fca8f0db87b81::t_8270b4e544da9a 128
+src/auth/scan-exchange.ts
+  s_5fca8f0db87b81::t_5a78f883ea51b2 3
+  s_5fca8f0db87b81::t_01d92802d8c545 30-31,40-41,44-46
+src/auth/login-timings.ts
+  s_5fca8f0db87b81::t_4091fd4134b6ec 1-2,4
+  s_5fca8f0db87b81::t_fe2d30b4bdb513 3,5-10
+src/auth/terminal-scan-login.ts
+  s_5fca8f0db87b81::t_5a78f883ea51b2 186,188
+  s_5fca8f0db87b81::t_b020cdc5e2d2d3 61,80
+  s_5fca8f0db87b81::t_aa992e3afc91e1 78-79
+src/install/auth-hint.ts
+  s_5fca8f0db87b81::t_17227888666020 4-14
+src/auth/scan-page.ts
+  s_5fca8f0db87b81::t_b79534ca52b3ec 21,25-26,45,47,50-51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "049b125778a7435dadebbeb50e23531031c8b729",
+  "prompts": {},
+  "sessions": {
+    "s_5fca8f0db87b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a283b0-f61b-77a0-a2d1-6ef51d398d0c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
