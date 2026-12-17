@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
+import { loginRecovery, type LoginRecovery } from './login-recovery.js';
+import { timed, type LoginTimings } from './login-timings.js';
+import { startScanViewer } from './local-scan-login.js';
+import { launchLoginPage } from './login-launcher.js';
 import { attachScanOAuth } from './scan-oauth.js';
 import { createScanSession, type LocalScanStatus, type ScanLoginOptions } from './scan-session.js';
 
 export interface AgentScanStatus extends LocalScanStatus {
+  recovery?: LoginRecovery;
+  timings?: LoginTimings;
   sessionId: string;
   replacing: boolean;
 }
@@ -15,17 +21,30 @@ export interface AgentScanStart extends AgentScanStatus {
 
 export type AgentScanLogin = Awaited<ReturnType<typeof startAgentScan>>;
 
-/** Only the initial, explicitly requested private presentation carries the image and URL. */
-export async function startAgentScan(options: ScanLoginOptions & { replacing: boolean }) {
+export type DisplayState = 'open_requested' | 'page_requested' | 'unavailable';
+
+export async function startAgentScan(options: ScanLoginOptions & { replacing: boolean },
+  onDisplay?: (state: DisplayState) => void) {
   const sessionId = randomUUID();
-  const scan = await createScanSession(options);
-  const content = scan.takeQrContent();
-  if (!content) throw new Error(scan.status().message);
+  let recovery: LoginRecovery | undefined;
   let png: Buffer | undefined;
   let verificationUrl: string | undefined;
+  const release = () => { png = undefined; verificationUrl = undefined; };
+  const scan = await createScanSession({
+    ...options,
+    onFailure(error) { if (onDisplay) recovery = loginRecovery(error); },
+    onScanChange(scanned) {
+      if (scanned && onDisplay) release();
+      options.onScanChange?.(scanned);
+    },
+  });
+  const content = scan.takeQrContent();
+  if (!content) throw new Error(scan.status().message);
   try {
-    verificationUrl = await attachScanOAuth(scan);
-    png = await QRCode.toBuffer(content, { margin: 4, width: 600 });
+    [verificationUrl, png] = await Promise.all([
+      timed(options.timings, 'oauthPrepare', () => attachScanOAuth(scan, { onUnavailable: () => { verificationUrl = undefined; } })),
+      timed(options.timings, 'qrRender', () => QRCode.toBuffer(content, { margin: 4, width: 600 })),
+    ]);
   } catch {
     scan.close();
     throw new Error('Could not prepare the private SwitchBot QR code.');
@@ -45,16 +64,24 @@ export async function startAgentScan(options: ScanLoginOptions & { replacing: bo
       // An agent reply or a receipt must not include upstream response bodies, paths or grants.
       message = 'Sign-in failed. Check the account and network before starting a new login.';
     }
-    return { ...result, sessionId, replacing: options.replacing, message };
+    if (options.credentialNotice && (result.state === 'waiting_scan' || result.state === 'awaiting_confirmation')) {
+      message += ` ${options.credentialNotice}`;
+    }
+    return {
+      ...result, sessionId, replacing: options.replacing, message,
+      ...(recovery && { recovery }), ...(options.timings && { timings: options.timings }),
+    };
   };
 
+  let delivered = false;
+  /** Only the initial, explicitly requested private presentation carries the image and URL. */
   function takePresentation(output?: (image: Buffer) => void): AgentScanStart {
     const result = status();
-    if (!png || result.state !== 'waiting_scan') return result;
+    if (delivered || !png || result.state !== 'waiting_scan') return result;
+    delivered = true;
     const image = png;
     const url = verificationUrl;
-    png = undefined;
-    verificationUrl = undefined;
+    if (!onDisplay) release();
     output?.(image);
     const hint = url ? ' Or open the SwitchBot sign-in link on this machine.' : ' Browser sign-in is unavailable; use the QR code.';
     return {
@@ -63,13 +90,41 @@ export async function startAgentScan(options: ScanLoginOptions & { replacing: bo
     };
   }
 
-  const approved = scan.waitForApproval();
-  void approved.then(() => { png = undefined; verificationUrl = undefined; });
+  const approved = timed(options.timings, 'approvalWait', () => scan.waitForApproval());
+  let approvedAt: number | undefined;
+  void approved.then(ok => {
+    release();
+    if (ok && options.timings) approvedAt = performance.now();
+  });
+
+  // Only the CLI worker can reopen its own QR. The private viewer cannot
+  // confirm, cancel, create another challenge or bind a second OAuth callback.
+  let viewer: Awaited<ReturnType<typeof startScanViewer>>;
+  async function currentImage() {
+    try {
+      if (!png || !await options.canRedisplay?.()) return undefined;
+      const { state, expiresAt } = scan.status();
+      if (state === 'waiting_scan' && Date.now() < Date.parse(expiresAt)) return png;
+    } catch { /* A credential change in progress invalidates display. */ }
+    return undefined;
+  }
   return {
     sessionId, status, takePresentation, approved, close: scan.close, wait: scan.wait,
+    async show() {
+      if (!onDisplay || !await currentImage()) return onDisplay?.('unavailable');
+      viewer ??= await startScanViewer(scan, {
+        image: currentImage, link: () => verificationUrl, viewed: () => onDisplay('page_requested'),
+      }, options.configPath);
+      if (!viewer || !png || scan.status().state !== 'waiting_scan') return onDisplay('unavailable');
+      onDisplay('open_requested');
+      await launchLoginPage(viewer.url, () => onDisplay('unavailable'));
+    },
     async confirm(): Promise<AgentScanStatus> {
       if (scan.status().state !== 'awaiting_confirmation') {
         throw new Error('No sign-in is awaiting confirmation. Check the session status first.');
+      }
+      if (options.timings && approvedAt !== undefined) {
+        options.timings.confirmationWaitMs = Math.round(performance.now() - approvedAt);
       }
       await scan.confirm();
       return status();

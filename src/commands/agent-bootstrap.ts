@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { agentLoginFlow } from '../install/auth-hint.js';
 import { printJson, exitWithError } from '../utils/output.js';
 import { loadCache } from '../devices/cache.js';
 import {
@@ -6,6 +7,11 @@ import {
   deriveSafetyTier,
   CATALOG_SCHEMA_VERSION,
 } from '../devices/catalog.js';
+import { getActiveProfile } from '../lib/request-context.js';
+import { getPrimedCredentials } from '../credentials/prime.js';
+import { readCredentialScope } from '../credentials/scope.js';
+import { readConfigForUpdate } from '../credentials/files.js';
+import { controlBackgroundScan } from '../auth/background-scan-login.js';
 import { readProfileMeta } from '../config.js';
 import { todayUsage, DAILY_QUOTA } from '../utils/quota.js';
 import { ALL_STRATEGIES } from '../utils/name-resolver.js';
@@ -43,7 +49,8 @@ const QUICK_REFERENCE = {
   history: ['history range <id> --since 7d', 'history stats <id>'],
   meta: ['devices meta set <id> --alias <name>', 'devices meta list', 'devices meta get <id>'],
   policy: ['policy validate', 'policy new', 'policy migrate'],
-  auth: ['auth keychain describe', 'auth keychain migrate', 'auth keychain get'],
+  auth: ['auth login --agent --json', 'auth qr --no-wait --json', 'auth qr --status', 'auth qr --confirm <sessionId>',
+    'auth qr --cancel <sessionId>', 'auth qr --show <sessionId> --browser', 'auth keychain describe', 'auth keychain migrate', 'auth keychain get'],
 };
 
 interface PolicyStatus {
@@ -88,14 +95,44 @@ interface CredentialsBackend {
   writable: boolean;
 }
 
-async function readCredentialsBackend(): Promise<CredentialsBackend> {
+async function readCredentialsBackend(): Promise<CredentialsBackend | undefined> {
   try {
     const store = await selectCredentialStore();
     const desc = store.describe();
     return { name: store.name, label: desc.backend, writable: desc.writable };
   } catch {
-    return { name: 'file', label: 'File (~/.switchbot/config.json)', writable: true };
+    return undefined;
   }
+}
+
+function localCredentialState(backend?: CredentialsBackend) {
+  if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) return 'present';
+  try {
+    const scope = readCredentialScope();
+    // A failed native lookup also returns null. Never prompt for a keychain unlock here.
+    if (!scope.explicit && (scope.requireKeychain || backend?.name !== 'file')) {
+      return getPrimedCredentials(getActiveProfile() ?? 'default') ? 'present' : 'unknown';
+    }
+    const { token, secret } = readConfigForUpdate(scope.file);
+    if (token?.trim() && secret?.trim()) return 'present';
+    return token !== undefined || secret !== undefined ? 'partial' : 'missing';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function authSummary(backend?: CredentialsBackend) {
+  const credentialState = localCredentialState(backend);
+  const qrSessionState = await controlBackgroundScan('status').then(s => s.state, () => 'unknown');
+  const active = ['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting'].includes(qrSessionState);
+  const uncertain = ['unknown', 'changed', 'verification_required', 'saved_unsynced'].includes(qrSessionState);
+  const action = { missing: 'offer_sign_in', present: 'continue', partial: 'check_credentials', unknown: 'check_credentials' };
+  return {
+    credentialState, verification: 'not_checked', qrSessionState,
+    preferredMethod: 'qr', presentation: 'qr_with_optional_browser_link', requiresPrivateChat: true,
+    agentCommand: agentLoginFlow.start,
+    nextAction: active ? 'check_session' : uncertain ? 'check_credentials' : action[credentialState],
+  };
 }
 
 interface BootstrapOptions {
@@ -215,7 +252,8 @@ Examples:
           dailyLimit: DAILY_QUOTA,
         },
         policyStatus: readPolicyStatus(),
-        credentialsBackend,
+        credentialsBackend: credentialsBackend ?? { name: 'file', label: 'File (~/.switchbot/config.json)', writable: true },
+        auth: await authSummary(credentialsBackend),
         devices: cachedDevices,
         catalog: {
           scope,
@@ -232,7 +270,7 @@ Examples:
       const VALID_SECTIONS = new Set([
         'schemaVersion', 'generatedAt', 'cliVersion', 'identity', 'quickReference',
         'safetyTiers', 'nameStrategies', 'profile', 'quota', 'policyStatus',
-        'credentialsBackend', 'devices', 'catalog', 'hints',
+        'credentialsBackend', 'auth', 'devices', 'catalog', 'hints',
       ]);
 
       let finalPayload: Record<string, unknown> = payload as Record<string, unknown>;

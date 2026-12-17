@@ -58,7 +58,7 @@ const TIMED_OUT = Symbol('timed out');
 const PROFILE_PREFIX = 'profile ';
 
 async function askForConsent(
-  scan: ScanSession, { profile, replacing }: TerminalLoginTarget, deadline: number, canChoose = false,
+  scan: ScanSession, { profile, replacing, configPath, credentialNotice }: TerminalLoginTarget, deadline: number, canChoose = false,
 ): Promise<string | typeof TIMED_OUT | undefined> {
   const prompt = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
   prompt.on('SIGINT', scan.close);
@@ -75,7 +75,9 @@ async function askForConsent(
     : canChoose
       ? 'Press Enter to authorize OpenAPI access, or type a profile name: '
       : 'Press Enter to authorize OpenAPI access: ';
-  process.stderr.write(`${CLEAR_SCREEN}${status()}  ·  Ctrl+C to cancel\nSign-in confirmed.\nProfile: ${profile}\n`);
+  const destination = configPath ? 'File (--config)' : `Profile: ${profile}`;
+  process.stderr.write(`${CLEAR_SCREEN}${status()}  ·  Ctrl+C to cancel\nSign-in confirmed.\n${destination}\n`);
+  if (credentialNotice) process.stderr.write(`${credentialNotice}\n`);
   if (replacing && canChoose) {
     process.stderr.write(`To choose another profile, type "${PROFILE_PREFIX}<name>" (e.g. "${PROFILE_PREFIX}work").\n`);
   }
@@ -181,8 +183,9 @@ export async function runTerminalScanLogin(
     const footerRows = Math.ceil(Math.max(url?.length ?? 0, unavailable.length) / columns);
     const automatic = choice === 'profile' || choice === 'config';
     const destination = choice === 'config' ? 'File (--config)' : `Profile: ${options.profile}`;
+    const warning = options.credentialNotice ? `. ${options.credentialNotice}` : '';
     const notice = automatic
-      ? `${destination}  ·  Sign-in will ${options.replacing ? 'replace' : 'save'} OpenAPI credentials automatically`
+      ? `${destination}  ·  Sign-in will ${options.replacing ? 'replace' : 'save'} OpenAPI credentials automatically${warning}`
       : '';
     const noticeRows = Math.ceil(notice.length / columns);
     const qr = terminalQr(content, noticeRows + captionRows + footerRows);

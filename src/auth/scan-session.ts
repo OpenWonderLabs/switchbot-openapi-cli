@@ -1,3 +1,4 @@
+import { timed, type LoginTimings } from './login-timings.js';
 import { createScanChallenge, pollScanChallenge, redeemScanChallenge } from './scan-exchange.js';
 import type { ExchangeResult } from './token-exchange.js';
 import { CredentialSyncError, CredentialMutationUncertainError } from '../credentials/change.js';
@@ -23,11 +24,15 @@ export interface LocalScanLogin {
 }
 
 export interface ScanLoginOptions {
+  timings?: LoginTimings;
+  credentialNotice?: string;
   profile: string;
   /** Only the loopback viewer may render this path. Never copy it into status. */
   configPath?: string;
   save: (credentials: ExchangeResult, beginCommit: () => void) => Promise<{ backend: string; revision: string }>;
   isCurrent: (revision: string) => boolean;
+  canRedisplay?: () => Promise<boolean>;
+  onFailure?: (error: unknown) => void;
   onScanChange?: (scanned: boolean) => void;
 }
 
@@ -55,7 +60,7 @@ const MESSAGES: Record<State, string> = {
 
 export async function createScanSession(options: ScanLoginOptions, controller = new AbortController()): Promise<ScanSession> {
   const { signal } = controller;
-  const challenge = await createScanChallenge(signal);
+  const challenge = await timed(options.timings, 'challengeRequest', () => createScanChallenge(signal));
   signal.throwIfAborted();
   const expiresAt = new Date(challenge.expiresAt).toISOString();
   let state: State = 'waiting_scan';
@@ -124,7 +129,7 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
     const redeem = exchange;
     exchange = undefined;
     try {
-      const credentials = await redeem();
+      const credentials = await timed(options.timings, 'exchange', redeem);
       signal.throwIfAborted();
       saved = await destination.save(credentials, () => {
         // Last cancellable point. Native stores may make several asynchronous
@@ -134,6 +139,7 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
       });
       finish('connected');
     } catch (error) {
+      options.onFailure?.(error);
       if (error instanceof CredentialSyncError) finish('saved_unsynced', error.message);
       else if (error instanceof CredentialMutationUncertainError) finish('verification_required', error.message);
       else finish('failed', error instanceof Error ? error.message : MESSAGES.failed);
@@ -156,7 +162,10 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
       state = result.state;
       timer = setTimeout(() => { void poll(); }, Math.min(result.pollMs, challenge.expiresAt - Date.now()));
     } catch (error) {
-      if (pending()) finish('failed', error instanceof Error ? error.message : MESSAGES.failed);
+      if (pending()) {
+        options.onFailure?.(error);
+        finish('failed', error instanceof Error ? error.message : MESSAGES.failed);
+      }
     }
   }
 

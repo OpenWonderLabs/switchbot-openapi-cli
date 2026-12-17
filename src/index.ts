@@ -25,6 +25,10 @@ program.hook('preAction', async (_, command) => {
   if (command.name() === 'recover' && (command.parent?.name() === 'keychain' || command.parent?.name() === 'config')) return;
   try {
     if (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) readCredentialScope();
+    // QR controls only read private receipts. At start, the worker captures
+    // the authoritative credential target with strict, per-field reads.
+    if (command.parent?.name() === 'auth' &&
+        (command.name() === 'qr' || (command.name() === 'login' && command.opts().agent))) return;
     await primeCredentials(getActiveProfile() ?? 'default');
   } catch (error) {
     if (!(error instanceof KeychainCredentialsUnavailableError || error instanceof CredentialChangePendingError)) throw error;

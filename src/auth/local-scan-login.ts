@@ -51,13 +51,21 @@ export async function startLocalScanLogin(options: ScanLoginOptions & {
   };
 }
 
-async function startScanViewer(session: ScanSession, content: string, configPath?: string) {
+export interface QrReplay {
+  image: () => Promise<Buffer | undefined>;
+  link: () => string | undefined;
+  viewed: () => void;
+}
+
+export async function startScanViewer(session: ScanSession, source: string | QrReplay, configPath?: string) {
+  const replay = typeof source === 'string' ? undefined : source;
+  let content = typeof source === 'string' ? source : '';
   const route = `/${randomBytes(24).toString('base64url')}`;
   let origin: string;
   let actionResponse: Promise<void> | undefined;
   let viewed = false;
   let image: Promise<string> | undefined;
-  let verificationUrl = await attachScanOAuth(session, {
+  let verificationUrl = replay ? undefined : await attachScanOAuth(session, {
     returnTo: 'page',
     onUnavailable() { verificationUrl = undefined; },
   });
@@ -70,7 +78,12 @@ async function startScanViewer(session: ScanSession, content: string, configPath
   async function render(res: ServerResponse, httpStatus = 200) {
     let png = '';
     let status = session.status();
-    if (status.state === 'waiting_scan') {
+    if (replay && status.state === 'waiting_scan') {
+      const original = await replay.image();
+      if (!original) { res.writeHead(410).end(); return; }
+      png = 'data:image/png;base64,' + original.toString('base64');
+      replay.viewed();
+    } else if (status.state === 'waiting_scan') {
       // Terminal-only logins never need a PNG. Reuse it across page refreshes.
       try {
         image ??= QRCode.toDataURL(content, { margin: 4, width: 600 });
@@ -89,7 +102,7 @@ async function startScanViewer(session: ScanSession, content: string, configPath
       'Referrer-Policy': 'same-origin',
       'Content-Type': 'text/html; charset=utf-8',
     });
-    res.end(renderScanPage(status, route, png, nonce, configPath, verificationUrl));
+    res.end(renderScanPage(status, route, png, nonce, configPath, replay ? replay.link() : verificationUrl, !!replay));
   }
 
   const server = createServer(async (req, res) => {
@@ -103,10 +116,10 @@ async function startScanViewer(session: ScanSession, content: string, configPath
       const { state, message } = session.status();
       res.writeHead(200, {
         'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff',
-      }).end(JSON.stringify({ state, message, ...(state === 'waiting_scan' && !verificationUrl && { linkUnavailable: true }) }));
+      }).end(JSON.stringify({ state, message, ...(state === 'waiting_scan' && !(replay ? replay.link() : verificationUrl) && { linkUnavailable: true }) }));
       return;
     }
-    if (req.method !== 'POST' || (req.url !== `${route}/confirm` && req.url !== `${route}/cancel`)) {
+    if (replay || req.method !== 'POST' || (req.url !== `${route}/confirm` && req.url !== `${route}/cancel`)) {
       res.writeHead(404).end(); return;
     }
     if (req.headers.origin !== origin) { res.writeHead(403).end(); return; }
@@ -137,7 +150,7 @@ async function startScanViewer(session: ScanSession, content: string, configPath
   });
   if (!bound) return;
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  server.on('error', () => session.fail('The private QR viewer stopped.'));
+  server.on('error', () => { if (!replay) session.fail('The private QR viewer stopped.'); });
   void session.wait().then(() => {
     // Give open pages time for one final status poll.
     if (!viewed && !actionResponse) {

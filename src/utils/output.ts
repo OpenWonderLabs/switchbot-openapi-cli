@@ -369,7 +369,12 @@ export function handleError(error: unknown): never {
     process.exit(0);
   }
 
-  const payload = buildErrorPayload(error);
+  const result = buildErrorPayload(error);
+  // Only enrich standalone CLI responses. MCP shares buildErrorPayload's strict schema.
+  const payload = result.subKind === 'auth-failed' ? {
+    ...result,
+    recovery: { reason: 'AUTH_INVALID', action: 'offer_sign_in', preferredMethod: 'qr', requiresExplicitStart: true, requiresPrivateChat: true },
+  } : result;
 
   if (isJsonMode()) {
     // Bug #SYS-1: Under --json, route the structured envelope to stdout so

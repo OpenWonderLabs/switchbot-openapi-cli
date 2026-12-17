@@ -478,6 +478,16 @@ describe('auth login', () => {
     verifyCredsMock.mockReset();
   });
 
+  it.each([['browser', '--method', 'browser'], ['legacy JSON'], ['explicit timeout', '--timeout', '30']])(
+    'preserves blocking %s login until verification and save', async (_label, ...flags) => {
+      browserLoginMock.mockResolvedValue({ token: 'tok-abc123', secret: 'sec-xyz987' });
+      verifyCredsMock.mockResolvedValue({ ok: true });
+      selectMock.mockResolvedValue(makeStore({ writable: true }));
+      const res = await runCli(['auth', 'login', '--json', ...flags]);
+      expect(res.exitCode).toBe(0);
+      expect(JSON.parse(res.stdout.join('')).data).toMatchObject({ loggedIn: true, verified: true });
+    });
+
   it('saves credentials and exits 0 on success', async () => {
     browserLoginMock.mockResolvedValue({ token: 'tok-abc123', secret: 'sec-xyz987' });
     verifyCredsMock.mockResolvedValue({ ok: true });

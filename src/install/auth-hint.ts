@@ -1,6 +1,17 @@
 import { getActiveProfile } from '../lib/request-context.js';
 import { getConfigPath } from '../utils/flags.js';
 
+export const agentLoginFlow = {
+  requiresPrivateChat: true,
+  requiresExplicitStart: true,
+  start: ['auth', 'login', '--agent', '--json'],
+  presentation: 'Show the QR directly (prefer --output with a new private PNG). Include any official link unchanged for use on the same machine. Never redraw, forward or print Base64.',
+  endTurnAfterPresentation: true,
+  status: 'Keep the same profile or config. When the user returns, use auth qr --status <sessionId>.',
+  confirm: 'Only in awaiting_confirmation with explicit personal sign-in and save or replacement consent, use auth qr --confirm <sessionId>.',
+  resume: 'Only after connected, revalidate the original request before continuing.',
+} as const;
+
 /** Keep recovery commands scoped without copying a local filename into logs or chat. */
 export function credentialCommand(profile = getActiveProfile()): string {
   if (getConfigPath()) return 'switchbot --config "$SWITCHBOT_CONFIG"';

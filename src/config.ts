@@ -54,11 +54,14 @@ export function listProfiles(): string[] {
     .sort();
 }
 
-function configError(message: string, hint: string): never {
+function configError(message: string, hint: string, missing = false): never {
   // A signing read can fail even after an MCP tool's credential preflight.
   // Only a standalone CLI command owns the process and its output streams.
   if (requestContext.getStore()?.transport === 'mcp') throw new Error(message);
-  exitWithError({ code: 1, kind: 'runtime', message, hint });
+  const recovery = missing
+    ? { reason: 'AUTH_REQUIRED', action: 'offer_sign_in', preferredMethod: 'qr', requiresExplicitStart: true, requiresPrivateChat: true }
+    : { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' };
+  exitWithError({ code: 1, kind: 'runtime', message, hint, extra: { recovery } });
 }
 
 export function loadConfig(): SwitchBotConfig {
@@ -83,7 +86,7 @@ export function loadConfig(): SwitchBotConfig {
     const profile = getActiveProfile();
     const target = getConfigPath() ? ' for the specified --config file' : profile ? ` for profile "${profile}"` : '';
     configError(`No credentials configured${target}.`,
-      `${signInHint()}\nManual alternatives: ${credentialCommand()} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.`);
+      `${signInHint()}\nManual alternatives: ${credentialCommand()} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.`, true);
   }
 
   let cfg: SwitchBotConfig;

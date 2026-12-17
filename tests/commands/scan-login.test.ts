@@ -104,6 +104,7 @@ const boundaries = `
     if (command === 'secret-tool' && args[0] === 'search') return fixture('', options);
     if (command === 'security' || command === 'secret-tool' || encoded.includes('[Win32.CredApi]')) {
       let action, account, value;
+      if (mode === 'partial-native') fs.appendFileSync(process.env.HOME + '/native-access', '1');
       if (command === 'security') {
         action = { 'find-generic-password': 'read', 'add-generic-password': 'write', 'delete-generic-password': 'delete' }[args[0]];
         account = args[args.indexOf('-a') + 1];
@@ -164,6 +165,9 @@ const boundaries = `
     const accepted = (body) => ({ statusCode: 100, body });
     let data;
     if (url.endsWith('/scanlogin/qrcode')) {
+      fs.appendFileSync(process.env.HOME + '/challenge-count', '1');
+      if (mode === 'offline') throw new axios.AxiosError('fixture-private-network', 'ERR_NETWORK', config);
+      if (mode === 'account-down') return { status: 200, data: { statusCode: 500, message: 'fixture-private-body' } };
       if (mode === 'no-scan') {
         writeFileSync(process.env.HOME + '/scan-requested', '');
         throw new Error('Unexpected QR request');
@@ -172,6 +176,7 @@ const boundaries = `
       data = accepted({ qrContent: 'https://example.test/scan/fixture', qrToken: 'fixture-private-qr-token', expiresIn: mode === 'expired' ? 1 : 30, pollInterval: 1 });
     }
     else if (url.endsWith('/scanlogin/status') && config.params?.qrToken === 'fixture-private-qr-token') {
+      if (mode === 'poll-offline') throw new axios.AxiosError('fixture-private-qr-token', 'ETIMEDOUT', config);
       if (mode === 'cancelled') data = accepted({ status: 5 });
       else if (mode === 'scanned' && polls++ === 0) data = accepted({ status: 2 });
       else if (mode === 'linked') data = accepted({ status: 1 });
@@ -200,6 +205,7 @@ const boundaries = `
     else if (url.endsWith('/user/userinfo') && headers.get('Authorization') === 'fixture-oauth-token') data = accepted({ botRegion: 'us' });
     else if (url.endsWith('/openapi/openUser/token') && headers.get('Authorization') === 'fixture-oauth-token') data = accepted({ token: encrypt(token), secretKey: encrypt(secret) });
     else if (url.endsWith('/v1.1/devices')) {
+      if (mode === 'no-scan') throw new axios.AxiosError('denied', 'ERR_BAD_REQUEST', config, {}, { status: 401, data: {} });
       const sign = createHmac('sha256', secret).update(token + headers.get('t') + headers.get('nonce')).digest('base64').toUpperCase();
       if (mode === 'interrupt-verify') process.emit('SIGINT');
       if (mode === 'verification' || headers.get('Authorization') !== token || headers.get('sign') !== sign) data = { statusCode: 190 };
@@ -323,7 +329,7 @@ function cliArgs(...args: string[]) {
 
 function cli(args: string[], mode = '', timeoutMs = 8_000) {
   const env: NodeJS.ProcessEnv = { ...process.env, ...processOptions(mode).env };
-  if (args.some(arg => arg === '--no-wait' || arg.startsWith('--output'))) env.QR_TEST_PRELOAD = boundaries;
+  if (args.some(arg => (arg === '--agent' && args.includes('login')) || arg === '--no-wait' || arg.startsWith('--output'))) env.QR_TEST_PRELOAD = boundaries;
   const child = spawn(process.execPath, cliArgs(...args), { env });
   children.push(child);
   const command = args.includes('qr') ? 'auth qr ' + (['--status', '--confirm', '--cancel', '--no-wait'].find(flag => args.includes(flag)) ?? 'start')
@@ -354,7 +360,7 @@ function cli(args: string[], mode = '', timeoutMs = 8_000) {
 function terminal(
   flag: '--ascii' | '--browser' | '' = '', mode = '', profile = 'work',
   placement: 'before' | 'after' | 'equals' = 'before', extraFlags = '',
-  action: 'auth qr' | 'config set-token' = 'auth qr',
+  action: 'auth qr' | 'auth login' | 'config set-token' = 'auth qr',
 ) {
   const profileArg = !profile ? '' : placement === 'equals' ? '--profile="$PROFILE"' : '--profile "$PROFILE"';
   const configArg = mode !== 'config' ? '' : placement === 'equals' ? '--config="$QR_CONFIG"' : '--config "$QR_CONFIG"';
@@ -479,6 +485,205 @@ describe('trusted agent QR login', () => {
     }, { timeout: 6_000, interval: 150 });
   }
 
+  qrTest.each([
+    ['--agent'], ['--agent', '--no-open', '--json'], ['--agent', '--method', 'browser', '--json'],
+    ['--agent', '--timeout', '120', '--json'], ['--output', 'qr.png', '--json'],
+  ])('rejects conflicting agent login flags before sign-in (case %#)', async flags => {
+    const result = await cli(['auth', 'login', ...flags], 'no-loopback');
+    expect(result.code).toBe(2);
+    expect(result.out + result.err).toMatch(/--agent/);
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  qrTest('starts agent login silently and returns a private PNG before approval', async () => {
+    const png = join(home, 'agent.png');
+    const start = await cli(['auth', 'login', '--agent', '--json', '--output', png], 'linked');
+    expect(start.code).toBe(0);
+    expect(start.err).toBe('');
+    const { data } = JSON.parse(start.out);
+    expect(data).toMatchObject({ state: 'waiting_scan', sessionId: expect.any(String) });
+    expect(data.presentation.kind).toBe('private_png');
+    expect(start.out).not.toMatch(/qrPng|loggedIn|fixture-private/);
+    expect(readFileSync(png).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    oauthCallback(data.verificationUrl);
+    expect(existsSync(urlFile)).toBe(false);
+    expect(existsSync(config)).toBe(false);
+    expect((await qr('--cancel', data.sessionId)).code).toBe(0);
+  });
+
+  qrTest.each(['linked', 'no-loopback'])('describes QR and optional same-machine fallback (%s)', async mode => {
+    const response = await cli(['auth', 'login', '--agent', '--json'], mode);
+    expect(response.code).toBe(0);
+    const { data } = JSON.parse(response.out);
+    expect(data).toMatchObject({
+      state: 'waiting_scan', nextAction: 'present_qr', qrPng: expect.any(String),
+      presentation: { kind: 'inline_png', linkAvailable: mode === 'linked',
+        browserLinkScope: mode === 'linked' ? 'same_machine' : 'unavailable' },
+    });
+    expect(!!data.verificationUrl).toBe(mode === 'linked');
+    const status = await qr('--status', data.sessionId);
+    expect(status.out).not.toMatch(/qrPng|verificationUrl|sp\.oauth/);
+    expect(JSON.parse(status.out).data.nextAction).toBeDefined();
+    expect(JSON.parse((await qr('--cancel', data.sessionId)).out).data.nextAction).toBe('stop');
+  });
+
+  qrTest('discovers QR login and local credential state without creating a session', async () => {
+    const args = ['agent-bootstrap', '--compact', '--sections', 'auth,quickReference'];
+    const bootstrap = async () => {
+      const result = await cli(args, 'no-scan');
+      expect(result.code).toBe(0);
+      expect(result.out).not.toMatch(/private-field|qrPng|verificationUrl|"sessionId"/);
+      return JSON.parse(result.out).data;
+    };
+    const initial = await bootstrap();
+    expect(initial.quickReference.auth).toContain('auth login --agent --json');
+    expect(initial.auth).toMatchObject({
+      credentialState: 'missing', verification: 'not_checked', qrSessionState: 'idle',
+      preferredMethod: 'qr', nextAction: 'offer_sign_in', requiresPrivateChat: true,
+    });
+    for (const [raw, state] of [
+      ['{"secret":"private-field"}', 'partial'],
+      ['{"token":"private-field","secret":"private-field"}', 'present'],
+      ['{invalid', 'unknown'],
+    ]) {
+      writeFileSync(config, raw);
+      expect((await bootstrap()).auth.credentialState).toBe(state);
+    }
+    expect(existsSync(join(home, 'scan-requested'))).toBe(false);
+    expect(existsSync(urlFile)).toBe(false);
+  });
+
+  qrTest.each(['login', 'qr'])('teaches private agent delivery through auth %s JSON help', async cmd => {
+    const help = await cli(['auth', cmd, '--help', '--json']);
+    expect(help.code).toBe(0);
+    expect(JSON.parse(help.out).data.agentFlow).toMatchObject({
+      requiresPrivateChat: true, requiresExplicitStart: true,
+      start: ['auth', 'login', '--agent', '--json'], endTurnAfterPresentation: true,
+      presentation: expect.stringMatching(/QR.*link.*same machine/),
+      confirm: expect.stringMatching(/awaiting_confirmation.*consent.*--confirm/),
+    });
+  });
+
+  qrTest('offers QR recovery only for missing or rejected credentials, never for malformed storage', async () => {
+    const devices = () => cli(['devices', 'list', '--json'], 'no-scan');
+    const missing = await devices();
+    expect(missing.code).toBe(1);
+    expect(JSON.parse(missing.out).error).toMatchObject({
+      kind: 'runtime', code: 1,
+      recovery: { reason: 'AUTH_REQUIRED', action: 'offer_sign_in', preferredMethod: 'qr', requiresExplicitStart: true },
+    });
+    writeFileSync(config, 'broken');
+    expect(JSON.parse((await devices()).out).error.recovery.reason).toBe('AUTH_STORAGE_UNAVAILABLE');
+    writeFileSync(config, JSON.stringify({ token: 'invalid', secret: 'invalid' }));
+    expect(JSON.parse((await devices()).out).error.recovery.reason).toBe('AUTH_INVALID');
+    expect(existsSync(join(home, 'scan-requested'))).toBe(false);
+  });
+
+  qrTest.each(['offline', 'account-down'])('reports sanitized challenge failures through the worker (%s)', async mode => {
+    const response = await cli(['auth', 'login', '--json', '--agent'], mode);
+    expect(response.code).toBe(1);
+    expect(response.out + response.err).not.toContain('fixture-private');
+    expect(JSON.parse(response.out).error.recovery).toMatchObject({
+      reason: mode === 'offline' ? 'AUTH_NETWORK_ERROR' : 'AUTH_UPSTREAM_ERROR',
+      stage: 'challenge', action: mode === 'offline' ? 'check_network' : 'check_service',
+    });
+  });
+
+  qrTest('redisplays the very same private code on request without a second challenge or save', async () => {
+    const start = await background('linked');
+    const show = () => qr('--show', start.sessionId, '--browser');
+    const result = await show();
+    expect(result.code).toBe(0);
+    expect(result.out + result.err).not.toMatch(/qrPng|verificationUrl|127\.0\.0\.1|sp\.oauth|iVBOR/);
+    expect(JSON.parse(result.out).data).toMatchObject({ state: 'waiting_scan', display: 'open_requested' });
+    await vi.waitFor(() => expect(existsSync(urlFile)).toBe(true));
+    const url = readFileSync(urlFile, 'utf8');
+    const response = await fetch(url);
+    const html = await response.text();
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(html).toContain('data:image/png;base64,' + start.qrPng);
+    expect(html).toContain(start.verificationUrl.replaceAll('&', '&amp;'));
+    expect(JSON.parse((await qr('--status', start.sessionId)).out).data.display).toBe('page_requested');
+    expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
+    await fetch(oauthCallback(start.verificationUrl));
+    const approved = await waitForState(start.sessionId, 'awaiting_confirmation');
+    expect(approved.nextAction).toBe('request_save_consent');
+    expect((await show()).code).toBe(1);
+    expect(await (await fetch(url)).text()).not.toMatch(/data:image\/png|<form/);
+    expect((await fetch(url + '/confirm', { method: 'POST', headers: { origin: new URL(url).origin } })).status).toBe(404);
+    expect(existsSync(config)).toBe(false);
+    const done = await qr('--confirm', start.sessionId);
+    expect(JSON.parse(done.out).data).toMatchObject({ state: 'connected', nextAction: 'revalidate_original_task' });
+  }, 15_000);
+
+  qrTest.each(['no-loopback', 'changed-file'])('rejects unsafe or unavailable redisplay without cancelling (%s)', async mode => {
+    const start = await background(mode === 'changed-file' ? 'linked' : mode);
+    if (mode === 'changed-file') writeFileSync(config, JSON.stringify({ token: 'rotated', secret: 'other' }));
+    expect((await qr('--show', start.sessionId)).code).toBe(2);
+    const result = await qr('--show', start.sessionId, '--browser');
+    expect(result.code).toBe(1);
+    expect(result.out + result.err).not.toMatch(/127\.0\.0\.1|rotated|qrPng/);
+    expect(existsSync(urlFile)).toBe(false);
+    expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
+    expect((await qr('--cancel', start.sessionId)).code).toBe(0);
+  }, 9_000);
+
+  qrTest('emits only opt-in phase durations across login and confirmation', async () => {
+    const start = await cli(['auth', 'login', '--agent', '--json', '--timings'], 'linked');
+    expect(start.code).toBe(0);
+    const { data } = JSON.parse(start.out);
+    for (const field of ['startupMs', 'workerStartMs', 'credentialCheckMs', 'challengeRequestMs',
+      'qrRenderMs', 'oauthPrepareMs', 'presentationReadyMs']) {
+      expect(data.timings[field]).toBeGreaterThanOrEqual(0);
+    }
+    await fetch(oauthCallback(data.verificationUrl));
+    await waitForState(data.sessionId, 'awaiting_confirmation');
+    const done = JSON.parse((await qr('--confirm', data.sessionId, '--timings')).out).data;
+    expect(done.timings.approvalWaitMs).toBeGreaterThanOrEqual(0);
+    expect(done.timings.confirmationWaitMs).toBeGreaterThanOrEqual(0);
+    expect(done.timings.exchangeMs).toBeGreaterThanOrEqual(0);
+    expect(done.timings.credentialVerifyMs).toBeGreaterThanOrEqual(0);
+    expect(done.timings.credentialSaveMs).toBeGreaterThanOrEqual(0);
+    expect(Object.values(done.timings).every(v => typeof v === 'number' && Number.isFinite(v))).toBe(true);
+    expect(JSON.parse((await qr('--status', data.sessionId)).out).data.timings).toBeUndefined();
+  }, 10_000);
+
+  qrTest('retires the private file at App approval before waiting for save consent', async () => {
+    const png = join(home, 'private.png');
+    const start = await background('linked', '--output', png);
+    await fetch(oauthCallback(start.verificationUrl));
+    await waitForState(start.sessionId, 'awaiting_confirmation');
+    expect(existsSync(png)).toBe(false);
+    expect(existsSync(config)).toBe(false);
+    expect((await qr('--cancel', start.sessionId)).code).toBe(0);
+  });
+
+  qrTest('avoids native reads on status and redundant credential lookups on agent startup', async () => {
+    const status = await cli(['--profile', 'work', 'auth', 'qr', '--status', '--json'], 'partial-native');
+    expect(status.code).toBe(0);
+    const accesses = join(home, 'native-access');
+    expect(existsSync(accesses)).toBe(false);
+    const start = await background('partial-native', '--profile', 'work');
+    // Only the worker needs a strict snapshot of the two native fields.
+    expect(readFileSync(accesses, 'utf8').length).toBe(2);
+    expect((await qr('--profile', 'work', '--cancel', start.sessionId)).code).toBe(0);
+  });
+
+  qrTest('keeps a poll network error distinct from invalid credentials in the receipt', async () => {
+    const start = await background('poll-offline');
+    const failed = await waitForState(start.sessionId, 'failed');
+    expect(failed.recovery).toMatchObject({ stage: 'poll', reason: 'AUTH_NETWORK_ERROR', action: 'check_network' });
+    expect(failed.nextAction).toBe('check_network');
+  });
+
+  qrTest.each([['login', '--json'], ['qr', '--json'], ['qr', '--no-wait']])(
+    'requires explicit background JSON mode for timings (case %#)', async args => {
+      const result = await cli(['auth', ...args, '--timings'], 'no-scan');
+      expect(result.code).toBe(2);
+      expect(result.out + result.err).toContain('--timings');
+      expect(existsSync(join(home, 'scan-requested'))).toBe(false);
+    });
+
   qrTest('omits private data from failing QR assertions, diffs and parser diagnostics', async () => {
     const markers = ['iVBOR-private-image', 'https://private.example/login', 'private-grant', 'private-session', home];
     const output = markers.join(' ');
@@ -530,10 +735,31 @@ describe('trusted agent QR login', () => {
     expect(readFileSync(join(home, 'work-secret'), 'utf8')).toBe('installed-secret');
   }, 15_000);
 
+  qrTest('distinguishes a required but empty keychain from actual replacement', async () => {
+    const state = join(home, '.switchbot', 'cache', createHash('sha256').update('work').digest('hex'));
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, '.credential-revision'), 'keychain:12345678-1234-4123-8123-123456789abc');
+    const start = await background('partial-native', '--profile', 'work');
+    expect(start.replacing).toBe(false);
+    expect(start.message).toContain('save credentials');
+    expect((await qr('--profile', 'work', '--cancel', start.sessionId)).code).toBe(0);
+  });
+
+  qrTest('warns before switching from a working file to an empty native store', async () => {
+    const dir = join(home, '.switchbot', 'profiles');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'work.json'), JSON.stringify({ token: 'file-token', secret: 'file-secret' }));
+    const start = await background('partial-native', '--profile', 'work');
+    expect(start.replacing).toBe(true);
+    expect(start.message).toMatch(/switch.*file.*keychain/i);
+    expect((await qr('--profile', 'work', '--cancel', start.sessionId)).code).toBe(0);
+  });
+
   qrTest('treats one native field as replacement and rejects a changed field on confirmation', async () => {
     writeFileSync(join(home, 'work-token'), 'partial-token');
     const start = await background('partial-native', '--profile', 'work');
     expect(start.replacing).toBe(true);
+    expect(start.message).toMatch(/incomplete/i);
     writeFileSync(join(home, 'work-secret'), 'external-secret');
     await vi.waitFor(async () => {
       expect(JSON.parse((await qr('--profile', 'work', '--status', start.sessionId)).out).data.state).toBe('awaiting_confirmation');
@@ -548,7 +774,10 @@ describe('trusted agent QR login', () => {
   qrTest('refuses to start QR authorization when the native destination cannot be read', async () => {
     const result = await cli(['--profile', 'work', '--json', 'auth', 'qr', '--no-wait'], 'unreadable-native');
     expect(result.code).toBe(1);
-    expect(JSON.parse(result.out).error).toMatchObject({ kind: 'runtime', message: expect.stringMatching(/credential destination/i) });
+    expect(JSON.parse(result.out).error).toMatchObject({
+      kind: 'runtime', message: expect.stringMatching(/credential destination/i),
+      recovery: { reason: 'AUTH_STORAGE_UNAVAILABLE' },
+    });
     expect(result.out).not.toContain(home);
     expect(existsSync(join(home, 'work-token'))).toBe(false);
   });
@@ -564,6 +793,7 @@ describe('trusted agent QR login', () => {
     oauthCallback(verificationUrl);
     const duplicate = await qr('--no-wait');
     expect(duplicate.code).toBe(1);
+    expect(JSON.parse(duplicate.out).error.recovery).toMatchObject({ reason: 'AUTH_SESSION_ACTIVE', action: 'check_session' });
     expect(JSON.parse(duplicate.out).error.message).toMatch(/already active/);
     expect(await waitForState(sessionId, 'awaiting_confirmation')).toMatchObject({ approvalMethod: 'app' });
     expect(existsSync(config)).toBe(false);
@@ -580,6 +810,9 @@ describe('trusted agent QR login', () => {
     expect(JSON.parse(devices.out).data.deviceList[0].deviceId).toBe('SCANNED-DEVICE');
     expect((await cli(['config', 'set-token', 'new-token', 'new-secret'])).code).toBe(0);
     expect(JSON.parse((await qr('--status')).out).data.state).toBe('changed');
+    const summary = await cli(['agent-bootstrap', '--compact', '--sections', 'auth']);
+    expect(JSON.parse(summary.out).data.auth).toMatchObject({ qrSessionState: 'changed', nextAction: 'check_credentials' });
+    expect(summary.out).not.toContain(sessionId);
   // This scenario starts at least eleven real CLI processes. Keep each phase
   // bounded and observable above; allow 30s total under shared Windows CI load.
   }, 30_000);
@@ -1305,6 +1538,26 @@ describe('direct SwitchBot scan login', () => {
 
     const defaultFile = () => join(home, '.switchbot', 'config.json');
     const previous = JSON.stringify({ token: 'previous-token', secret: 'previous-secret' });
+
+    qrTest('defaults interactive auth login to a QR and waits for consent even with a profile', async () => {
+      const tty = terminal('', '', 'work', 'before', '', 'auth login');
+      await tty.answer('');
+      expect(tty.output()).toContain('Scan with the SwitchBot App');
+      expect(existsSync(urlFile)).toBe(false);
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('connected for profile "work"');
+      expect(existsSync(workFile())).toBe(true);
+    }, 10_000);
+
+    qrTest('identifies the explicit config rather than an overridden profile in login consent', async () => {
+      const tty = terminal('', 'config', 'work', 'before', '', 'auth login');
+      await tty.answer('');
+      expect(await tty.done).toBe(0);
+      expect(tty.output()).toContain('File (--config)');
+      expect(tty.output()).not.toContain('Profile: work');
+      expect(existsSync(config)).toBe(true);
+      expect(existsSync(workFile())).toBe(false);
+    }, 10_000);
 
     qrTest('accepts Enter during the 10-second profile choice on first login', async () => {
       const tty = terminal('', '', '');

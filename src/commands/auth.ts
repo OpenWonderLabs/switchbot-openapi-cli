@@ -15,12 +15,12 @@
  * keychain unless the backend reports `writable: true`.
  */
 
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { exitWithError, isJsonMode, printJson } from '../utils/output.js';
 import { profileArg, stringArg } from '../utils/arg-parsers.js';
-import { getActiveProfile, withRequestContext } from '../lib/request-context.js';
+import { getActiveProfile, requestContext, withRequestContext } from '../lib/request-context.js';
 import { getConfigPath, isDryRun } from '../utils/flags.js';
 import { tryLoadConfig } from '../config.js';
 import { migrateCredentials, MigrationSourceMissingError } from '../credentials/migrate.js';
@@ -29,17 +29,19 @@ import {
   CredentialBundle,
   selectCredentialStore,
 } from '../credentials/keychain.js';
+import { timed, type LoginTimings } from '../auth/login-timings.js';
+import { loginRecovery } from '../auth/login-recovery.js';
 import { browserLogin } from '../auth/browser-login.js';
 import type { ExchangeResult } from '../auth/token-exchange.js';
 import { verifyCredentials } from '../auth/verify.js';
 import { CredentialScopeChangedError, readCredentialScope } from '../credentials/scope.js';
-import { captureCredentialTarget, saveCredentialTarget, type CredentialTarget } from '../credentials/target.js';
+import { assertCredentialTarget, captureCredentialTarget, saveCredentialTarget, type CredentialTarget } from '../credentials/target.js';
 import { startLocalScanLogin } from '../auth/local-scan-login.js';
 import { startAgentScan } from '../auth/agent-scan-login.js';
 import { controlBackgroundScan, startBackgroundScan } from '../auth/background-scan-login.js';
 import { runTerminalScanLogin, type TerminalLoginTarget, type TerminalProfileChoice } from '../auth/terminal-scan-login.js';
 import { qrLoginHint } from '../auth/login-launcher.js';
-import { configPathHint, credentialCommand } from '../install/auth-hint.js';
+import { agentLoginFlow, configPathHint, credentialCommand } from '../install/auth-hint.js';
 
 function activeProfile(): string {
   return getActiveProfile() ?? 'default';
@@ -90,32 +92,51 @@ async function promptSecret(question: string): Promise<string> {
 function loginError(error: unknown): never {
   exitWithError({
     code: 1, kind: 'runtime', message: error instanceof Error ? error.message : 'Login failed.',
-    ...(error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError ? { extra: { state: error.state } } : {}),
+    extra: {
+      recovery: loginRecovery(error),
+      ...(error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError ? { state: error.state } : {}),
+    },
   });
 }
 
-async function saveLoginCredentials(creds: ExchangeResult, target: CredentialTarget, beginCommit?: () => void) {
-  const check = await verifyCredentials(creds);
+async function saveLoginCredentials(creds: ExchangeResult, target: CredentialTarget, beginCommit?: () => void, timings?: LoginTimings) {
+  const check = await timed(timings, 'credentialVerify', () => verifyCredentials(creds));
   if (!check.ok) throw new Error(`Credential verification failed: ${check.reason}`);
-  const { revision } = await saveCredentialTarget(target, creds, beginCommit);
+  const { revision } = await timed(timings, 'credentialSave', () => saveCredentialTarget(target, creds, beginCommit));
   return { backend: target.store?.name ?? 'file', revision };
 }
 
-async function scanLoginOptions(): Promise<TerminalLoginTarget> {
+async function scanLoginOptions(timings?: LoginTimings): Promise<TerminalLoginTarget> {
   if (isDryRun()) throw new Error('QR login is unavailable in --dry-run mode.');
   if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) {
     throw new Error('Remove SWITCHBOT_TOKEN and SWITCHBOT_SECRET before QR login; they override the selected profile.');
   }
   const profile = activeProfile();
-  const target = await captureCredentialTarget(profile);
+  if (timings) timings.workerStartMs = Math.round(performance.now());
+  const target = await timed(timings, 'credentialCheck', () => captureCredentialTarget(profile));
   const { scope, fields } = target;
-  const replacing = fields.token !== null || fields.secret !== null || scope.requireKeychain || !!tryLoadConfig();
+  // captureCredentialTarget has strictly read both fields. A keychain-only
+  // destination may be empty after logout. Keep the legacy MCP prompt.
+  const occupied = fields.token !== null || fields.secret !== null;
+  const isMcp = requestContext.getStore()?.transport === 'mcp';
+  const switching = !occupied && !scope.requireKeychain && !!tryLoadConfig();
+  const replacing = occupied || switching || (isMcp && scope.requireKeychain);
+  const partial = (fields.token === null) !== (fields.secret === null);
+  const credentialNotice = isMcp ? undefined
+    : partial ? 'Existing credentials are incomplete.'
+    : switching ? 'Saving will switch from file credentials to the keychain.'
+    : undefined;
+  const isCurrent = (revision: string) => {
+    const current = readCredentialScope(profile);
+    return current.key === scope.key && current.file === scope.file && current.revision === revision;
+  };
   return {
-    profile, replacing, configPath: scope.explicit ? scope.sourceFile : undefined,
-    save: (credentials, beginCommit) => withRequestContext({ profile }, () => saveLoginCredentials(credentials, target, beginCommit)),
-    isCurrent(revision) {
-      const current = readCredentialScope(profile);
-      return current.key === scope.key && current.file === scope.file && current.revision === revision;
+    profile, replacing, credentialNotice, timings, configPath: scope.explicit ? scope.sourceFile : undefined,
+    save: (credentials, beginCommit) => withRequestContext({ profile }, () => saveLoginCredentials(credentials, target, beginCommit, timings)),
+    isCurrent,
+    async canRedisplay() {
+      await assertCredentialTarget(target);
+      return isCurrent(scope.revision);
     },
   };
 }
@@ -132,11 +153,11 @@ function terminalProfileChoice(program: Command): TerminalProfileChoice {
   return option === 'profile' && getActiveProfile() === undefined ? selectLoginProfile : 'confirm';
 }
 
-export async function runInteractiveQrLogin(program: Command) {
+export async function runInteractiveQrLogin(program: Command, choice = terminalProfileChoice(program)) {
   if (process.env.TERM === 'dumb') {
     throw new Error(`This terminal cannot display a QR code (TERM=dumb). ${qrLoginHint('browser')}`);
   }
-  return runTerminalScanLogin(await scanLoginOptions(), terminalProfileChoice(program));
+  return runTerminalScanLogin(await scanLoginOptions(), choice);
 }
 
 export async function startAgentLoginForProfile() {
@@ -205,9 +226,26 @@ function readStdinFile(filePath: string): CredentialBundle {
   return { token, secret };
 }
 
+const nextAction = {
+  idle: 'offer_sign_in',
+  waiting_scan: 'present_qr',
+  waiting_app: 'approve_in_app',
+  awaiting_confirmation: 'request_save_consent',
+  connecting: 'wait',
+  connected: 'revalidate_original_task',
+  changed: 'check_credentials',
+  verification_required: 'check_credentials',
+  saved_unsynced: 'check_credentials',
+  failed: 'check_failure',
+  expired: 'offer_refresh',
+  cancelled: 'stop',
+} as const;
+
 interface QrOptions {
   ascii?: boolean;
   browser?: boolean;
+  show?: string;
+  timings?: boolean;
   wait?: boolean;
   output?: string;
   status?: string | true;
@@ -216,11 +254,11 @@ interface QrOptions {
 }
 
 async function runAgentCommand(options: QrOptions): Promise<void> {
-  const { output, status, confirm, cancel } = options;
+  const { output, status, confirm, cancel, show } = options;
   const start = options.wait === false || output !== undefined;
-  const actions = [start, status !== undefined, confirm !== undefined, cancel !== undefined];
-  if (options.browser || options.ascii || actions.filter(Boolean).length !== 1) {
-    exitWithError('Use one QR mode: --ascii, --browser, --no-wait [--output <file.png>], --status, --confirm or --cancel.');
+  const actions = [start, status !== undefined, confirm !== undefined, cancel !== undefined, show !== undefined];
+  if (!!options.browser !== (show !== undefined) || options.ascii || actions.filter(Boolean).length !== 1) {
+    exitWithError('Use one QR mode: --ascii, --browser, --no-wait [--output <file.png>], --status, --confirm, --cancel or --show <sessionId> --browser.');
   }
   if (output !== undefined && (!output.toLowerCase().endsWith('.png') || output.startsWith('--'))) {
     exitWithError('--output requires a new .png file in a private folder.');
@@ -228,16 +266,29 @@ async function runAgentCommand(options: QrOptions): Promise<void> {
   if (start && !isJsonMode() && (!output || !process.stderr.isTTY || !process.stdin.isTTY)) {
     exitWithError('Private agent login requires --no-wait --json or --output <file.png> in an interactive terminal.');
   }
-  const id = typeof status === 'string' ? status : confirm ?? cancel;
+  const id = typeof status === 'string' ? status : confirm ?? cancel ?? show;
   if (id !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) {
     exitWithError('Use the session ID returned by auth qr --no-wait.');
   }
 
   try {
     if (start) {
-      const data = await startBackgroundScan(scanLoginOptions, output);
+      const timings: LoginTimings | undefined = options.timings ? {} : undefined;
+      const startupMs = Math.round(performance.now());
+      const data = await startBackgroundScan(() => scanLoginOptions(timings), output);
       if (!data) return; // The worker has already replied to the launching CLI.
-      if (isJsonMode()) return printJson(data);
+      if (isJsonMode()) {
+        const linkAvailable = !!data.verificationUrl;
+        return printJson({
+          ...data,
+          ...(timings && { timings: { ...data.timings, startupMs, presentationReadyMs: Math.round(performance.now()) } }),
+          nextAction: nextAction[data.state],
+          ...(data.state === 'waiting_scan' && { presentation: {
+            kind: output ? 'private_png' : 'inline_png', linkAvailable,
+            browserLinkScope: linkAvailable ? 'same_machine' : 'unavailable',
+          } }),
+        });
+      }
       console.error(`QR image saved privately until ${data.expiresAt}. ${data.message}`);
       if (data.verificationUrl) console.error(data.verificationUrl);
       const command = `${credentialCommand()} auth qr`;
@@ -246,16 +297,27 @@ async function runAgentCommand(options: QrOptions): Promise<void> {
       console.error(`Cancel: ${command} --cancel ${data.sessionId}`);
       return;
     }
-    const action = confirm ? 'confirm' : cancel ? 'cancel' : 'status';
-    const data = await controlBackgroundScan(action, id);
-    if (action !== 'status' && data.state !== 'connected' && !(action === 'cancel' && data.state === 'cancelled')) {
-      exitWithError({ code: 1, kind: 'runtime', message: data.message, extra: { state: data.state } });
+    const action = show ? 'show' : confirm ? 'confirm' : cancel ? 'cancel' : 'status';
+    const data = await controlBackgroundScan(action, id, options.timings);
+    const recovery = 'recovery' in data ? data.recovery : undefined;
+    const next = recovery?.action ?? nextAction[data.state];
+    if (action !== 'status' && action !== 'show' && data.state !== 'connected' && !(action === 'cancel' && data.state === 'cancelled')) {
+      exitWithError({ code: 1, kind: 'runtime', message: data.message, extra: { state: data.state, nextAction: next, recovery } });
     }
-    if (isJsonMode()) printJson(data);
+    if (isJsonMode()) printJson({ ...data, nextAction: next });
     else console.log(`${data.state}: ${data.message}${'sessionId' in data ? `\nSession: ${data.sessionId}` : ''}`);
   } catch (error) {
     loginError(error);
   }
+}
+
+function reportQrLogin(result: Awaited<ReturnType<typeof runInteractiveQrLogin>>) {
+  if (result.state === 'saved_unsynced') throw new CredentialSyncError();
+  if (result.state === 'verification_required') throw new CredentialMutationUncertainError();
+  if (result.state !== 'connected') throw new Error(result.message);
+  if (isJsonMode()) printJson(result);
+  else if (result.target === 'config') console.log('SwitchBot is connected. Credentials saved to the specified --config file.');
+  else console.log(`SwitchBot is connected for profile "${result.profile}".`);
 }
 
 export function registerAuthCommand(program: Command): void {
@@ -275,12 +337,18 @@ After the user signs in, check --status and ask before --confirm. Use the same d
     .option('--browser', 'Open a private QR page in the browser instead of displaying the code in the terminal')
     .option('--no-wait', 'Return a one-time QR image and optional link immediately for a private chat (use with --json)')
     .option('--output <file.png>', 'Save the QR to a new private PNG instead of returning image data; implies --no-wait')
+    .option('--timings', 'Include local phase durations for a background QR session started with --timings (JSON)')
+    .option('--show <sessionId>', 'Reopen the same unscanned QR on this computer (requires --browser)')
     .option('--status [sessionId]', 'Check a background QR login without displaying the image or URL')
     .option('--confirm <sessionId>', 'Authorize saving after the user confirms their own sign-in')
     .option('--cancel <sessionId>', 'Cancel a pending background QR login')
     .action(async (options: QrOptions) => {
-      if (options.wait === false || options.output !== undefined || options.status !== undefined ||
-          options.confirm !== undefined || options.cancel !== undefined) return runAgentCommand(options);
+      const background = options.wait === false || options.show !== undefined || options.output !== undefined ||
+        options.status !== undefined || options.confirm !== undefined || options.cancel !== undefined;
+      if (options.timings && (!background || !isJsonMode())) {
+        exitWithError('--timings requires a background QR action with --json.');
+      }
+      if (background) return runAgentCommand(options);
       if (options.browser && options.ascii) {
         exitWithError('--browser cannot be combined with --ascii.');
       }
@@ -296,12 +364,7 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         const result = terminal
           ? await runInteractiveQrLogin(program)
           : await runBrowserScanLogin(interactive);
-        if (result.state === 'saved_unsynced') throw new CredentialSyncError();
-        if (result.state === 'verification_required') throw new CredentialMutationUncertainError();
-        if (result.state !== 'connected') throw new Error(result.message);
-        if (isJsonMode()) printJson(result);
-        else if (result.target === 'config') console.log('SwitchBot is connected. Credentials saved to the specified --config file.');
-        else console.log(`SwitchBot is connected for profile "${result.profile}".`);
+        reportQrLogin(result);
       } catch (error) {
         loginError(error);
       }
@@ -535,10 +598,36 @@ After the user signs in, check --status and ask before --confirm. Use the same d
   // -------------------------------------------------------------------------
   auth
     .command('login')
-    .description('Sign in via browser and save credentials to the OS keychain')
+    .description('Sign in by QR in a private terminal or via browser OAuth')
+    .addHelpText('after', `
+In a trusted private chat, on an explicit sign-in request, use auth login --agent --json.
+${agentLoginFlow.presentation}
+${agentLoginFlow.status}
+${agentLoginFlow.confirm}
+${agentLoginFlow.resume}`)
     .option('--no-open', 'Print the login URL instead of opening the browser automatically')
     .option('--timeout <seconds>', 'Browser login timeout in seconds (default: 120)', '120')
-    .action(async (options: { open: boolean; timeout: string }) => {
+    .addOption(new Option('--method <method>', 'Use browser OAuth even in a terminal').choices(['browser']))
+    .option('--timings', 'Include local phase durations for --agent --json')
+    .option('--agent', 'Return a private sign-in QR immediately without opening a browser (requires --json)')
+    .option('--output <file.png>', 'Write the agent QR to a new private PNG instead of returning image data')
+    .action(async (options: { open: boolean; timeout: string; agent?: boolean; timings?: boolean; method?: 'browser'; output?: string }, command: Command) => {
+      // Commander can consume --timeout on the root before dispatching to auth login.
+      const browserOptions = options.method === 'browser' || !options.open ||
+        command.getOptionValueSource('timeout') === 'cli' || program.getOptionValueSource('timeout') === 'cli';
+      if (options.agent) {
+        if (!isJsonMode() || browserOptions) {
+          exitWithError('--agent requires --json and cannot be combined with --method, --no-open or --timeout.');
+        }
+        return runAgentCommand({ wait: false, output: options.output, timings: options.timings });
+      }
+      if (options.timings) exitWithError('auth login --timings requires --agent --json.');
+      if (options.output !== undefined) exitWithError('auth login --output requires --agent --json.');
+      if (!browserOptions && !isJsonMode() && process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY) {
+        // Keep the original login target. Naming it is not consent to overwrite it.
+        try { return reportQrLogin(await runInteractiveQrLogin(program, 'confirm')); }
+        catch (error) { loginError(error); }
+      }
       const profile = activeProfile();
       const timeoutMs = Math.max(10, parseInt(options.timeout, 10) || 120) * 1000;
       let target: CredentialTarget;

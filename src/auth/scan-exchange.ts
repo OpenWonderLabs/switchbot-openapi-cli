@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import axios from 'axios';
+import { LoginError } from './login-recovery.js';
 import { ACCOUNT_API_BASE, OAUTH_CALLBACK_PORT, OAUTH_CLIENT_ID, OAUTH_SCOPE, SCAN_SERVICE_ID } from './constants.js';
 import { exchangeCodeForCredentials } from './token-exchange.js';
 import { configPathHint, credentialCommand } from '../install/auth-hint.js';
@@ -26,6 +27,8 @@ async function request(
   options: { data?: Record<string, unknown>; params?: Record<string, string>; token?: string } = {},
 ): Promise<Record<string, unknown>> {
   const { data, params, token } = options;
+  const stage = path.endsWith('/qrcode') ? 'challenge' : path.endsWith('/status') ? 'poll' : 'exchange';
+  let network = false;
   try {
     const response = await axios.request<{ statusCode?: number; body?: Record<string, unknown> }>({
       url: `${ACCOUNT_API_BASE}${path}`,
@@ -34,10 +37,13 @@ async function request(
       maxRedirects: 0, timeout: 12_000,
     });
     if (response.data?.statusCode === 100 && response.data.body) return response.data.body;
-  } catch {
+  } catch (err) {
+    network = axios.isAxiosError(err) && !err.response;
     // Axios errors can include authentication headers, request bodies and query values.
   }
-  throw new Error(`SwitchBot scan login request failed. ${configPathHint()}Try again or use \`${credentialCommand()} auth login\` in a private terminal.`);
+  throw new LoginError(`SwitchBot scan login request failed. ${configPathHint()}Try again or use \`${credentialCommand()} auth login\` in a private terminal.`,
+    network ? { reason: 'AUTH_NETWORK_ERROR', action: 'check_network', stage }
+      : { reason: 'AUTH_UPSTREAM_ERROR', action: 'check_service', stage });
 }
 
 export async function createScanChallenge(signal: AbortSignal): Promise<ScanChallenge> {
