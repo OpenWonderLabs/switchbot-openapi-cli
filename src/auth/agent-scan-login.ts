@@ -32,12 +32,22 @@ export async function startAgentScan(options: ScanLoginOptions & { replacing: bo
   const release = () => { png = undefined; verificationUrl = undefined; };
   const scan = await createScanSession({
     ...options,
-    onFailure(error) { if (onDisplay) recovery = loginRecovery(error); },
+    onFailure(error) { recovery = loginRecovery(error); },
     onScanChange(scanned) {
-      if (scanned && onDisplay) release();
+      if (scanned) release();
       options.onScanChange?.(scanned);
     },
   });
+  if (options.isDisplayCurrent) {
+    const check = options.isDisplayCurrent;
+    const monitor = setInterval(() => {
+      if (scan.status().state !== 'waiting_scan') { clearInterval(monitor); return; }
+      try { if (check()) return; } catch { /* An unreadable destination also invalidates the QR. */ }
+      scan.invalidateDisplay();
+    }, 750);
+    monitor.unref();
+    void scan.waitForApproval().then(() => clearInterval(monitor));
+  }
   const content = scan.takeQrContent();
   if (!content) throw new Error(scan.status().message);
   try {
@@ -74,14 +84,16 @@ export async function startAgentScan(options: ScanLoginOptions & { replacing: bo
   };
 
   let delivered = false;
-  /** Only the initial, explicitly requested private presentation carries the image and URL. */
+  /** Repeated start and status calls never disclose another image. */
   function takePresentation(output?: (image: Buffer) => void): AgentScanStart {
     const result = status();
     if (delivered || !png || result.state !== 'waiting_scan') return result;
     delivered = true;
-    const image = png;
+    return present(result, png, output);
+  }
+
+  function present(result: AgentScanStatus, image: Buffer, output?: (image: Buffer) => void): AgentScanStart {
     const url = verificationUrl;
-    if (!onDisplay) release();
     output?.(image);
     const hint = url ? ' Or open the SwitchBot sign-in link on this machine.' : ' Browser sign-in is unavailable; use the QR code.';
     return {
@@ -110,6 +122,11 @@ export async function startAgentScan(options: ScanLoginOptions & { replacing: bo
   }
   return {
     sessionId, status, takePresentation, approved, close: scan.close, wait: scan.wait,
+    async replay(): Promise<AgentScanStart> {
+      const image = await currentImage();
+      if (!image) throw new Error('Only a live, unscanned QR for this destination can be shown.');
+      return present(status(), image);
+    },
     async show() {
       if (!onDisplay || !await currentImage()) return onDisplay?.('unavailable');
       viewer ??= await startScanViewer(scan, {

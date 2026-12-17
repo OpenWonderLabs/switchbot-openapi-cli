@@ -91,7 +91,7 @@ export function readConfigForUpdate(file: string): Partial<SwitchBotConfig> {
 }
 
 const profileMarker = 'metadata/v1';
-function isScrubbedProfile(value: object): value is { $switchbotProfile?: string } {
+export function isScrubbedProfile(value: object): value is { $switchbotProfile?: string } {
   return '$switchbotProfile' in value && value.$switchbotProfile === profileMarker &&
     !('token' in value) && !('secret' in value);
 }

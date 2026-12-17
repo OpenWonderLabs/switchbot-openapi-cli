@@ -61,6 +61,7 @@ import { todayUsage } from '../utils/quota.js';
 import { describeCache } from '../devices/cache.js';
 import { assertValidProfileName, getActiveProfile, withRequestContext } from '../lib/request-context.js';
 import { getPrimedCredentials, primeCredentials } from '../credentials/prime.js';
+import { readConfigForUpdate } from '../credentials/files.js';
 import { readCredentialScope } from '../credentials/scope.js';
 import { tryLoadConfig } from '../config.js';
 import { profileFilePath } from '../credentials/files.js';
@@ -95,6 +96,9 @@ import { resolveDeviceId } from '../utils/name-resolver.js';
 import { preparePlanTargets, type PlanPreflightResult } from '../lib/plan-preflight.js';
 import { parse as yamlParse } from 'yaml';
 import { diffPolicyValues } from '../policy/diff.js';
+import { signInRecovery } from '../install/auth-hint.js';
+import { externalScanStatus } from '../auth/background-scan-login.js';
+import { LoginError, loginRecovery, nextAction, qrPresentation } from '../auth/login-recovery.js';
 import { startAgentLoginForProfile, startScanLoginForProfile } from './auth.js';
 import type { AgentScanLogin, AgentScanStart } from '../auth/agent-scan-login.js';
 import type { LocalScanLogin, LocalScanStatus } from '../auth/scan-session.js';
@@ -185,12 +189,13 @@ function mcpError(
  * Convert any thrown error into a structured MCP tool-error response,
  * preserving all ErrorPayload fields (subKind, transient, hint, etc.).
  */
-function apiErrorToMcpError(err: unknown) {
+function apiErrorToMcpError(err: unknown, recovery = err instanceof LoginError ? err.recovery : undefined) {
   const payload = buildErrorPayload(err);
+  if (payload.subKind === 'auth-failed') recovery = signInRecovery('AUTH_INVALID');
   return mcpError(payload.kind, payload.code, payload.message, {
     hint: payload.hint,
     retryable: payload.retryable,
-    context: payload.context,
+    context: recovery ? { ...payload.context, recovery } : payload.context,
     subKind: payload.subKind,
     errorClass: payload.errorClass,
     transient: payload.transient,
@@ -389,8 +394,8 @@ export function createSwitchBotMcpServer(options?: SwitchBotMcpServerOptions): M
   return registeredServer(options).server;
 }
 
-type LoginAction = 'start' | 'status' | 'confirm' | 'cancel';
-type LoginReply = AgentScanStart | LocalScanStatus | { state: 'idle'; message: string };
+type LoginAction = 'start' | 'status' | 'confirm' | 'cancel' | 'show';
+type LoginReply = NonNullable<ReturnType<typeof externalScanStatus>> | AgentScanStart | LocalScanStatus | { state: 'idle'; message: string };
 interface LocalMcpLogin {
   agentQr: boolean;
   syncError(): string | undefined;
@@ -414,10 +419,11 @@ function localMcpLogin(enabled: boolean | undefined, profile: ToolProfile, agent
     async run(action, sessionId) {
       if (closed) throw new Error('The local MCP server is shutting down.');
       if (starting) await starting;
-      if (action === 'confirm' || action === 'cancel' || sessionId !== undefined) {
+      if (action === 'confirm' || action === 'cancel' || action === 'show' || sessionId !== undefined) {
         if (!current || !('sessionId' in current) || sessionId !== current.sessionId || action === 'start') {
-          throw new UsageError('Use the sessionId from the current private login with status, confirm or cancel.');
+          throw new UsageError('Use the sessionId from the current private login with status, show, confirm or cancel.');
         }
+        if (action === 'show') return current.replay();
         if (action === 'confirm') return current.confirm();
         if (action === 'cancel') {
           current.close();
@@ -425,7 +431,11 @@ function localMcpLogin(enabled: boolean | undefined, profile: ToolProfile, agent
         }
       }
       const status = current?.status();
-      if (action !== 'start') return status ?? { state: 'idle', message: 'Start SwitchBot QR login first.' };
+      if (action !== 'start') {
+        if (status) return status;
+        const external = agentQr && externalScanStatus();
+        return external || { state: 'idle', message: 'Start SwitchBot QR login first.' };
+      }
       if (status && !['connected', 'changed', 'expired', 'cancelled', 'failed'].includes(status.state)) return status;
       current = undefined;
       const start = agentQr ? startAgentLoginForProfile : startScanLoginForProfile;
@@ -449,7 +459,10 @@ function localMcpLogin(enabled: boolean | undefined, profile: ToolProfile, agent
 }
 
 const AGENT_QR_POLICY = 'On an explicit sign-in request in a trusted private chat, start once and show the QR image and any returned official link directly. ' +
-  'Private chat history is OK. Never start or display a login in a group, public or shared chat.';
+  'Private chat history is OK. Never start or display a login in a group, public or shared chat. ' +
+  'With prior permission to start sign-in for a device request, show the QR directly on AUTH_REQUIRED. Otherwise offer sign-in first. ' +
+  'On explicit request, use action=show with the same sessionId to redisplay an unscanned code. ' +
+  'After connected, revalidate the original request, device, capabilities and policy before continuing. Never repeat a dispatched action.';
 
 function startEventManager(profile: string, reportDisabled: boolean): EventSubscriptionManager {
   const manager = new EventSubscriptionManager(undefined, undefined, profile);
@@ -522,7 +535,17 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
           const profile = getActiveProfile();
           await primeCredentials(profile ?? 'default');
           if (localLogin && !tryLoadConfig()) {
-            return mcpError('runtime', 1, 'No SwitchBot credentials. Complete auth_login before using account tools.');
+            try {
+              const file = readConfigForUpdate(readCredentialScope().file);
+              if (file.token === undefined && file.secret === undefined) {
+                return mcpError('runtime', 1, 'No SwitchBot credentials. Complete auth_login before using account tools.', {
+                  context: { recovery: signInRecovery('AUTH_REQUIRED') },
+                });
+              }
+            } catch { /* Malformed and unreadable files require recovery, not another login. */ }
+            return mcpError('runtime', 1, 'Check the selected SwitchBot credential store before signing in.', {
+              context: { recovery: { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' } },
+            });
           }
           // Keep the selected HTTP/stdio profile through signing. Await here
           // so a late config failure also becomes a structured tool error.
@@ -552,20 +575,28 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
       : 'Start a private local QR login, or check its status. Start only on an explicit user request. No QR or credentials are returned to the conversation.',
     _meta: { agentSafetyTier: 'destructive' },
     inputSchema: localLogin.agentQr ? z.object({
-      action: z.enum(['start', 'status', 'confirm', 'cancel']).describe('Use start once, then status. Only connected confirms a successful login.'),
-      sessionId: z.string().uuid().optional().describe('Required for confirm and cancel; must match the active session.'),
+      action: z.enum(['start', 'status', 'confirm', 'cancel', 'show']).describe('Use start once, then status. Only connected confirms a successful login.'),
+      sessionId: z.string().uuid().optional().describe('Required for confirm, cancel and explicit redisplay (show); must match the active session.'),
     }).strict() : z.object({
       action: z.enum(['start', 'status']).describe('start opens a private sign-in page on explicit request. Use status after the user finishes; only connected confirms this login is current.'),
     }).strict(),
     outputSchema: {
       state: z.string(), message: z.string(), target: z.enum(['config', 'profile']).optional(), profile: z.string().optional(),
       expiresAt: z.string().optional(), backend: z.string().optional(), approvalMethod: z.enum(['app', 'browser']).optional(),
-      ...(localLogin.agentQr && { sessionId: z.string().optional(), replacing: z.boolean().optional(), verificationUrl: z.string().optional() }),
+      ...(localLogin.agentQr && {
+        sessionId: z.string().optional(), replacing: z.boolean().optional(), verificationUrl: z.string().optional(),
+        nextAction: z.string(), owner: z.enum(['cli', 'mcp', 'terminal']).optional(),
+        recovery: z.object({ reason: z.string(), action: z.string(), stage: z.string().optional() }).strict().optional(),
+        presentation: z.object({
+          kind: z.literal('inline_png'), linkAvailable: z.boolean(), browserLinkScope: z.enum(['same_machine', 'unavailable']),
+        }).strict().optional(),
+      }),
     },
   }, async args => {
     try {
       const id = 'sessionId' in args && typeof args.sessionId === 'string' ? args.sessionId : undefined;
-      const result = await localLogin.run(args.action, id);
+      const result = await withRequestContext({ profile: getActiveProfile(), transport: 'mcp' },
+        () => localLogin.run(args.action, id));
       if (result.state === 'connected' || result.state === 'saved_unsynced') eventManager?.isCurrent();
       if ('qrPng' in result && result.qrPng) {
         const { qrPng, ...status } = result;
@@ -575,12 +606,15 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
             { type: 'image', mimeType: 'image/png', data: qrPng },
             { type: 'text', text: `${status.message}${link}\nExpires: ${status.expiresAt}` },
           ],
-          structuredContent: status,
+          structuredContent: { ...status, nextAction: nextAction[status.state], presentation: qrPresentation(status.verificationUrl) },
         };
       }
-      return { content: [{ type: 'text', text: result.message }], structuredContent: { ...result } };
+      const recovery = 'recovery' in result ? result.recovery : undefined;
+      const next = 'owner' in result ? 'return_to_owner' : recovery?.action ?? nextAction[result.state];
+      const guidance = localLogin.agentQr ? { nextAction: next } : {};
+      return { content: [{ type: 'text', text: result.message }], structuredContent: { ...result, ...guidance } };
     } catch (error) {
-      return apiErrorToMcpError(error);
+      return apiErrorToMcpError(error, loginRecovery(error));
     }
   }, false);
 

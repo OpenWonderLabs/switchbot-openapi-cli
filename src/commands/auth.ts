@@ -30,12 +30,12 @@ import {
   selectCredentialStore,
 } from '../credentials/keychain.js';
 import { timed, type LoginTimings } from '../auth/login-timings.js';
-import { loginRecovery } from '../auth/login-recovery.js';
+import { LoginError, loginRecovery, serviceRecovery, nextAction, qrPresentation } from '../auth/login-recovery.js';
 import { browserLogin } from '../auth/browser-login.js';
 import type { ExchangeResult } from '../auth/token-exchange.js';
 import { verifyCredentials } from '../auth/verify.js';
 import { CredentialScopeChangedError, readCredentialScope } from '../credentials/scope.js';
-import { assertCredentialTarget, captureCredentialTarget, saveCredentialTarget, type CredentialTarget } from '../credentials/target.js';
+import { assertCredentialTarget, captureCredentialTarget, fileTargetUnchanged, saveCredentialTarget, type CredentialTarget } from '../credentials/target.js';
 import { startLocalScanLogin } from '../auth/local-scan-login.js';
 import { startAgentScan } from '../auth/agent-scan-login.js';
 import { controlBackgroundScan, startBackgroundScan } from '../auth/background-scan-login.js';
@@ -101,7 +101,7 @@ function loginError(error: unknown): never {
 
 async function saveLoginCredentials(creds: ExchangeResult, target: CredentialTarget, beginCommit?: () => void, timings?: LoginTimings) {
   const check = await timed(timings, 'credentialVerify', () => verifyCredentials(creds));
-  if (!check.ok) throw new Error(`Credential verification failed: ${check.reason}`);
+  if (!check.ok) throw new LoginError(`Credential verification failed: ${check.reason}`, check.recovery ?? serviceRecovery('verify'));
   const { revision } = await timed(timings, 'credentialSave', () => saveCredentialTarget(target, creds, beginCommit));
   return { backend: target.store?.name ?? 'file', revision };
 }
@@ -116,14 +116,13 @@ async function scanLoginOptions(timings?: LoginTimings): Promise<TerminalLoginTa
   const target = await timed(timings, 'credentialCheck', () => captureCredentialTarget(profile));
   const { scope, fields } = target;
   // captureCredentialTarget has strictly read both fields. A keychain-only
-  // destination may be empty after logout. Keep the legacy MCP prompt.
+  // destination may be empty after logout, including over private MCP.
   const occupied = fields.token !== null || fields.secret !== null;
   const isMcp = requestContext.getStore()?.transport === 'mcp';
   const switching = !occupied && !scope.requireKeychain && !!tryLoadConfig();
-  const replacing = occupied || switching || (isMcp && scope.requireKeychain);
+  const replacing = occupied || switching;
   const partial = (fields.token === null) !== (fields.secret === null);
-  const credentialNotice = isMcp ? undefined
-    : partial ? 'Existing credentials are incomplete.'
+  const credentialNotice = partial ? 'Existing credentials are incomplete.'
     : switching ? 'Saving will switch from file credentials to the keychain.'
     : undefined;
   const isCurrent = (revision: string) => {
@@ -131,9 +130,13 @@ async function scanLoginOptions(timings?: LoginTimings): Promise<TerminalLoginTa
     return current.key === scope.key && current.file === scope.file && current.revision === revision;
   };
   return {
+    owner: isMcp ? 'mcp' : 'terminal',
     profile, replacing, credentialNotice, timings, configPath: scope.explicit ? scope.sourceFile : undefined,
     save: (credentials, beginCommit) => withRequestContext({ profile }, () => saveLoginCredentials(credentials, target, beginCommit, timings)),
     isCurrent,
+    // Background monitoring must never unlock the keychain. Explicit
+    // redisplay and save still recheck the actual native fields.
+    isDisplayCurrent: () => isCurrent(scope.revision) && (!target.file || fileTargetUnchanged(target)),
     async canRedisplay() {
       await assertCredentialTarget(target);
       return isCurrent(scope.revision);
@@ -226,21 +229,6 @@ function readStdinFile(filePath: string): CredentialBundle {
   return { token, secret };
 }
 
-const nextAction = {
-  idle: 'offer_sign_in',
-  waiting_scan: 'present_qr',
-  waiting_app: 'approve_in_app',
-  awaiting_confirmation: 'request_save_consent',
-  connecting: 'wait',
-  connected: 'revalidate_original_task',
-  changed: 'check_credentials',
-  verification_required: 'check_credentials',
-  saved_unsynced: 'check_credentials',
-  failed: 'check_failure',
-  expired: 'offer_refresh',
-  cancelled: 'stop',
-} as const;
-
 interface QrOptions {
   ascii?: boolean;
   browser?: boolean;
@@ -278,15 +266,11 @@ async function runAgentCommand(options: QrOptions): Promise<void> {
       const data = await startBackgroundScan(() => scanLoginOptions(timings), output);
       if (!data) return; // The worker has already replied to the launching CLI.
       if (isJsonMode()) {
-        const linkAvailable = !!data.verificationUrl;
         return printJson({
           ...data,
           ...(timings && { timings: { ...data.timings, startupMs, presentationReadyMs: Math.round(performance.now()) } }),
           nextAction: nextAction[data.state],
-          ...(data.state === 'waiting_scan' && { presentation: {
-            kind: output ? 'private_png' : 'inline_png', linkAvailable,
-            browserLinkScope: linkAvailable ? 'same_machine' : 'unavailable',
-          } }),
+          ...(data.state === 'waiting_scan' && { presentation: qrPresentation(data.verificationUrl, !!output) }),
         });
       }
       console.error(`QR image saved privately until ${data.expiresAt}. ${data.message}`);
@@ -300,7 +284,7 @@ async function runAgentCommand(options: QrOptions): Promise<void> {
     const action = show ? 'show' : confirm ? 'confirm' : cancel ? 'cancel' : 'status';
     const data = await controlBackgroundScan(action, id, options.timings);
     const recovery = 'recovery' in data ? data.recovery : undefined;
-    const next = recovery?.action ?? nextAction[data.state];
+    const next = 'owner' in data ? 'return_to_owner' : recovery?.action ?? nextAction[data.state];
     if (action !== 'status' && action !== 'show' && data.state !== 'connected' && !(action === 'cancel' && data.state === 'cancelled')) {
       exitWithError({ code: 1, kind: 'runtime', message: data.message, extra: { state: data.state, nextAction: next, recovery } });
     }
@@ -601,7 +585,9 @@ After the user signs in, check --status and ask before --confirm. Use the same d
     .description('Sign in by QR in a private terminal or via browser OAuth')
     .addHelpText('after', `
 In a trusted private chat, on an explicit sign-in request, use auth login --agent --json.
+${agentLoginFlow.deviceRequest}
 ${agentLoginFlow.presentation}
+${agentLoginFlow.redisplay}
 ${agentLoginFlow.status}
 ${agentLoginFlow.confirm}
 ${agentLoginFlow.resume}`)
@@ -629,7 +615,12 @@ ${agentLoginFlow.resume}`)
         catch (error) { loginError(error); }
       }
       const profile = activeProfile();
-      const timeoutMs = Math.max(10, parseInt(options.timeout, 10) || 120) * 1000;
+      // A timeout after the login command is in seconds. The global option
+      // before the command remains an HTTP timeout in milliseconds.
+      const afterLogin = process.argv.slice(process.argv.indexOf('login', 2) + 1);
+      const seconds = afterLogin.some(arg => arg === '--timeout' || arg.startsWith('--timeout='))
+        ? program.opts().timeout ?? options.timeout : options.timeout;
+      const timeoutMs = Math.max(10, parseInt(seconds, 10) || 120) * 1000;
       let target: CredentialTarget;
 
       let creds: ExchangeResult;

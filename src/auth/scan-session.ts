@@ -1,3 +1,4 @@
+import { claimLogin, type LoginOwner } from './scan-lock.js';
 import { timed, type LoginTimings } from './login-timings.js';
 import { createScanChallenge, pollScanChallenge, redeemScanChallenge } from './scan-exchange.js';
 import type { ExchangeResult } from './token-exchange.js';
@@ -5,7 +6,7 @@ import { CredentialSyncError, CredentialMutationUncertainError } from '../creden
 
 type State = 'waiting_scan' | 'waiting_app' | 'awaiting_confirmation' | 'connecting' |
   'connected' | 'saved_unsynced' | 'verification_required' | 'changed' | 'expired' | 'cancelled' | 'failed';
-type TerminalState = Extract<State, 'connected' | 'saved_unsynced' | 'verification_required' | 'expired' | 'cancelled' | 'failed'>;
+type TerminalState = Extract<State, 'changed' | 'connected' | 'saved_unsynced' | 'verification_required' | 'expired' | 'cancelled' | 'failed'>;
 
 export interface LocalScanStatus {
   state: State;
@@ -24,6 +25,7 @@ export interface LocalScanLogin {
 }
 
 export interface ScanLoginOptions {
+  owner?: LoginOwner;
   timings?: LoginTimings;
   credentialNotice?: string;
   profile: string;
@@ -31,6 +33,7 @@ export interface ScanLoginOptions {
   configPath?: string;
   save: (credentials: ExchangeResult, beginCommit: () => void) => Promise<{ backend: string; revision: string }>;
   isCurrent: (revision: string) => boolean;
+  isDisplayCurrent?: () => boolean;
   canRedisplay?: () => Promise<boolean>;
   onFailure?: (error: unknown) => void;
   onScanChange?: (scanned: boolean) => void;
@@ -41,6 +44,7 @@ export interface ScanSession extends LocalScanLogin {
   waitForApproval(): Promise<boolean>;
   requestConfirmation(exchange: () => Promise<ExchangeResult>): void;
   confirm(target?: ScanLoginOptions): Promise<LocalScanStatus>;
+  invalidateDisplay(): void;
   fail(detail: string): void;
 }
 
@@ -59,11 +63,24 @@ const MESSAGES: Record<State, string> = {
 };
 
 export async function createScanSession(options: ScanLoginOptions, controller = new AbortController()): Promise<ScanSession> {
+  let session: ScanSession | undefined;
+  const claim = options.owner && claimLogin(options.owner, () => session ? session.close() : controller.abort());
+  try {
+    session = await beginSession(options, controller, claim);
+    return session;
+  } catch (error) {
+    claim?.release();
+    throw error;
+  }
+}
+
+async function beginSession(options: ScanLoginOptions, controller: AbortController, claim?: ReturnType<typeof claimLogin>): Promise<ScanSession> {
   const { signal } = controller;
   const challenge = await timed(options.timings, 'challengeRequest', () => createScanChallenge(signal));
   signal.throwIfAborted();
   const expiresAt = new Date(challenge.expiresAt).toISOString();
   let state: State = 'waiting_scan';
+  claim?.report(state);
   let destination = options;
   let message = '';
   let saved: { backend: string; revision: string } | undefined;
@@ -101,8 +118,16 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
     clearTimeout(timer);
     clearTimeout(timeout);
     controller.abort();
+    try { claim?.release(); } catch { /* Keep the actual credential commit result. */ }
     resolveApproval(false);
     resolveDone(snapshot());
+  }
+
+  function transition(next: State) {
+    if (state === next) return;
+    state = next;
+    try { claim?.report(state); }
+    catch { finish('failed', 'Cannot update private QR session status.'); }
   }
 
   const pending = () => state === 'waiting_scan' || state === 'waiting_app';
@@ -112,7 +137,8 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
   function requestConfirmation(redeem: () => Promise<ExchangeResult>, method: 'app' | 'browser' = 'browser') {
     if (!pending()) return;
     clearTimeout(timer);
-    state = 'awaiting_confirmation';
+    transition('awaiting_confirmation');
+    if (ended) return;
     approvalMethod = method;
     challenge.qrContent = '';
     exchange = redeem;
@@ -123,7 +149,8 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
     if (state !== 'awaiting_confirmation' || !exchange) return status();
     if (Date.now() >= challenge.expiresAt) { finish('expired'); return done; }
     destination = target;
-    state = 'connecting';
+    transition('connecting');
+    if (ended) return done;
     // The user confirmed before expiry; bounded HTTP requests can now finish.
     clearTimeout(timeout);
     const redeem = exchange;
@@ -158,8 +185,15 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
         requestConfirmation(() => redeemScanChallenge(result.authCode, signal), 'app');
         return;
       }
+      // The QR is retired as soon as the App scans it. Never advertise a
+      // missing image or silently request another challenge on a rollback.
+      if (state === 'waiting_app' && result.state === 'waiting_scan') {
+        finish('expired', 'The scan was reset. Request a fresh code to try again.');
+        return;
+      }
       if (result.state !== state) options.onScanChange?.(result.state === 'waiting_app');
-      state = result.state;
+      transition(result.state);
+      if (ended) return;
       timer = setTimeout(() => { void poll(); }, Math.min(result.pollMs, challenge.expiresAt - Date.now()));
     } catch (error) {
       if (pending()) {
@@ -183,6 +217,7 @@ export async function createScanSession(options: ScanLoginOptions, controller = 
     },
     status, wait: () => done, waitForApproval: () => approval, requestConfirmation, confirm,
     close() { if (!committing) finish('cancelled'); },
+    invalidateDisplay() { if (state === 'waiting_scan') finish('changed', 'Credentials changed. Check the current account before continuing.'); },
     fail(detail) { if (!committing) finish('failed', detail); },
   };
 }

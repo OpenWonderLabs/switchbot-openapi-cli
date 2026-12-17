@@ -25,6 +25,7 @@ program.hook('preAction', async (_, command) => {
   if (command.name() === 'recover' && (command.parent?.name() === 'keychain' || command.parent?.name() === 'config')) return;
   try {
     if (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) readCredentialScope();
+    if (command.name() === 'agent-bootstrap') return; // Discovery never unlocks a keychain.
     // QR controls only read private receipts. At start, the worker captures
     // the authoritative credential target with strict, per-field reads.
     if (command.parent?.name() === 'auth' &&

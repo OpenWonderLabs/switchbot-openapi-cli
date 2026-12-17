@@ -4,10 +4,11 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile, requestContext } from './lib/request-context.js';
-import { profileFilePath, writeCredentials } from './credentials/files.js';
+import { isScrubbedProfile, profileFilePath, writeCredentials } from './credentials/files.js';
 import { readCredentialScope } from './credentials/scope.js';
 import { exitWithError } from './utils/output.js';
-import { credentialCommand, signInHint } from './install/auth-hint.js';
+import { LoginError } from './auth/login-recovery.js';
+import { credentialCommand, signInHint, signInRecovery } from './install/auth-hint.js';
 import { getPrimedCredentials, clearPrimedCredentials, KeychainCredentialsUnavailableError } from './credentials/prime.js';
 
 export interface SwitchBotConfig {
@@ -57,10 +58,10 @@ export function listProfiles(): string[] {
 function configError(message: string, hint: string, missing = false): never {
   // A signing read can fail even after an MCP tool's credential preflight.
   // Only a standalone CLI command owns the process and its output streams.
-  if (requestContext.getStore()?.transport === 'mcp') throw new Error(message);
   const recovery = missing
-    ? { reason: 'AUTH_REQUIRED', action: 'offer_sign_in', preferredMethod: 'qr', requiresExplicitStart: true, requiresPrivateChat: true }
+    ? signInRecovery('AUTH_REQUIRED')
     : { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' };
+  if (requestContext.getStore()?.transport === 'mcp') throw new LoginError(message, recovery);
   exitWithError({ code: 1, kind: 'runtime', message, hint, extra: { recovery } });
 }
 
@@ -94,6 +95,9 @@ export function loadConfig(): SwitchBotConfig {
     cfg = JSON.parse(fs.readFileSync(file, 'utf-8')) as SwitchBotConfig;
   } catch {
     configError('Failed to read config file. Back it up and repair it before signing in.', signInHint());
+  }
+  if (cfg && typeof cfg === 'object' && isScrubbedProfile(cfg)) {
+    configError('No credentials configured for the selected profile.', signInHint(), true);
   }
   if (!cfg?.token || !cfg.secret) {
     configError('Invalid config format. Check the credential file.', signInHint());

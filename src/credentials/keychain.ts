@@ -120,7 +120,7 @@ export function accountFor(profile: string, field: CredentialField): string {
  * installs secret-tool after first run). Selection does NOT mutate
  * any state; calling it twice returns fresh instances.
  */
-export async function selectCredentialStore(opts: { preferFile?: boolean } = {}): Promise<CredentialStore> {
+export async function selectCredentialStore(opts: { preferFile?: boolean; probeOnly?: boolean } = {}): Promise<CredentialStore> {
   if (opts.preferFile) {
     const { createFileBackend } = await import('./backends/file.js');
     return createFileBackend();
@@ -132,7 +132,7 @@ export async function selectCredentialStore(opts: { preferFile?: boolean } = {})
     if (await macOsAvailable()) return createMacOsBackend();
   } else if (platform === 'linux') {
     const { createLinuxBackend, linuxAvailable } = await import('./backends/linux.js');
-    if (await linuxAvailable()) return createLinuxBackend();
+    if (await linuxAvailable(opts.probeOnly)) return createLinuxBackend();
   } else if (platform === 'win32') {
     const { createWindowsBackend, windowsAvailable } = await import('./backends/windows.js');
     if (await windowsAvailable()) return createWindowsBackend();

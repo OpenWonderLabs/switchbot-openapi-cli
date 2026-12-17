@@ -216,7 +216,10 @@ In a trusted one-to-one chat, an explicit request to sign in or show a login
 QR is enough. Show the QR image and official link directly without a second
 display prompt. Ordinary private chat history is fine. This does **not**
 authorize saving credentials. Installation, diagnosis and missing credentials
-alone are not sign-in requests.
+alone are not sign-in requests. With the user's prior permission to start sign-in
+for device requests in this private chat, present the QR directly when a request
+returns `AUTH_REQUIRED`. Otherwise offer sign-in first. Handle network, service
+and storage errors according to `recovery.action` before considering a new login.
 
 Check the audience before starting. The host, tool output and transcript can
 expose an active QR or link. Never start or display a login in a group, public
@@ -226,7 +229,10 @@ Do not enable an MCP tool or change host permissions on the user's behalf.
 
 1. Choose **one** transport. With `switchbot mcp serve --local-auth --agent-qr`
    on local stdio, use `auth_login` with `{"action":"start"}`. The response
-   includes an `image/png` content block. With CLI access, use
+   includes an `image/png` content block. With CLI access, check the existing
+   bootstrap result for `data.auth.agentCommand`. When advertised, run
+   `switchbot auth login --agent --json --output <new-private-file.png>`.
+   On older versions that support background QR use
    `switchbot auth qr --no-wait --json --output <new-private-file.png>`.
    Omit `--output` to receive base64 `data.qrPng` instead. The background
    session runs on the same host; preserve any `--profile` or `--config` on
@@ -249,7 +255,16 @@ Do not enable an MCP tool or change host permissions on the user's behalf.
    Only `connected` means the account was saved. Follow the recovery rules above
    for `changed` and `saved_unsynced`. Verify with `list_devices` on the same
    connection or `switchbot devices list --json` at the same destination before
-   continuing. Never paste credentials, polling tokens or local paths into chat.
+   continuing. Revalidate the original device, capabilities, policy and intent.
+   Never replay an action that may already have been dispatched.
+
+For an explicit redisplay request in `waiting_scan`, reuse the private file or
+run `switchbot auth qr --show <sessionId> --browser` on the original CLI host.
+The browser page only displays the QR. Confirm through the original session.
+An inline MCP client that advertises `show` can redisplay the image with
+`{"action":"show","sessionId":"<id>"}` on the same connection. A second
+`start` will not return a second image. On `return_to_owner`, go back to the
+original host or terminal. Keep credentials, session IDs and local paths private.
 
 ### Profiles and credential refresh
 

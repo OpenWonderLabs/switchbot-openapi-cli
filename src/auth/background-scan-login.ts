@@ -1,11 +1,10 @@
 import { fork } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
 import { LoginError, loginRecovery, type LoginRecovery } from './login-recovery.js';
+import { sessionDir, lockSession, publish, storageError, stale, type Receipt } from './scan-lock.js';
 import { credentialDestination, readCredentialScope } from '../credentials/scope.js';
 import { canonicalPath } from '../credentials/files.js';
 import { startAgentScan, type DisplayState, type AgentScanLogin, type AgentScanStart, type AgentScanStatus } from './agent-scan-login.js';
@@ -14,29 +13,9 @@ import type { ScanLoginOptions } from './scan-session.js';
 // One short-lived worker per account. Grants, polling tokens and OAuth state stay
 // in its memory. Subsequent commands exchange only a redacted receipt and an
 // empty, session-specific confirm/cancel/show signal in the user's private directory.
-interface Receipt { status: AgentScanStatus & { display?: DisplayState }; revision?: string }
 type Reply = { data: AgentScanStart } | { error: string; recovery?: LoginRecovery };
-const storageError = 'Cannot access private QR session data. Check your home directory permissions.';
 const inactive = 'No matching QR login. Use the same session ID and credential destination.';
 const running = new Set(['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting']);
-const stale = 30_000;
-
-function sessionDir(): string {
-  const scope = credentialDestination();
-  const key = createHash('sha256').update(scope.key).update('\0').update(scope.file).digest('hex');
-  return path.join(os.homedir(), '.switchbot', 'qr-sessions', key);
-}
-
-function publish(dir: string, record: Receipt) {
-  const tmp = path.join(dir, randomUUID());
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(record), { flag: 'wx', mode: 0o600 });
-    fs.renameSync(tmp, path.join(dir, 'status.json'));
-  } catch {
-    fs.rmSync(tmp, { force: true });
-    throw new Error(storageError);
-  }
-}
 
 /** Never truncate a file or delete a different image the user put at the same path. */
 function saveImage(output: string, image: Buffer): () => void {
@@ -56,21 +35,6 @@ function saveImage(output: string, image: Buffer): () => void {
     throw new Error('Cannot create the QR image. Choose a new .png file in a private, writable folder.');
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
-  }
-}
-
-function lockSession(dir: string, compromised: () => void) {
-  try {
-    fs.mkdirSync(dir, { mode: 0o700, recursive: true });
-    const stat = fs.lstatSync(dir);
-    if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077))) throw new Error();
-    return lockfile.lockSync(dir, { stale, onCompromised: compromised });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ELOCKED') {
-      throw new LoginError('A QR login is already active for this destination. Check it with auth qr --status, or cancel it before starting another.',
-        { reason: 'AUTH_SESSION_ACTIVE', action: 'check_session' });
-    }
-    throw new Error(storageError);
   }
 }
 
@@ -98,7 +62,7 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
       catch { stop(); }
     };
     const session = await startAgentScan({
-      ...options, onScanChange: () => queueMicrotask(update),
+      ...options, owner: undefined, onScanChange: () => queueMicrotask(update),
       async save(credentials, commit) {
         const saved = await options.save(credentials, commit);
         revision = saved.revision;
@@ -204,7 +168,7 @@ function readReceipt(dir: string): Receipt['status'] | undefined {
   let record: Receipt;
   try {
     record = JSON.parse(fs.readFileSync(path.join(dir, 'status.json'), 'utf8'));
-    if (!record.status?.sessionId) throw new Error();
+    if (!record.status || (!('owner' in record.status) && !record.status.sessionId)) throw new Error();
     if (running.has(record.status.state) && !lockfile.checkSync(dir, { stale })) {
       throw new Error();
     }
@@ -213,6 +177,7 @@ function readReceipt(dir: string): Receipt['status'] | undefined {
     throw new Error('The QR session ended unexpectedly. Check the account before trying again.');
   }
   const { status, revision } = record;
+  if ('owner' in status) return status;
   if (status.state === 'connected' && (!revision || readCredentialScope().revision !== revision ||
       (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET))) {
     return { ...status, state: 'changed', backend: undefined, message: 'Credentials changed after this login. Check the current account before continuing.' };
@@ -220,17 +185,32 @@ function readReceipt(dir: string): Receipt['status'] | undefined {
   return status;
 }
 
+// The public view is intentionally constructed from an allowlist. A second
+// MCP connection must never receive another client's login handle or image.
+export function externalScanStatus() {
+  const status = readReceipt(sessionDir());
+  if (!status || !running.has(status.state)) return;
+  return {
+    state: status.state, owner: 'owner' in status ? status.owner : 'cli' as const,
+    message: 'Return to the original login to continue.',
+  };
+}
+
 export async function controlBackgroundScan(action: 'status' | 'confirm' | 'cancel' | 'show', id?: string, includeTimings = false) {
   const dir = sessionDir();
   const read = () => {
     const status = readReceipt(dir);
+    if (status && 'owner' in status) {
+      if (id !== undefined || action !== 'status') throw new Error(inactive);
+      return status;
+    }
     if (status && !includeTimings) delete status.timings;
     if (id !== undefined && status?.sessionId !== id) throw new Error(inactive);
     return status;
   };
   const status = read();
   if (action === 'status') return status ?? { state: 'idle' as const, message: 'No QR login for this destination.' };
-  if (!status || !id || !running.has(status.state)) throw new Error(inactive);
+  if (!status || 'owner' in status || !id || !running.has(status.state)) throw new Error(inactive);
   if (action === 'show' && (status.state !== 'waiting_scan' || Date.parse(status.expiresAt) <= Date.now())) {
     throw new Error('Only a live, unscanned QR can be shown.');
   }
@@ -251,7 +231,7 @@ export async function controlBackgroundScan(action: 'status' | 'confirm' | 'canc
     await delay(100);
     const result = read();
     if (action === 'show') {
-      if (!result || result.state !== 'waiting_scan') throw new Error(inactive);
+      if (!result || 'owner' in result || result.state !== 'waiting_scan') throw new Error(inactive);
       if (fs.existsSync(path.join(dir, `${id}.show`))) continue;
       if (!result.display || result.display === 'unavailable') throw new Error('Cannot reopen this QR. Check auth qr --status.');
       return result;

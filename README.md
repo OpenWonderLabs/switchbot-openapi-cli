@@ -267,13 +267,27 @@ switchbot gemini doctor [--quiet] [--json]             # check CLI + MCP + crede
 
 ```bash
 switchbot auth qr [--ascii | --browser]
-switchbot auth login [--no-open] [--timeout 60]
+switchbot auth login                              # QR on a private interactive terminal
+switchbot auth login --method browser [--no-open] [--timeout 60]
+switchbot auth login --agent --json [--output <new-file.png>] [--timings]
 switchbot auth qr --no-wait --json [--output <new-file.png>]
+switchbot auth qr --show <sessionId> --browser
 switchbot auth qr --status [sessionId]
 switchbot auth qr --confirm <sessionId>
 switchbot auth qr --cancel <sessionId>
 switchbot auth keychain describe/set/get/migrate/delete/recover
 ```
+
+Plain interactive `auth login` now shows a QR and asks before saving. Use
+`--method browser` to select browser OAuth. Legacy JSON, piped, `--no-open`
+and explicit timeout invocations keep the blocking browser flow. The login
+timeout after `auth login` uses seconds. A root timeout before the command
+uses milliseconds for HTTP requests.
+
+Agent mode returns immediately. Check `state` and `nextAction` before continuing.
+Only `connected` confirms a saved login. To measure local startup, approvals,
+exchange and storage separately, include `--timings` at start and on subsequent
+JSON status or confirmation calls.
 
 ### `config`
 

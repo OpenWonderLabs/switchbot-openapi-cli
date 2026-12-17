@@ -7,8 +7,6 @@ import {
   deriveSafetyTier,
   CATALOG_SCHEMA_VERSION,
 } from '../devices/catalog.js';
-import { getActiveProfile } from '../lib/request-context.js';
-import { getPrimedCredentials } from '../credentials/prime.js';
 import { readCredentialScope } from '../credentials/scope.js';
 import { readConfigForUpdate } from '../credentials/files.js';
 import { controlBackgroundScan } from '../auth/background-scan-login.js';
@@ -97,7 +95,7 @@ interface CredentialsBackend {
 
 async function readCredentialsBackend(): Promise<CredentialsBackend | undefined> {
   try {
-    const store = await selectCredentialStore();
+    const store = await selectCredentialStore({ probeOnly: true });
     const desc = store.describe();
     return { name: store.name, label: desc.backend, writable: desc.writable };
   } catch {
@@ -109,12 +107,12 @@ function localCredentialState(backend?: CredentialsBackend) {
   if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) return 'present';
   try {
     const scope = readCredentialScope();
-    // A failed native lookup also returns null. Never prompt for a keychain unlock here.
-    if (!scope.explicit && (scope.requireKeychain || backend?.name !== 'file')) {
-      return getPrimedCredentials(getActiveProfile() ?? 'default') ? 'present' : 'unknown';
-    }
+    // Do not read native secrets for discovery. A valid fallback file is
+    // still a local credential hint unless this account requires the keychain.
+    if (!scope.explicit && (scope.requireKeychain || !backend)) return 'unknown';
     const { token, secret } = readConfigForUpdate(scope.file);
     if (token?.trim() && secret?.trim()) return 'present';
+    if (!scope.explicit && backend?.name !== 'file') return 'unknown';
     return token !== undefined || secret !== undefined ? 'partial' : 'missing';
   } catch {
     return 'unknown';
@@ -123,15 +121,19 @@ function localCredentialState(backend?: CredentialsBackend) {
 
 async function authSummary(backend?: CredentialsBackend) {
   const credentialState = localCredentialState(backend);
-  const qrSessionState = await controlBackgroundScan('status').then(s => s.state, () => 'unknown');
-  const active = ['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting'].includes(qrSessionState);
-  const uncertain = ['unknown', 'changed', 'verification_required', 'saved_unsynced'].includes(qrSessionState);
-  const action = { missing: 'offer_sign_in', present: 'continue', partial: 'check_credentials', unknown: 'check_credentials' };
+  const receipt = await controlBackgroundScan('status').catch(() => undefined);
+  const qrSessionState = receipt?.state ?? 'unknown';
+  const actions = { missing: 'offer_sign_in', present: 'continue', partial: 'check_credentials', unknown: 'check_credentials' };
+  let nextAction = actions[credentialState];
+  if (receipt && 'owner' in receipt) nextAction = 'return_to_owner';
+  else if (['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting'].includes(qrSessionState)) nextAction = 'check_session';
+  else if (['unknown', 'changed', 'verification_required', 'saved_unsynced'].includes(qrSessionState)) nextAction = 'check_credentials';
+  else if (receipt?.state === 'failed' && credentialState !== 'present') nextAction = receipt.recovery?.action ?? 'check_failure';
   return {
     credentialState, verification: 'not_checked', qrSessionState,
     preferredMethod: 'qr', presentation: 'qr_with_optional_browser_link', requiresPrivateChat: true,
-    agentCommand: agentLoginFlow.start,
-    nextAction: active ? 'check_session' : uncertain ? 'check_credentials' : action[credentialState],
+    agentCommand: agentLoginFlow.start, supportsRedisplay: true, requiresSaveConsent: true,
+    nextAction,
   };
 }
 

@@ -488,6 +488,17 @@ describe('auth login', () => {
       expect(JSON.parse(res.stdout.join('')).data).toMatchObject({ loggedIn: true, verified: true });
     });
 
+  it.each([
+    [['auth', 'login', '--timeout', '30'], 30_000],
+    [['auth', 'login', '--timeout=60'], 60_000],
+    [['--timeout', '4500', 'auth', 'login'], 120_000],
+  ] as const)('keeps the browser deadline distinct from root HTTP timeouts (%#)', async (argv, timeoutMs) => {
+    browserLoginMock.mockRejectedValue(new Error('cancelled'));
+    selectMock.mockResolvedValue(makeStore({ writable: true }));
+    expect((await runCommand(registerAuthCommand, [...argv])).exitCode).toBe(1);
+    expect(browserLoginMock).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs }));
+  });
+
   it('saves credentials and exits 0 on success', async () => {
     browserLoginMock.mockResolvedValue({ token: 'tok-abc123', secret: 'sec-xyz987' });
     verifyCredsMock.mockResolvedValue({ ok: true });

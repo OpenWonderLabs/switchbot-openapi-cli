@@ -1423,6 +1423,9 @@ describe('mcp server', () => {
       | { error?: { subKind?: string; errorClass?: string } }
       | undefined;
     expect(sc?.error?.subKind).toBe('auth-failed');
+    expect(sc?.error).toMatchObject({ context: {
+      recovery: { reason: 'AUTH_INVALID', action: 'offer_sign_in', requiresPrivateChat: true },
+    } });
     expect(sc?.error?.errorClass).toBe('api');
   });
 
