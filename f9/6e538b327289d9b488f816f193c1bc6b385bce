@@ -1,0 +1,138 @@
+src/auth/agent-scan-login.ts
+  s_5fca8f0db87b81::t_4bc72cd8bfd571 41-50
+  s_5fca8f0db87b81::t_ccfc6f07b0209d 35
+  s_5fca8f0db87b81::t_4ec2c04886a983 37,87,92-95,125-129
+src/auth/scan-session.ts
+  s_5fca8f0db87b81::t_4bc72cd8bfd571 9,36,47,220
+  s_5fca8f0db87b81::t_ced16e4c6f6194 188-193
+  s_5fca8f0db87b81::t_dc7360bbc857a0 1,28,66-77,83,121,126-132,140-141,152-153,195-196
+src/commands/mcp.ts
+  s_5fca8f0db87b81::t_ccfc6f07b0209d 589-590,612
+  s_5fca8f0db87b81::t_2dcb7717e11129 198
+  s_5fca8f0db87b81::t_dc7360bbc857a0 598-599
+  s_5fca8f0db87b81::t_4ec2c04886a983 397,422,424,426,578-579,586-587,591-593,609,615
+  s_5fca8f0db87b81::t_8d60bb7df5e9fd 100,398,434-438,588,613-614
+  s_5fca8f0db87b81::t_1a2b02a189eba8 101,192,617
+  s_5fca8f0db87b81::t_9a448bcba43a08 64,462-465,538-541,543-548
+  s_5fca8f0db87b81::t_52ef938c5c5211 99,194,542
+src/config.ts
+  s_5fca8f0db87b81::t_52ef938c5c5211 11,62
+  s_5fca8f0db87b81::t_2dcb7717e11129 10,64
+  s_5fca8f0db87b81::t_e46aa32af16f6e 7,99-100
+  s_5fca8f0db87b81::t_cc2ecaa72d4faf 101
+tests/mcp/file-credential-reset.test.ts
+  s_5fca8f0db87b81::t_2c8a4ccacfc14b 78-81
+packages/claude-code-plugin/README.md
+  s_5fca8f0db87b81::t_0c0697d5f1e052 38-39
+packages/codex-plugin/README.md
+  s_5fca8f0db87b81::t_0c0697d5f1e052 57-58
+packages/codex-plugin/tests/skill-sync.test.js
+  s_5fca8f0db87b81::t_782f900d4fad41 59-78
+packages/openclaw-skill/tests/start.test.js
+  s_5fca8f0db87b81::t_6075d88680243e 141-184
+packages/gemini-extension/README.md
+  s_5fca8f0db87b81::t_0c0697d5f1e052 45-46
+src/credentials/files.ts
+  s_5fca8f0db87b81::t_e46aa32af16f6e 94
+src/credentials/backends/linux.ts
+  s_5fca8f0db87b81::t_3dd898ea8c86cb 53,57
+packages/openclaw-skill/bin/start.js
+  s_5fca8f0db87b81::t_dd103dd2f2f602 33-55,68,91-92,94-95,98,102
+src/credentials/keychain.ts
+  s_5fca8f0db87b81::t_3dd898ea8c86cb 123,135
+docs/agent-guide.md
+  s_5fca8f0db87b81::t_0c0697d5f1e052 219-222,232-235,258-267
+src/auth/login-recovery.ts
+  s_5fca8f0db87b81::t_225afa793f0f2d 12-16
+  s_5fca8f0db87b81::t_4ec2c04886a983 32-53
+src/auth/scan-oauth.ts
+  s_5fca8f0db87b81::t_225afa793f0f2d 3,31-33
+src/credentials/target.ts
+  s_5fca8f0db87b81::t_4bc72cd8bfd571 41-46,48
+src/auth/scan-lock.ts
+  s_5fca8f0db87b81::t_dc7360bbc857a0 1-22,28-41,45,61-93
+  s_5fca8f0db87b81::t_2a0735f0904f30 23-27,42-44,46-60
+packages/claude-code-plugin/plugins/switchbot/skills/switchbot/SKILL.md
+  s_5fca8f0db87b81::t_2eb2e681f09a16 126,128,130-135,206
+src/auth/verify.ts
+  s_5fca8f0db87b81::t_225afa793f0f2d 4,6,19,21
+tests/commands/mcp.test.ts
+  s_5fca8f0db87b81::t_2dcb7717e11129 1426-1428
+tests/commands/scan-login.test.ts
+  s_5fca8f0db87b81::t_3dd898ea8c86cb 721-726,737
+  s_5fca8f0db87b81::t_0a839faf1ac0ea 181,678-682,685-687,1736-1750
+  s_5fca8f0db87b81::t_7f2603cc5506fb 743-745
+  s_5fca8f0db87b81::t_fca56405bb004b 1064-1080
+  s_5fca8f0db87b81::t_3f70362c422f4b 592
+  s_5fca8f0db87b81::t_4bc72cd8bfd571 199,210,727-736
+  s_5fca8f0db87b81::t_52ef938c5c5211 180,683-684
+  s_5fca8f0db87b81::t_725e6854841956 817-827,1002-1004,1050-1062
+  s_5fca8f0db87b81::t_e1bbb54c361270 1100-1102
+  s_5fca8f0db87b81::t_9a448bcba43a08 543,564-565
+  s_5fca8f0db87b81::t_ced16e4c6f6194 618-620,628-648,651
+  s_5fca8f0db87b81::t_655bfbba79c09c 709-720
+  s_5fca8f0db87b81::t_c8a40547b1b12a 796-799,948
+  s_5fca8f0db87b81::t_ccfc6f07b0209d 1081-1099,1103-1109
+  s_5fca8f0db87b81::t_279dcc67fc5ed5 428,1130-1150,1611
+  s_5fca8f0db87b81::t_4ec2c04886a983 1110-1129
+  s_5fca8f0db87b81::t_68b0650ae8b21e 1063,1751
+packages/codex-plugin/plugins/switchbot/skills/switchbot/SKILL.md
+  s_5fca8f0db87b81::t_2eb2e681f09a16 120,122,124-129,200
+src/install/auth-hint.ts
+  s_5fca8f0db87b81::t_52ef938c5c5211 4-7
+  s_5fca8f0db87b81::t_fb98e8f785d403 13-14
+packages/openclaw-skill/README.md
+  s_5fca8f0db87b81::t_0c0697d5f1e052 13-21,38,42
+src/commands/auth.ts
+  s_5fca8f0db87b81::t_9a448bcba43a08 119,123,125
+  s_5fca8f0db87b81::t_f4f77b8647cca4 620
+  s_5fca8f0db87b81::t_fb98e8f785d403 588,590
+  s_5fca8f0db87b81::t_4ec2c04886a983 33,273
+  s_5fca8f0db87b81::t_0a839faf1ac0ea 618-619,621-623
+  s_5fca8f0db87b81::t_4bc72cd8bfd571 38,137-139
+  s_5fca8f0db87b81::t_225afa793f0f2d 104
+  s_5fca8f0db87b81::t_dc7360bbc857a0 133,287
+packages/codex-plugin/skills/switchbot/SKILL.md
+  s_5fca8f0db87b81::t_2eb2e681f09a16 120,122,124-129,200
+tests/commands/auth.test.ts
+  s_5fca8f0db87b81::t_ae4037b1409737 498
+  s_5fca8f0db87b81::t_e46aa32af16f6e 491-497,499-501
+packages/gemini-extension/GEMINI.md
+  s_5fca8f0db87b81::t_2eb2e681f09a16 120,122,124-129,147
+src/index.ts
+  s_5fca8f0db87b81::t_3dd898ea8c86cb 28
+src/auth/background-scan-login.ts
+  s_5fca8f0db87b81::t_8d60bb7df5e9fd 188-198
+  s_5fca8f0db87b81::t_dc7360bbc857a0 7,65,171,180,203-206,213,234
+src/commands/agent-bootstrap.ts
+  s_5fca8f0db87b81::t_3dd898ea8c86cb 98,110-112,115
+  s_5fca8f0db87b81::t_fb98e8f785d403 135
+  s_5fca8f0db87b81::t_3f70362c422f4b 124-125
+  s_5fca8f0db87b81::t_52ef938c5c5211 126-131,136
+src/auth/token-exchange.ts
+  s_5fca8f0db87b81::t_225afa793f0f2d 3,85,91,132,139
+src/auth/scan-exchange.ts
+  s_5fca8f0db87b81::t_225afa793f0f2d 3,45,55,74,80,94,98-100
+  s_5fca8f0db87b81::t_655bfbba79c09c 44
+src/utils/output.ts
+  s_5fca8f0db87b81::t_52ef938c5c5211 2,377
+README.md
+  s_5fca8f0db87b81::t_0c0697d5f1e052 270-272,274,281-290
+  s_5fca8f0db87b81::t_3db746def3361e 291
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f96e538b327289d9b488f816f193c1bc6b385bce",
+  "prompts": {},
+  "sessions": {
+    "s_5fca8f0db87b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a283b0-f61b-77a0-a2d1-6ef51d398d0c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
