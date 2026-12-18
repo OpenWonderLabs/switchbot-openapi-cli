@@ -190,7 +190,9 @@ The tool can replace credentials for the selected profile or explicit config fil
    or click the official sign-in link there. They must return to the original
    page to approve OpenAPI access. Return control to the user.
    Never ask them to paste the QR code, page address or credentials.
-   If the page does not open, suggest `switchbot auth qr --ascii` in their own
+   If the page does not open and the user wants terminal fallback, call
+   `auth_login` with `{"action":"cancel"}` on the original connection.
+   Wait for `cancelled` before suggesting `switchbot auth qr --ascii` in their
    private terminal with the same profile or config. A separate CLI login does
    not complete the MCP scan session; have the user confirm the account before
    using `list_devices`.
@@ -215,22 +217,79 @@ The tool can replace credentials for the selected profile or explicit config fil
 In a trusted one-to-one chat, an explicit request to sign in or show a login
 QR is enough. Show the QR image and official link directly without a second
 display prompt. Ordinary private chat history is fine. This does **not**
-authorize saving credentials. Installation, diagnosis and missing credentials
-alone are not sign-in requests.
+authorize saving credentials. For CLI `start_private_qr`, start once without
+another prompt only when missing credentials block a user-requested device task
+in a trusted private chat. Looking up devices to carry out a requested
+change is part of that task. Never start on installation, discovery or
+diagnosis alone. For `offer_sign_in` (including rejected credentials and MCP), obtain
+permission first. Follow other recovery actions before considering a new login.
 
 Check the audience before starting. The host, tool output and transcript can
 expose an active QR or link. Never start or display a login in a group, public
-channel, shared transcript or untrusted tool. If privacy is unclear or inline
-images are unavailable, recommend `switchbot auth qr` in a private terminal.
-Do not enable an MCP tool or change host permissions on the user's behalf.
+channel, shared transcript or untrusted tool. If privacy is unclear, recommend
+`switchbot auth qr` in a private terminal. Do not enable an MCP tool or change
+host permissions on the user's behalf.
+
+After logout, a previous login may report `changed`. Do not resume it.
+For a new device request, check `switchbot agent-bootstrap --sections auth`
+at the same destination. If it reports `missing` and `start_private_qr`,
+follow `data.auth.agentInstructions` for a new login. Never reuse the old ID.
+
+With just the CLI, read `error.hint` and `error.recovery.agentCommand` from
+the failed request. The command is an argument array for `switchbot`; keep
+the original destination flags. For JSON, follow `data.agentInstructions`
+and `data.nextAction`. No Skill or MCP setup is needed.
+
+Use the advertised command. Codex sessions without a graphics signal,
+including most Windows Terminal and WSL sessions, default to text.
+`switchbot auth login --agent --json` also adapts to the environment.
+Read `data.presentation.kind` on a new QR. For `inline_text`, copy
+`data.qrText` verbatim into one code block with decoded newlines.
+If the local client has verified PNG support, it can set
+`SWITCHBOT_QR_MODE=image`. Use `SWITCHBOT_QR_MODE=text` for text-only clients.
+Omit `--output` for chat. If a PNG was exported in a text-only session,
+run `switchbot auth qr --show <sessionId> --ascii` at the same destination
+and copy the complete code block into the private reply before waiting.
+For `local_png`, follow `data.hint` and display
+the PNG at `data.file_path` inline or as an image attachment in the private
+reply. Do not upload it, open a window or just print the path.
+For text-only chat, use `switchbot auth login --agent --format markdown`.
+Keep its full output in the tool transcript. Never slice the code block
+or convert it to an image link. In private Codex chat, Ctrl+T opens that
+transcript. If the reply is missing the code, the user can type
+`!switchbot auth qr --here` directly in the Codex input box, keeping the
+same profile or config. This is a user shell command, not an agent tool call.
+It reuses a waiting CLI QR or starts a new one when none is pending. Add
+`--ascii` for standard blocks. On return, `auth qr --status --json` at
+the same destination identifies the session. Never confirm automatically.
+If opening the viewer fails for an existing chat QR, the same code is
+still available as text. Browser-only sessions stay private to the browser.
+If the image is missing, the compact QR shows boxes, or scanning fails, run
+`switchbot auth qr --show <sessionId> --ascii` for the same destination.
+Copy the standard-sized code block into the private reply. Never open
+another terminal or start a second login.
+For `current_terminal`, ask the user to scan there. For `inline_text`,
+copy the entire code block verbatim, decoding newlines in `data.qrText`
+when using JSON. A tool preview is not a user-facing message. Keep the
+session ID private and never print the image path separately.
+Include the expiry, destination and replacement warning. Ask the user to
+scan and report back, then **end this turn**. Continue at step 3 on return.
+If the code wraps, widen the terminal. Only on explicit request, use
+`switchbot auth qr --show <sessionId> --browser` on the original private
+computer. Do not start a second login. `open_requested` means launch
+requested; `page_requested` is not approval.
 
 1. Choose **one** transport. With `switchbot mcp serve --local-auth --agent-qr`
    on local stdio, use `auth_login` with `{"action":"start"}`. The response
-   includes an `image/png` content block. With CLI access, use
+   includes an `image/png` content block. With CLI access, check the existing
+   bootstrap result for `data.auth.agentCommand`. Run the advertised command.
+   For clients requiring a private PNG file, use
+   `switchbot auth login --agent --json --output <new-private-file.png>`.
+   On older versions that support background QR use
    `switchbot auth qr --no-wait --json --output <new-private-file.png>`.
-   Omit `--output` to receive base64 `data.qrPng` instead. The background
+   Outside Codex, `auth qr --no-wait --json` returns base64 `data.qrPng`. The background
    session runs on the same host; preserve any `--profile` or `--config` on
-   every command. `--status` never reprints the PNG or link.
+   every command. `--status` never reprints the QR or link.
 2. Show the returned PNG inline, not the path, JSON or base64. Include the
    exact clickable `verificationUrl` if present, destination (`profile` or
    selected config file), whether credentials will be replaced, and `expiresAt`.
@@ -249,7 +308,18 @@ Do not enable an MCP tool or change host permissions on the user's behalf.
    Only `connected` means the account was saved. Follow the recovery rules above
    for `changed` and `saved_unsynced`. Verify with `list_devices` on the same
    connection or `switchbot devices list --json` at the same destination before
-   continuing. Never paste credentials, polling tokens or local paths into chat.
+   continuing. Revalidate the original device, capabilities, policy and intent.
+   Never replay an action that may already have been dispatched.
+
+For an explicit redisplay request in `waiting_scan`, reuse the private image
+or offer `switchbot auth qr --show <sessionId> --ascii` for a Codex preview.
+Only if the user requests a browser, run `switchbot auth qr --show
+<sessionId> --browser` on the original CLI host.
+The browser page only displays the QR. Confirm through the original session.
+An inline MCP client that advertises `show` can redisplay the image with
+`{"action":"show","sessionId":"<id>"}` on the same connection. A second
+`start` will not return a second image. On `return_to_owner`, go back to the
+original host or terminal. Keep credentials, session IDs and local paths private.
 
 ### Profiles and credential refresh
 

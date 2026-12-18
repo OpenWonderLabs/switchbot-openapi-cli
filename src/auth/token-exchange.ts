@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import axios from 'axios';
+import { LoginError, serviceRecovery } from './login-recovery.js';
 import type { CredentialBundle } from '../credentials/keychain.js';
 import {
   OAUTH_CLIENT_ID,
@@ -81,17 +82,13 @@ export async function exchangeCodeForCredentials(
     const token = typeof bodyData['access_token'] === 'string' ? bodyData['access_token'] : undefined;
 
     if (!token) {
-      throw new Error(`Token endpoint returned no access_token. Body: ${JSON.stringify(data)}`);
+      throw new LoginError('Token endpoint returned no access_token.', serviceRecovery('exchange'));
     }
     accessToken = token;
   } catch (err) {
     if (axios.isAxiosError(err)) {
       const status = err.response?.status;
-      const body = err.response?.data;
-      throw new Error(
-        `Token exchange failed (HTTP ${status ?? 'unknown'}): ` +
-          (typeof body === 'object' ? JSON.stringify(body) : String(body ?? err.message)),
-      );
+      throw new LoginError(`Token exchange failed (HTTP ${status ?? 'unknown'}).`, serviceRecovery('exchange', !err.response));
     }
     throw err;
   }
@@ -132,21 +129,14 @@ export async function exchangeCodeForCredentials(
     const encSecret = typeof body['secretKey'] === 'string' ? body['secretKey'] : undefined;
 
     if (!encToken || !encSecret) {
-      throw new Error(
-        `openUser/token returned statusCode=${resp.data?.statusCode} ` +
-          `but token/secretKey missing. Full response: ${JSON.stringify(resp.data)}`,
-      );
+      throw new LoginError('openUser/token response has token/secretKey missing.', serviceRecovery('exchange'));
     }
 
     return { token: decryptField(encToken), secret: decryptField(encSecret), accountName };
   } catch (err) {
     if (axios.isAxiosError(err)) {
       const status = err.response?.status;
-      const body = err.response?.data;
-      throw new Error(
-        `Credentials fetch failed (HTTP ${status ?? 'unknown'}): ` +
-          (typeof body === 'object' ? JSON.stringify(body) : String(body ?? err.message)),
-      );
+      throw new LoginError(`Credentials fetch failed (HTTP ${status ?? 'unknown'}).`, serviceRecovery('exchange', !err.response));
     }
     throw err;
   }

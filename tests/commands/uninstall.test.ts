@@ -76,6 +76,7 @@ describe('switchbot uninstall credential removal', () => {
     let account: keychain.CredentialBundle | null = { token: 'current', secret: 'current-secret' };
     vi.spyOn(keychain, 'selectCredentialStore').mockResolvedValue({
       ...file, name: 'keychain', get: async () => account,
+      read: async () => account ?? { token: null, secret: null },
       delete: async () => { account = null; },
     });
     await primeCredentials(profile);

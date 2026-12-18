@@ -50,10 +50,11 @@ function run(cmd: string, args: string[], stdin?: string): Promise<RunResult> {
   });
 }
 
-export async function linuxAvailable(): Promise<boolean> {
+export async function linuxAvailable(probeOnly = false): Promise<boolean> {
   if (process.platform !== 'linux') return false;
   const which = await run('which', ['secret-tool']);
   if (which.code !== 0 || which.stdout.trim().length === 0) return false;
+  if (probeOnly) return true; // Bootstrap only needs to know whether a native helper exists.
   // Probe the secret service is actually running. `secret-tool search`
   // with a bogus attribute returns 0 on miss but 1 when the D-Bus
   // service isn't reachable — so we use the exit code to distinguish.

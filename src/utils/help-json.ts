@@ -1,4 +1,5 @@
 import type { Command, Option, Argument } from 'commander';
+import { agentLoginFlow } from '../install/auth-hint.js';
 import { IDENTITY } from '../commands/identity.js';
 
 interface ArgJson {
@@ -33,6 +34,7 @@ export interface CommandJson {
   arguments: ArgJson[];
   options: OptionJson[];
   subcommands: SubcommandJson[];
+  agentFlow?: typeof agentLoginFlow;
 }
 
 export interface CommandToJsonOptions {
@@ -68,6 +70,10 @@ export function commandToJson(cmd: Command, opts: CommandToJsonOptions = {}): Co
     options,
     subcommands,
   };
+
+  if (cmd.parent?.name() === 'auth' && ['login', 'qr'].includes(cmd.name())) {
+    out.agentFlow = agentLoginFlow;
+  }
 
   if (opts.includeIdentity) {
     out.product = IDENTITY.product;

@@ -75,7 +75,10 @@ it.each([
     expect(existsSync(config)).toBe(false);
     expect(await client.callTool(inventory)).toMatchObject({
       isError: true,
-      structuredContent: { error: { kind: 'runtime', code: 1, message: expect.stringContaining('No credentials configured') } },
+      structuredContent: { error: {
+        kind: 'runtime', code: 1, message: expect.stringContaining('No credentials configured'),
+        context: { recovery: { reason: 'AUTH_REQUIRED', action: 'offer_sign_in', requiresPrivateChat: true } },
+      } },
     });
     const offline = await client.callTool({ name: 'search_catalog', arguments: { query: 'Bot', limit: 1 } });
     expect(offline.structuredContent).toMatchObject({ total: 1 });

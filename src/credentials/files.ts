@@ -140,7 +140,7 @@ export function writeConfigFile(file: string, cfg: Partial<SwitchBotConfig>): vo
     fs.renameSync(temporary, file);
   } catch {
     try { fs.rmSync(temporary, { force: true }); } catch { /* Preserve the write failure. */ }
-    throw new Error('Cannot write credentials. Check directory permissions and free space.');
+    throw new CredentialStateError('Cannot write credentials. Check directory permissions and free space.');
   }
 }
 

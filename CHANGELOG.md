@@ -9,6 +9,17 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed (BREAKING)
+
+- When missing credentials block a requested device task in trusted private chat, CLI recovery and `agent-bootstrap` now recommend `start_private_qr` instead of `offer_sign_in`. The CLI does not start a login on its own. Rejected credentials and MCP still require permission to begin. Always ask before saving credentials.
+- In Codex, `auth login` and `auth qr` (including `--json`) now return a pending QR session instead of waiting for sign-in. Check `state` and `nextAction`, not just the exit code. Use `auth login --method browser` for blocking browser OAuth. For `--agent --json`, handle `data.file_path` or `data.qrText` instead of assuming a base64 image.
+
+### Changed
+
+- In private Codex chat, type `!switchbot auth qr --here` to see the QR directly if the assistant only shows an image label. This reuses a live CLI QR, including one saved with `--output`. Add `--ascii` for standard blocks.
+- Codex now uses a text QR by default on Windows Terminal and WSL without Kitty graphics, where image previews can show only a label. For a private PNG, use `switchbot auth login --agent --json`. Get the same live QR as text with `switchbot auth qr --show <sessionId> --ascii`.
+- Windows Terminal uses a smaller text QR. Use `switchbot auth qr --ascii` for standard-sized blocks in a private terminal.
+
 ## [3.12.0]
 
 ### Added

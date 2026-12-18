@@ -138,6 +138,50 @@ describe('MCP bootstrap', () => {
     await assert.rejects(readFile(trace), { code: 'ENOENT' });
   });
 
+  it('only permits private QR bootstrap on explicit local stdio opt-in with a capable CLI', async () => {
+    const binDir = await mkdtemp(join(tmpdir(), 'switchbot-openclaw-private-'));
+    emptyPaths.push(binDir);
+    const cli = process.platform === 'win32'
+      ? join(binDir, 'node_modules', '@switchbot', 'openapi-cli', 'dist', 'index.js')
+      : join(binDir, 'switchbot');
+    await mkdir(dirname(cli), { recursive: true });
+    await writeFile(cli, [
+      '#!' + process.execPath,
+      "const command = process.argv.slice(2).join(' ');",
+      "if (command === '--version') console.log('3.13.0');",
+      "else if (command.startsWith('doctor ')) console.log(process.env.DOCTOR);",
+      "else if (command === 'auth --help --json') console.log('{}');",
+      "else if (command === 'mcp tools --local-auth --agent-qr --json') console.log(process.env.TOOLS);",
+      "else require('node:fs').appendFileSync(process.env.TRACE, command);",
+    ].join('\n'));
+    await chmod(cli, 0o755);
+    if (process.platform === 'win32') await writeFile(join(binDir, 'switchbot.cmd'), '@echo off\r\n');
+    const args = ['--local-auth', '--agent-qr'];
+    const env = {
+      TRACE: join(binDir, 'calls'),
+      DOCTOR: JSON.stringify({ data: { checks: [{ name: 'credentials', status: 'fail', detail: { source: 'none' } }] } }),
+      TOOLS: JSON.stringify({ data: { tools: [{ name: 'auth_login', inputSchema: { properties: {
+        action: { enum: ['start', 'status', 'confirm', 'cancel'] },
+      } } }] } }),
+    };
+    for (const flags of [['--agent-qr'], [...args, '--port', '8888'], [...args, '--tools', 'readonly']]) {
+      const result = await runBootstrap(binDir, env, flags);
+      assert.equal(result.code, 2);
+      assert.match(result.stderr, /private.*stdio/i);
+      assert.equal(result.stdout, '');
+    }
+    const unsupported = await runBootstrap(binDir, { ...env, TOOLS: '{}' }, args);
+    assert.equal(unsupported.code, 1);
+    assert.match(unsupported.stderr, /upgrade/i);
+    const broken = await runBootstrap(binDir, { ...env, DOCTOR: '{}' }, args);
+    assert.equal(broken.code, 1);
+    await assert.rejects(readFile(env.TRACE), { code: 'ENOENT' });
+    const result = await runBootstrap(binDir, env, args);
+    assert.equal(result.code, 0);
+    assert.equal(result.stdout, '');
+    assert.equal(await readFile(env.TRACE, 'utf8'), 'mcp serve --local-auth --agent-qr');
+  });
+
   it('never silently substitutes the active profile for an explicit CLI destination', async () => {
     const binDir = await mkdtemp(join(tmpdir(), 'switchbot-openclaw-destination-'));
     emptyPaths.push(binDir);

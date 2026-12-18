@@ -18,11 +18,12 @@ const headings: Record<LocalScanStatus['state'], string> = {
 // Only the local page reads progress. The browser never receives the polling token or OAuth codes.
 export function renderScanPage(
   status: LocalScanStatus, route: string, png: string, nonce: string,
-  configPath?: string, verificationUrl?: string,
+  configPath?: string, verificationUrl?: string, displayOnly = false,
 ): string {
   const { state, profile, expiresAt } = status;
   const browserApproval = state === 'awaiting_confirmation' && status.approvalMethod === 'browser';
-  const message = browserApproval ? 'Browser sign-in received. Confirm here to save your credentials.' : status.message;
+  const message = displayOnly && state === 'awaiting_confirmation'
+    ? 'Return to your assistant to confirm saving credentials.' : browserApproval ? 'Browser sign-in received. Confirm here to save your credentials.' : status.message;
   const destination = configPath ? `Config file: <bdi>${escapeHtml(configPath)}</bdi>` : `Profile: <b>${escapeHtml(profile!)}</b>`;
   const active = state === 'waiting_scan' || state === 'waiting_app' || state === 'awaiting_confirmation';
   const watching = active || state === 'connecting';
@@ -41,13 +42,13 @@ button,a{display:block;text-decoration:none;font:inherit;font-weight:600;width:1
 <section>
 ${state === 'waiting_scan' ? `<img src="${png}" alt="SwitchBot sign-in QR code" width="300" height="300">
 ${verificationUrl ? `<a id="browser-login" href="${escapeHtml(verificationUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Sign in on the SwitchBot website</a>
-<small>Opens a new tab. Return here to confirm. Never share the QR code, sign-in link or page address.</small>`
+<small>Opens a new tab. ${displayOnly ? 'Return to your assistant' : 'Return here'} to confirm. Never share the QR code, sign-in link or page address.</small>`
     : '<small>Browser sign-in is unavailable. Scan the QR code instead. Never share this code or the page address.</small>'}` : ''}
-${state === 'awaiting_confirmation' ? `<p>Only continue if you ${browserApproval ? 'signed in on the SwitchBot website' : 'scanned this code'} yourself. This will replace any credentials at the destination below.</p>` : ''}
+${!displayOnly && state === 'awaiting_confirmation' ? `<p>Only continue if you ${browserApproval ? 'signed in on the SwitchBot website' : 'scanned this code'} yourself. This will replace any credentials at the destination below.</p>` : ''}
 <p>${destination}</p>
 ${active ? `<small id="expiry">Expires at ${expiresAt}</small>` : ''}
-${state === 'awaiting_confirmation' ? `<form action="${route}/confirm" method="post"><button>Authorize SwitchBot OpenAPI access</button></form>` : ''}
-${active ? `<form action="${route}/cancel" method="post"><button class="secondary">Cancel</button></form>` : ''}
+${!displayOnly && state === 'awaiting_confirmation' ? `<form action="${route}/confirm" method="post"><button>Authorize SwitchBot OpenAPI access</button></form>` : ''}
+${!displayOnly && active ? `<form action="${route}/cancel" method="post"><button class="secondary">Cancel</button></form>` : ''}
 ${state === 'connected' ? '<p>Return to your terminal or assistant. You can close this page.</p>' : ''}
 </section>
 <footer>Service: SwitchBot</footer>

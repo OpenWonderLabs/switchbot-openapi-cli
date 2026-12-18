@@ -147,6 +147,7 @@ function runPowerShell(script: string, env: Record<string, string>): Promise<Run
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(script)],
       {
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, ...env },
       },
@@ -171,7 +172,7 @@ function targetFor(profile: string, field: 'token' | 'secret'): string {
 export async function windowsAvailable(): Promise<boolean> {
   if (process.platform !== 'win32') return false;
   return new Promise((resolve) => {
-    const proc = spawn('where', ['powershell.exe'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn('where', ['powershell.exe'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let ok = false;
     proc.stdout.on('data', (buf) => {
       if (buf.toString().trim().length > 0) ok = true;

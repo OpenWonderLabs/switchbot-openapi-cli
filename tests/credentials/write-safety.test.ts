@@ -391,7 +391,7 @@ describe('Windows Credential Manager profile aliases', () => {
       await expect(primeCredentials(profile)).rejects.toThrow(/incomplete/i);
       await expect(captureCredentialTarget(profile)).rejects.toThrow(/incomplete/i);
     }
-    expect(store.get).not.toHaveBeenCalled();
+    expect(store.read).not.toHaveBeenCalled();
     expect(store.set).not.toHaveBeenCalled();
     expect(JSON.parse(fs.readFileSync(marker, 'utf8'))).toEqual(pending);
     boundary.select.mockResolvedValue(createFileBackend());

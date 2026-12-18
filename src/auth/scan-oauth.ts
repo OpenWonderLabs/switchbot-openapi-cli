@@ -1,5 +1,6 @@
 import { prepareBrowserLogin } from './browser-login.js';
 import type { ScanSession } from './scan-session.js';
+import { LoginError, serviceRecovery } from './login-recovery.js';
 import { exchangeCodeForCredentials } from './token-exchange.js';
 
 const instructions = {
@@ -27,8 +28,9 @@ export async function attachScanOAuth(session: ScanSession, {
     session.requestConfirmation(async () => {
       try {
         return await exchangeCodeForCredentials(code, login.redirectUri);
-      } catch {
-        throw new Error('SwitchBot could not complete browser authorization. Please sign in again.');
+      } catch (error) {
+        if (error instanceof LoginError) throw error;
+        throw new LoginError('SwitchBot could not complete browser authorization. Please sign in again.', serviceRecovery('exchange'));
       }
     });
   }, () => {

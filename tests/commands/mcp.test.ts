@@ -47,7 +47,7 @@ vi.mock('../../src/api/client.js', () => ({
 
 // OS keychain I/O is external to this protocol suite; never read user secrets.
 vi.mock('../../src/credentials/keychain.js', () => ({
-  selectCredentialStore: async () => ({ get: async () => null }),
+  selectCredentialStore: async () => ({ read: async () => ({ token: null, secret: null }) }),
 }));
 
 // Mock the cache so MCP's send_command validation/destructive-check paths are
@@ -1423,6 +1423,9 @@ describe('mcp server', () => {
       | { error?: { subKind?: string; errorClass?: string } }
       | undefined;
     expect(sc?.error?.subKind).toBe('auth-failed');
+    expect(sc?.error).toMatchObject({ context: {
+      recovery: { reason: 'AUTH_INVALID', action: 'offer_sign_in', requiresPrivateChat: true },
+    } });
     expect(sc?.error?.errorClass).toBe('api');
   });
 

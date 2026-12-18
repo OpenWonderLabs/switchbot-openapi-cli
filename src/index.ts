@@ -8,6 +8,7 @@ import { CredentialChangePendingError, CredentialScopeChangedError, readCredenti
 import { CredentialStateError } from './credentials/files.js';
 import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile } from './lib/request-context.js';
+import { agentLoginFlow, cliSignInHint, codexQrMode } from './install/auth-hint.js';
 
 // Early initialization: check for --no-color flag or NO_COLOR env var and disable chalk.
 // This must happen before any commands run so all chalk output is affected.
@@ -24,17 +25,25 @@ program.hook('preAction', async (_, command) => {
   if (command.parent?.name() === 'cache' && command.name() === 'clear') return;
   if (command.name() === 'recover' && (command.parent?.name() === 'keychain' || command.parent?.name() === 'config')) return;
   try {
-    if (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) readCredentialScope();
+    const qr = command.parent?.name() === 'auth' && command.name() === 'qr';
+    // Receipt-only commands still need a readable revision, not a keychain lookup.
+    if (qr || (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET))) readCredentialScope();
+    if (qr || command.name() === 'agent-bootstrap' ||
+        (command.parent?.name() === 'auth' && command.name() === 'login' && command.opts().agent)) return;
     await primeCredentials(getActiveProfile() ?? 'default');
   } catch (error) {
     if (!(error instanceof KeychainCredentialsUnavailableError || error instanceof CredentialChangePendingError)) throw error;
   }
 });
 
-program.addHelpText('after', `
+program.addHelpText('after', () => `
 Credentials:
-  Use 'switchbot auth qr' to scan or click the SwitchBot sign-in link.
-  Alternatively set SWITCHBOT_TOKEN and SWITCHBOT_SECRET or use 'config set-token'.
+  ${codexQrMode() ? cliSignInHint('AUTH_REQUIRED') : `In a private terminal, use 'switchbot auth qr' to scan or click the SwitchBot sign-in link.
+  For a user device task blocked by missing credentials in trusted private chat,
+  run 'switchbot auth login --agent --json' and follow data.agentInstructions.
+  For text-only chat use 'switchbot auth login --agent --format markdown' and copy the QR code block verbatim.
+  Only open a browser on explicit request on the user's private computer.
+  Alternatively set SWITCHBOT_TOKEN and SWITCHBOT_SECRET or use 'config set-token'.`}
   Use --config <path> to select an explicit credentials file.
 
 Exit codes:
@@ -48,8 +57,7 @@ Environment:
   NO_COLOR                 disable ANSI colors (auto-respected via chalk)
 
 Examples:
-  $ switchbot auth qr
-  $ switchbot config set-token <token> <secret>
+  $ switchbot ${codexQrMode() ? agentLoginFlow.start.join(' ') : 'auth qr\n  $ switchbot config set-token <token> <secret>'}
   $ switchbot devices list
   $ switchbot devices list --json | jq '.data.deviceList[].deviceId'
   $ switchbot devices describe <deviceId>         # what commands does this device support?

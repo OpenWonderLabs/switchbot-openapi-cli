@@ -4,11 +4,12 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile, requestContext } from './lib/request-context.js';
-import { profileFilePath, writeCredentials } from './credentials/files.js';
+import { parseConfigForUpdate, profileFilePath, writeCredentials } from './credentials/files.js';
 import { readCredentialScope } from './credentials/scope.js';
 import { exitWithError } from './utils/output.js';
-import { credentialCommand, signInHint } from './install/auth-hint.js';
-import { getPrimedCredentials, clearPrimedCredentials, KeychainCredentialsUnavailableError } from './credentials/prime.js';
+import { LoginError } from './auth/login-recovery.js';
+import { cliSignInHint, cliSignInRecovery, codexCredentialCheck, credentialCommand, signInHint, signInRecovery } from './install/auth-hint.js';
+import { credentialReadFailed, getPrimedCredentials, clearPrimedCredentials, KeychainCredentialsUnavailableError } from './credentials/prime.js';
 
 export interface SwitchBotConfig {
   token: string;
@@ -22,6 +23,7 @@ export interface SwitchBotConfig {
 
 export interface ConfigSummary {
   source: 'env' | 'file' | 'none' | 'invalid';
+  agentInstructions?: string;
   path?: string;
   token?: string;
   secret?: string;
@@ -55,10 +57,13 @@ export function listProfiles(): string[] {
 }
 
 function configError(message: string, hint: string): never {
-  // A signing read can fail even after an MCP tool's credential preflight.
-  // Only a standalone CLI command owns the process and its output streams.
-  if (requestContext.getStore()?.transport === 'mcp') throw new Error(message);
-  exitWithError({ code: 1, kind: 'runtime', message, hint });
+  const recovery = { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' };
+  if (requestContext.getStore()?.transport === 'mcp') throw new LoginError(message, recovery);
+  exitWithError({ code: 1, kind: 'runtime', message, hint, extra: { recovery } });
+}
+
+function hasCredentials(cfg: Partial<SwitchBotConfig>): cfg is SwitchBotConfig {
+  return typeof cfg.token === 'string' && !!cfg.token.trim() && typeof cfg.secret === 'string' && !!cfg.secret.trim();
 }
 
 export function loadConfig(): SwitchBotConfig {
@@ -79,23 +84,29 @@ export function loadConfig(): SwitchBotConfig {
   }
 
   const file = configFilePath();
-  if (!fs.existsSync(file)) {
-    const profile = getActiveProfile();
-    const target = getConfigPath() ? ' for the specified --config file' : profile ? ` for profile "${profile}"` : '';
-    configError(`No credentials configured${target}.`,
-      `${signInHint()}\nManual alternatives: ${credentialCommand()} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.`);
-  }
-
-  let cfg: SwitchBotConfig;
+  let cfg: Partial<SwitchBotConfig>;
   try {
-    cfg = JSON.parse(fs.readFileSync(file, 'utf-8')) as SwitchBotConfig;
+    cfg = fs.existsSync(file) ? parseConfigForUpdate(fs.readFileSync(file, 'utf-8')) : {};
   } catch {
-    configError('Failed to read config file. Back it up and repair it before signing in.', signInHint());
+    configError('Failed to read config file. Back it up and repair it before signing in.', 'Check file permissions and JSON syntax. Do not start a new login.');
   }
-  if (!cfg?.token || !cfg.secret) {
-    configError('Invalid config format. Check the credential file.', signInHint());
+  if (hasCredentials(cfg)) return cfg;
+  if (cfg.token !== undefined || cfg.secret !== undefined) {
+    configError('Invalid config format. Check the credential file.', 'Check both credential fields. Do not start a new login.');
   }
-  return cfg;
+  if (credentialReadFailed()) {
+    configError('Cannot read complete credentials from the credential store.', 'Unlock the store and check both credential fields before signing in.');
+  }
+  const profile = getActiveProfile();
+  const target = getConfigPath() ? ' for the specified --config file' : profile ? ` for profile "${profile}"` : '';
+  const message = `No credentials configured${target}.`;
+  // A signing read can fail even after MCP preflight. Never exit the host or switch transports.
+  if (requestContext.getStore()?.transport === 'mcp') throw new LoginError(message, signInRecovery('AUTH_REQUIRED'));
+  exitWithError({
+    code: 1, kind: 'runtime', message,
+    hint: cliSignInHint('AUTH_REQUIRED'),
+    extra: { recovery: cliSignInRecovery('AUTH_REQUIRED') },
+  });
 }
 
 /**
@@ -123,9 +134,8 @@ export function tryLoadConfig(): SwitchBotConfig | null {
   if (!fs.existsSync(file)) return null;
   try {
     const raw = fs.readFileSync(file, 'utf-8');
-    const cfg = JSON.parse(raw) as SwitchBotConfig;
-    if (!cfg.token || !cfg.secret) return null;
-    return cfg;
+    const cfg = parseConfigForUpdate(raw);
+    return hasCredentials(cfg) ? cfg : null;
   } catch {
     return null;
   }
@@ -176,6 +186,10 @@ export function showConfig(): void {
   }
   if (summary.source === 'none') {
     console.log('No credentials configured via environment variables or file.');
+    if (summary.agentInstructions) {
+      console.log(summary.agentInstructions);
+      return;
+    }
     if (!getConfigPath()) console.log(`Check the OS keychain first with \`${credentialCommand()} auth keychain get\`.`);
     console.log(signInHint());
     return;
@@ -207,13 +221,12 @@ export function getConfigSummary(): ConfigSummary {
   }
 
   const file = configFilePath();
-  if (!fs.existsSync(file)) {
-    return { source: 'none' };
-  }
-
   try {
-    const raw = fs.readFileSync(file, 'utf-8');
-    const cfg = JSON.parse(raw) as SwitchBotConfig;
+    const cfg = fs.existsSync(file) ? parseConfigForUpdate(fs.readFileSync(file, 'utf-8')) : {};
+    if (cfg.token === undefined && cfg.secret === undefined) {
+      return { source: 'none', agentInstructions: codexCredentialCheck() };
+    }
+    if (!hasCredentials(cfg)) return { source: 'invalid', path: file };
     return {
       source: 'file',
       path: file,

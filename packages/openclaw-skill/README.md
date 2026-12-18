@@ -10,7 +10,15 @@ SwitchBot MCP bootstrap bundle for [OpenClaw](https://openclaw.ai). It delegates
 
 ## Sign in or reconnect
 
-This MCP-only bundle checks credentials before launch. It does not start login, include an agent skill or expose `auth_login`. In-chat sign-in requires an agent with separate access to the CLI and private image delivery.
+By default this MCP-only bundle checks credentials before launch and requires setup if they are missing. It includes no agent skill.
+
+For a trusted private stdio host with inline images, you can explicitly configure the launcher with both flags.
+
+```bash
+switchbot-openclaw --local-auth --agent-qr
+```
+
+The launcher checks CLI support and exposes `auth_login` even before first sign-in. Startup never creates a QR. Only enable this mode for a single trusted user. Setup errors still stop startup. If credentials were missing, restart after connecting to start any configured automation daemon.
 
 In a trusted private chat, say **“Sign me in to SwitchBot.”** With CLI access and inline images, the agent shows a QR code and, when available, a clickable official link right away. Private chat history is fine; don't forward the message. Scan with the SwitchBot App or open the link on the CLI computer. Tell the agent when you're done. Check the destination before approving a save or replacement.
 
@@ -27,11 +35,11 @@ If `switchbot auth --help` lists `login` but not `qr`, use `switchbot auth login
 
 For an agent using the CLI, an explicit sign-in request in the private chat described above is sufficient to show the QR. Do not ask for separate display permission. Never start login just because a diagnostic reports missing credentials. Check `switchbot auth qr --help --json` for support. Keep the same profile or config throughout.
 
-1. Run `switchbot auth qr --no-wait --json --output <new-private-file.png>` outside the workspace (or omit `--output` to render `data.qrPng` from base64). Show the PNG inline, not the path. Include the full, unchanged clickable `data.verificationUrl` if available, `data.expiresAt`, the destination and whether credentials would be replaced. Keep `data.sessionId` private, ask the user to report back after sign-in and end the turn. The CLI removes the temporary image when the session ends.
+1. When Bootstrap advertises Agent login, run `switchbot auth login --agent --json --output <new-private-file.png>`. On older supported CLIs use `switchbot auth qr --no-wait --json --output <new-private-file.png>` outside the workspace (or omit `--output` to render `data.qrPng` from base64). Show the PNG inline, not the path. Include the full, unchanged clickable `data.verificationUrl` if available, `data.expiresAt`, the destination and whether credentials would be replaced. Keep `data.sessionId` private, ask the user to report back after sign-in and end the turn. The CLI removes the temporary image when the session ends.
 2. When the user reports completion, check `switchbot auth qr --status <sessionId> --json`. Only in `awaiting_confirmation`, after the user confirms it was them and explicitly approves saving to that destination, run `switchbot auth qr --confirm <sessionId> --json`. To cancel, run `switchbot auth qr --cancel <sessionId> --json`. Never retry login automatically or ask for polling codes, paths, or local pages.
 3. Once `connected`, verify with `switchbot devices list --json`, then restart the MCP host.
 
-Don't widen MCP permissions. Only use MCP for sign-in if the server is configured for the requested destination. For a separately configured stdio server with `--local-auth`, `auth_login` start/status uses a private page where the user confirms. With `--local-auth --agent-qr`, use start instead of a separate CLI session and show its image and optional link under the same private chat rules. Pass its `sessionId` to status, confirm or cancel; verify with `list_devices` after connection.
+Don't widen MCP permissions. Only use MCP for sign-in if the server is configured for the requested destination. For a separately configured stdio server with `--local-auth`, `auth_login` uses a private page where the user confirms. If the page does not open, use `action=cancel` when advertised on the original connection and wait for `cancelled` before switching to the terminal. With `--local-auth --agent-qr`, use start instead of a separate CLI session and show its image and optional link under the same private chat rules. Pass its `sessionId` to status, confirm or cancel. Use `action=show` for an explicit redisplay request when advertised. Then verify with `list_devices` after connection.
 
 ## Installation
 

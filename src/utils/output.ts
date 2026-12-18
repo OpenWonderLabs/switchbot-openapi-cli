@@ -1,4 +1,5 @@
 import Table from 'cli-table3';
+import { cliSignInRecovery } from '../install/auth-hint.js';
 import chalk from 'chalk';
 import { ApiError, DryRunSignal } from '../api/client.js';
 
@@ -369,7 +370,12 @@ export function handleError(error: unknown): never {
     process.exit(0);
   }
 
-  const payload = buildErrorPayload(error);
+  const result = buildErrorPayload(error);
+  // Only enrich standalone CLI responses. MCP shares buildErrorPayload's strict schema.
+  const payload = result.subKind === 'auth-failed' ? {
+    ...result,
+    recovery: cliSignInRecovery('AUTH_INVALID'),
+  } : result;
 
   if (isJsonMode()) {
     // Bug #SYS-1: Under --json, route the structured envelope to stdout so

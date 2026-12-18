@@ -32,6 +32,7 @@ export class KeychainCredentialsUnavailableError extends Error {
 interface CacheEntry {
   revision: string;
   creds: CredentialBundle | null;
+  unavailable: boolean;
   timestamp: number;
 }
 
@@ -55,7 +56,7 @@ function genFor(key: string): number {
  * Swallows store errors, but rejects a concurrent credential replacement.
  *
  * A per-scope generation counter guards against the race where
- * clearPrimedCredentials(profile) fires while store.get() is still in
+ * clearPrimedCredentials(profile) fires while store.read() is still in
  * flight — if the generation changed, we discard the stale result instead
  * of overwriting the now-empty cache.
  */
@@ -64,19 +65,32 @@ async function refreshCredentials(profile: string, scope: CredentialScope): Prom
   const gen = genFor(scope.key);
   let creds: CredentialBundle | null = null;
   let nativeStore = false;
+  let unavailable = false;
   try {
     const store = await selectCredentialStore();
     nativeStore = store.name !== 'file';
-    creds = await store.get(profile);
+    // Bundle lookups collapse a failed or partial read into a missing entry.
+    // Preserve the distinction without retaining incomplete secrets.
+    const { token, secret } = await store.read(profile);
+    if (token?.trim() && secret?.trim()) creds = { token, secret };
+    else unavailable = token !== null || secret !== null;
   } catch {
-    // Preserve file fallback for unavailable credential stores.
+    unavailable = true;
   }
   assertCredentialScope(scope, profile);
   if (genFor(scope.key) !== gen) return;
   if (scope.requireKeychain && (!nativeStore || !creds)) {
     throw new KeychainCredentialsUnavailableError();
   }
-  caches.set(scope.key, { revision: scope.revision, creds, timestamp: Date.now() });
+  caches.set(scope.key, { revision: scope.revision, creds, unavailable, timestamp: Date.now() });
+}
+
+/** Consult only after file fallback failed to supply credentials. */
+export function credentialReadFailed(): boolean {
+  if (getConfigPath()) return false;
+  const scope = readCredentialScope();
+  const entry = caches.get(scope.key);
+  return entry?.revision === scope.revision && entry.unavailable;
 }
 
 export async function primeCredentials(profile: string): Promise<void> {
