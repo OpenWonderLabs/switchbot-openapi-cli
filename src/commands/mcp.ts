@@ -61,9 +61,8 @@ import { todayUsage } from '../utils/quota.js';
 import { describeCache } from '../devices/cache.js';
 import { assertValidProfileName, getActiveProfile, withRequestContext } from '../lib/request-context.js';
 import { getPrimedCredentials, primeCredentials } from '../credentials/prime.js';
-import { readConfigForUpdate } from '../credentials/files.js';
 import { readCredentialScope } from '../credentials/scope.js';
-import { tryLoadConfig } from '../config.js';
+import { loadConfig, tryLoadConfig } from '../config.js';
 import { profileFilePath } from '../credentials/files.js';
 import {
   loadPolicyFile,
@@ -419,16 +418,19 @@ function localMcpLogin(enabled: boolean | undefined, profile: ToolProfile, agent
     async run(action, sessionId) {
       if (closed) throw new Error('The local MCP server is shutting down.');
       if (starting) await starting;
-      if (action === 'confirm' || action === 'cancel' || action === 'show' || sessionId !== undefined) {
+      if (action === 'confirm' || (agentQr && action === 'cancel') || action === 'show' || sessionId !== undefined) {
         if (!current || !('sessionId' in current) || sessionId !== current.sessionId || action === 'start') {
           throw new UsageError('Use the sessionId from the current private login with status, show, confirm or cancel.');
         }
         if (action === 'show') return current.replay();
         if (action === 'confirm') return current.confirm();
-        if (action === 'cancel') {
-          current.close();
-          await current.wait();
-        }
+      }
+      if (action === 'cancel') {
+        const session = current;
+        if (!session) throw new UsageError('No local sign-in on this connection.');
+        session.close();
+        await session.wait();
+        return session.status();
       }
       const status = current?.status();
       if (action !== 'start') {
@@ -508,7 +510,7 @@ Recommended bootstrap sequence:
 ${localLogin?.agentQr ? `${AGENT_QR_POLICY}
 Use auth_login with action=start. No separate display permission is needed. Make verificationUrl clickable if present. Include expiry, destination and whether credentials would be replaced, then end the turn. Keep sessionId private. When the user returns, check status. Only in awaiting_confirmation and after the user confirms their own sign-in and approves saving to that destination, use confirm with the same sessionId. On refusal use cancel. Verify with list_devices only after connected.
 ` :
-    localLogin ? 'On explicit request, call auth_login with action=start once. Ask the user to scan or click the sign-in link and approve on the private local page, then return control to them. When they finish, check action=status. Only connected confirms this login; changed means the destination was modified. For saved_unsynced, follow the recovery instructions before using account tools. Never ask for the code or page address.\n' : ''}
+    localLogin ? 'On explicit request, call auth_login with action=start once. Ask the user to scan or click the sign-in link and approve on the private local page, then return control to them. If they prefer terminal fallback, use action=cancel here and wait for cancelled first. When they finish, check action=status. Only connected confirms this login; changed means the destination was modified. For saved_unsynced, follow the recovery instructions before using account tools. Never ask for the code or page address.\n' : ''}
 1. list_devices → get deviceIds and categories
 2. search_catalog or describe_device → confirm supported commands offline/online
 3. send_command (with confirm:true for destructive commands)
@@ -534,22 +536,12 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
           if (syncError) return mcpError('runtime', 1, syncError);
           const profile = getActiveProfile();
           await primeCredentials(profile ?? 'default');
-          if (localLogin && !tryLoadConfig()) {
-            try {
-              const file = readConfigForUpdate(readCredentialScope().file);
-              if (file.token === undefined && file.secret === undefined) {
-                return mcpError('runtime', 1, 'No SwitchBot credentials. Complete auth_login before using account tools.', {
-                  context: { recovery: signInRecovery('AUTH_REQUIRED') },
-                });
-              }
-            } catch { /* Malformed and unreadable files require recovery, not another login. */ }
-            return mcpError('runtime', 1, 'Check the selected SwitchBot credential store before signing in.', {
-              context: { recovery: { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' } },
-            });
-          }
-          // Keep the selected HTTP/stdio profile through signing. Await here
-          // so a late config failure also becomes a structured tool error.
-          return await withRequestContext({ profile, transport: 'mcp' }, () => callback(args, extra));
+          // Share CLI validation and recovery categories. Under MCP loadConfig
+          // throws a structured error instead of exiting the process.
+          return await withRequestContext({ profile, transport: 'mcp' }, () => {
+            if (localLogin) loadConfig();
+            return callback(args, extra);
+          });
         } catch (error) {
           return apiErrorToMcpError(error);
         }
@@ -572,13 +564,13 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
     title: 'Connect a SwitchBot account',
     description: localLogin.agentQr
       ? `${AGENT_QR_POLICY} Check status when the user returns. Confirm only after the user approves saving to the selected destination.`
-      : 'Start a private local QR login, or check its status. Start only on an explicit user request. No QR or credentials are returned to the conversation.',
+      : 'Start a private local QR login, check status or cancel on this connection. Start only on an explicit user request. No QR or credentials are returned to the conversation.',
     _meta: { agentSafetyTier: 'destructive' },
     inputSchema: localLogin.agentQr ? z.object({
       action: z.enum(['start', 'status', 'confirm', 'cancel', 'show']).describe('Use start once, then status. Only connected confirms a successful login.'),
       sessionId: z.string().uuid().optional().describe('Required for confirm, cancel and explicit redisplay (show); must match the active session.'),
     }).strict() : z.object({
-      action: z.enum(['start', 'status']).describe('start opens a private sign-in page on explicit request. Use status after the user finishes; only connected confirms this login is current.'),
+      action: z.enum(['start', 'status', 'cancel']).describe('start opens a private page on explicit request. Use status after sign-in; only connected confirms success. Use cancel on this connection before switching to terminal login.'),
     }).strict(),
     outputSchema: {
       state: z.string(), message: z.string(), target: z.enum(['config', 'profile']).optional(), profile: z.string().optional(),

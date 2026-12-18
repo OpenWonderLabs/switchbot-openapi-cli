@@ -4,12 +4,12 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile, requestContext } from './lib/request-context.js';
-import { isScrubbedProfile, profileFilePath, writeCredentials } from './credentials/files.js';
+import { parseConfigForUpdate, profileFilePath, writeCredentials } from './credentials/files.js';
 import { readCredentialScope } from './credentials/scope.js';
 import { exitWithError } from './utils/output.js';
 import { LoginError } from './auth/login-recovery.js';
 import { credentialCommand, signInHint, signInRecovery } from './install/auth-hint.js';
-import { getPrimedCredentials, clearPrimedCredentials, KeychainCredentialsUnavailableError } from './credentials/prime.js';
+import { credentialReadFailed, getPrimedCredentials, clearPrimedCredentials, KeychainCredentialsUnavailableError } from './credentials/prime.js';
 
 export interface SwitchBotConfig {
   token: string;
@@ -65,6 +65,10 @@ function configError(message: string, hint: string, missing = false): never {
   exitWithError({ code: 1, kind: 'runtime', message, hint, extra: { recovery } });
 }
 
+function hasCredentials(cfg: Partial<SwitchBotConfig>): cfg is SwitchBotConfig {
+  return typeof cfg.token === 'string' && !!cfg.token.trim() && typeof cfg.secret === 'string' && !!cfg.secret.trim();
+}
+
 export function loadConfig(): SwitchBotConfig {
   const envToken = process.env.SWITCHBOT_TOKEN;
   const envSecret = process.env.SWITCHBOT_SECRET;
@@ -83,26 +87,23 @@ export function loadConfig(): SwitchBotConfig {
   }
 
   const file = configFilePath();
-  if (!fs.existsSync(file)) {
-    const profile = getActiveProfile();
-    const target = getConfigPath() ? ' for the specified --config file' : profile ? ` for profile "${profile}"` : '';
-    configError(`No credentials configured${target}.`,
-      `${signInHint()}\nManual alternatives: ${credentialCommand()} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.`, true);
-  }
-
-  let cfg: SwitchBotConfig;
+  let cfg: Partial<SwitchBotConfig>;
   try {
-    cfg = JSON.parse(fs.readFileSync(file, 'utf-8')) as SwitchBotConfig;
+    cfg = fs.existsSync(file) ? parseConfigForUpdate(fs.readFileSync(file, 'utf-8')) : {};
   } catch {
     configError('Failed to read config file. Back it up and repair it before signing in.', signInHint());
   }
-  if (cfg && typeof cfg === 'object' && isScrubbedProfile(cfg)) {
-    configError('No credentials configured for the selected profile.', signInHint(), true);
-  }
-  if (!cfg?.token || !cfg.secret) {
+  if (hasCredentials(cfg)) return cfg;
+  if (cfg.token !== undefined || cfg.secret !== undefined) {
     configError('Invalid config format. Check the credential file.', signInHint());
   }
-  return cfg;
+  if (credentialReadFailed()) {
+    configError('Cannot read complete credentials from the credential store.', 'Unlock the store and check both credential fields before signing in.');
+  }
+  const profile = getActiveProfile();
+  const target = getConfigPath() ? ' for the specified --config file' : profile ? ` for profile "${profile}"` : '';
+  configError(`No credentials configured${target}.`,
+    `${signInHint()}\nManual alternatives: ${credentialCommand()} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.`, true);
 }
 
 /**
@@ -130,9 +131,8 @@ export function tryLoadConfig(): SwitchBotConfig | null {
   if (!fs.existsSync(file)) return null;
   try {
     const raw = fs.readFileSync(file, 'utf-8');
-    const cfg = JSON.parse(raw) as SwitchBotConfig;
-    if (!cfg.token || !cfg.secret) return null;
-    return cfg;
+    const cfg = parseConfigForUpdate(raw);
+    return hasCredentials(cfg) ? cfg : null;
   } catch {
     return null;
   }

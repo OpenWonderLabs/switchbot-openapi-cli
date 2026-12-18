@@ -74,7 +74,7 @@ const boundaries = `
   // independently. These filenames are valid on Windows as well as POSIX.
   delete process.env.WSL_DISTRO_NAME;
   const spawn = cp.spawn;
-  const native = ['interrupt-write', 'hold-write', 'keychain', 'partial-native', 'unreadable-native'].includes(mode);
+  const native = ['interrupt-write', 'hold-write', 'keychain', 'partial-native', 'unreadable-native', 'write-denied'].includes(mode);
   const fixture = (code, options, env = {}) => {
     const child = spawn(process.execPath, ['-e', code], {
       stdio: options?.stdio, detached: options?.detached,
@@ -132,6 +132,7 @@ const boundaries = `
         } else if (action === 'delete') fs.rmSync(file, { force: true });
         else {
           const save = value => {
+            if (process.env.QR_TEST_MODE === 'write-denied') process.exit(5);
             fs.writeFileSync(file, value);
             if (process.env.QR_TEST_MODE === 'hold-write' && process.env.FIXTURE_ACCOUNT === 'work:token') {
               const ready = () => { if (fs.existsSync(path.join(process.env.HOME, 'release'))) process.exit(0); };
@@ -718,12 +719,53 @@ describe('trusted agent QR login', () => {
     expect(existsSync(join(home, 'native-access'))).toBe(false);
   });
 
-  qrTest('recognizes a scrubbed profile as missing rather than corrupt', async () => {
-    writeFileSync(config, JSON.stringify({ $switchbotProfile: 'metadata/v1', label: 'work' }));
+  qrTest.each([
+    { $switchbotProfile: 'metadata/v1', label: 'work' },
+    { label: 'work', limits: { dailyCap: 100 } },
+  ])('recognizes metadata-only profiles as missing across CLI, bootstrap and MCP (case %#)', async metadata => {
+    writeFileSync(config, JSON.stringify(metadata));
     const result = await cli(['devices', 'list', '--json'], 'no-scan');
     expect(result.code).toBe(1);
     expect(JSON.parse(result.out).error.recovery.reason).toBe('AUTH_REQUIRED');
-  });
+    const summary = await cli(['agent-bootstrap', '--sections', 'auth']);
+    expect(JSON.parse(summary.out).data.auth).toMatchObject({ credentialState: 'missing', nextAction: 'offer_sign_in' });
+    const client = await localClient(['--agent-qr'], 'no-scan');
+    const response = await client.callTool({ name: 'list_devices', arguments: {} });
+    expect(response.structuredContent).toMatchObject({ error: { context: { recovery: { reason: 'AUTH_REQUIRED' } } } });
+  }, 10_000);
+
+  qrTest.each(['unreadable-native', 'partial-native', 'empty-native'])('only offers sign-in on confirmed native absence (%s)', async kind => {
+    const mode = kind === 'empty-native' ? 'partial-native' : kind;
+    const profile = ['--profile', 'work'];
+    if (kind === 'partial-native') writeFileSync(join(home, 'work-token'), 'private-field');
+    const recovery = kind === 'empty-native'
+      ? { reason: 'AUTH_REQUIRED', action: 'offer_sign_in' }
+      : { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' };
+    const result = await cli([...profile, 'devices', 'list', '--json'], mode);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.out).error.recovery).toMatchObject(recovery);
+    const client = await localClient(['--agent-qr', ...profile], mode);
+    const response = await client.callTool({ name: 'list_devices', arguments: {} });
+    expect(response.structuredContent).toMatchObject({ error: { context: { recovery } } });
+    expect(result.out + JSON.stringify(response)).not.toContain('private-field');
+    expect(existsSync(join(home, 'challenge-count'))).toBe(false);
+  }, 12_000);
+
+  qrTest('reports a rejected native save after verified rollback as a storage problem', async () => {
+    const client = await localClient(['--agent-qr', '--profile', 'work'], 'write-denied');
+    const start = await loginAction(client, 'start');
+    const id = start.structuredContent!.sessionId as string;
+    await vi.waitFor(async () => {
+      expect((await loginAction(client, 'status', id)).structuredContent?.state).toBe('awaiting_confirmation');
+    }, { timeout: 5_000 });
+    const response = await loginAction(client, 'confirm', id);
+    expect(response.structuredContent).toMatchObject({
+      state: 'failed', nextAction: 'check_credentials', message: expect.stringMatching(/credential store/i),
+      recovery: { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' },
+    });
+    expect(existsSync(join(home, 'work-token'))).toBe(false);
+    expect(existsSync(join(home, 'work-secret'))).toBe(false);
+  }, 15_000);
 
   qrTest.each(['exchange', 'verify'])('preserves a sanitized network failure through %s', async stage => {
     const { sessionId } = await background(stage + '-offline');
@@ -1598,7 +1640,7 @@ describe('direct SwitchBot scan login', () => {
     expect(JSON.parse(enabled.out).data.tools).toContainEqual(expect.objectContaining({
       name: 'auth_login',
       inputSchema: expect.objectContaining({ properties: expect.objectContaining({
-        action: expect.objectContaining({ enum: ['start', 'status'] }),
+        action: expect.objectContaining({ enum: ['start', 'status', 'cancel'] }),
       }) }),
     }));
     const agent = await cli([...args, '--local-auth', '--agent-qr']);
@@ -1722,6 +1764,46 @@ describe('direct SwitchBot scan login', () => {
 
     const defaultFile = () => join(home, '.switchbot', 'config.json');
     const previous = JSON.stringify({ token: 'previous-token', secret: 'previous-secret' });
+
+    qrTest('allows only the initiating local MCP connection to cancel before terminal fallback', async () => {
+      const owner = await localClient(['--profile', 'work'], 'linked');
+      const other = await localClient(['--profile', 'work'], 'linked');
+      const start = await loginAction(owner, 'start');
+      expect(start.structuredContent).toMatchObject({ state: 'waiting_scan', message: expect.stringContaining('action=cancel') });
+      expect((await loginAction(other, 'cancel')).isError).toBe(true);
+      expect((await loginAction(owner, 'status')).structuredContent?.state).toBe('waiting_scan');
+      expect((await loginAction(owner, 'cancel')).structuredContent?.state).toBe('cancelled');
+      expect(existsSync(workFile())).toBe(false);
+      const fallback = terminal('--ascii');
+      expect(await fallback.done).toBe(0);
+      expect(fallback.output()).toContain('connected for profile "work"');
+    }, 12_000);
+
+    qrTest('refuses a typed profile already owned by another login', async () => {
+      const owner = await localClient(['--agent-qr', '--profile', 'work'], 'linked');
+      const start = await loginAction(owner, 'start');
+      const tty = terminal('', '', '');
+      await tty.answer('work', /type a profile name/);
+      expect(await tty.done).toBe(1);
+      expect(tty.output()).toContain('already active');
+      expect(existsSync(workFile())).toBe(false);
+      expect((await loginAction(owner, 'cancel', start.structuredContent!.sessionId as string)).structuredContent?.state).toBe('cancelled');
+    }, 10_000);
+
+    qrTest('moves the terminal claim to a typed profile before asking for consent', async () => {
+      const tty = terminal('', '', '');
+      await tty.answer('work', /type a profile name/);
+      await vi.waitFor(() => expect(tty.output()).toContain('Profile: work'), { timeout: 5_000 });
+      const status = async (profile: string) => JSON.parse((await cli(['--profile', profile, 'auth', 'qr', '--status', '--json'])).out).data;
+      expect(await status('work')).toMatchObject({ owner: 'terminal', state: 'awaiting_confirmation' });
+      expect(await status('default')).toMatchObject({ state: 'idle' });
+      const duplicate = await cli(['--profile', 'work', 'auth', 'qr', '--no-wait', '--json'], 'linked');
+      expect(JSON.parse(duplicate.out).error.recovery.reason).toBe('AUTH_SESSION_ACTIVE');
+      await tty.answer('n', /Profile: work/);
+      expect(await tty.done).toBe(1);
+      expect(await status('work')).toMatchObject({ state: 'idle' });
+      expect(existsSync(workFile())).toBe(false);
+    }, 15_000);
 
     qrTest('defaults interactive auth login to a QR and waits for consent even with a profile', async () => {
       const tty = terminal('', '', 'work', 'before', '', 'auth login');

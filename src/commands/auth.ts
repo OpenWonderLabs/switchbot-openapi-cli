@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 import { exitWithError, isJsonMode, printJson } from '../utils/output.js';
 import { profileArg, stringArg } from '../utils/arg-parsers.js';
+import { resolveTargetCommand } from '../utils/help-json.js';
 import { getActiveProfile, requestContext, withRequestContext } from '../lib/request-context.js';
 import { getConfigPath, isDryRun } from '../utils/flags.js';
 import { tryLoadConfig } from '../config.js';
@@ -617,9 +618,15 @@ ${agentLoginFlow.resume}`)
       const profile = activeProfile();
       // A timeout after the login command is in seconds. The global option
       // before the command remains an HTTP timeout in milliseconds.
-      const afterLogin = process.argv.slice(process.argv.indexOf('login', 2) + 1);
-      const seconds = afterLogin.some(arg => arg === '--timeout' || arg.startsWith('--timeout='))
-        ? program.opts().timeout ?? options.timeout : options.timeout;
+      let seconds = options.timeout;
+      if (program.getOptionValueSource('timeout') === 'cli') {
+        const { argv } = process;
+        for (let i = argv.length - 1; i >= 2; i--) {
+          if (argv[i] !== '--timeout' && !argv[i].startsWith('--timeout=')) continue;
+          if (resolveTargetCommand(program, argv.slice(2, i)) === command) seconds = program.opts().timeout;
+          break;
+        }
+      }
       const timeoutMs = Math.max(10, parseInt(seconds, 10) || 120) * 1000;
       let target: CredentialTarget;
 

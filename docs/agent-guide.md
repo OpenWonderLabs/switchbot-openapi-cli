@@ -190,7 +190,9 @@ The tool can replace credentials for the selected profile or explicit config fil
    or click the official sign-in link there. They must return to the original
    page to approve OpenAPI access. Return control to the user.
    Never ask them to paste the QR code, page address or credentials.
-   If the page does not open, suggest `switchbot auth qr --ascii` in their own
+   If the page does not open and the user wants terminal fallback, call
+   `auth_login` with `{"action":"cancel"}` on the original connection.
+   Wait for `cancelled` before suggesting `switchbot auth qr --ascii` in their
    private terminal with the same profile or config. A separate CLI login does
    not complete the MCP scan session; have the user confirm the account before
    using `list_devices`.

@@ -1,4 +1,5 @@
 import { claimLogin, type LoginOwner } from './scan-lock.js';
+import { withRequestContext } from '../lib/request-context.js';
 import { timed, type LoginTimings } from './login-timings.js';
 import { createScanChallenge, pollScanChallenge, redeemScanChallenge } from './scan-exchange.js';
 import type { ExchangeResult } from './token-exchange.js';
@@ -43,7 +44,8 @@ export interface ScanSession extends LocalScanLogin {
   takeQrContent(): string;
   waitForApproval(): Promise<boolean>;
   requestConfirmation(exchange: () => Promise<ExchangeResult>): void;
-  confirm(target?: ScanLoginOptions): Promise<LocalScanStatus>;
+  selectTarget(target: ScanLoginOptions): void;
+  confirm(): Promise<LocalScanStatus>;
   invalidateDisplay(): void;
   fail(detail: string): void;
 }
@@ -145,10 +147,24 @@ async function beginSession(options: ScanLoginOptions, controller: AbortControll
     resolveApproval(true);
   }
 
-  async function confirm(target = options): Promise<LocalScanStatus> {
+  function selectTarget(target: ScanLoginOptions) {
+    if (state !== 'awaiting_confirmation') return;
+    // The first profile is only a default. Do not offer consent for a new
+    // destination until this session owns its lock and private receipt.
+    if (claim && options.owner === 'terminal') {
+      const previous = claim;
+      claim = undefined;
+      previous.release();
+      claim = withRequestContext({ profile: target.profile }, () =>
+        claimLogin('terminal', () => { if (!committing) finish('cancelled'); }));
+      claim.report(state);
+    }
+    destination = target;
+  }
+
+  async function confirm(): Promise<LocalScanStatus> {
     if (state !== 'awaiting_confirmation' || !exchange) return status();
     if (Date.now() >= challenge.expiresAt) { finish('expired'); return done; }
-    destination = target;
     transition('connecting');
     if (ended) return done;
     // The user confirmed before expiry; bounded HTTP requests can now finish.
@@ -215,7 +231,7 @@ async function beginSession(options: ScanLoginOptions, controller: AbortControll
       challenge.qrContent = '';
       return content;
     },
-    status, wait: () => done, waitForApproval: () => approval, requestConfirmation, confirm,
+    status, wait: () => done, waitForApproval: () => approval, requestConfirmation, selectTarget, confirm,
     close() { if (!committing) finish('cancelled'); },
     invalidateDisplay() { if (state === 'waiting_scan') finish('changed', 'Credentials changed. Check the current account before continuing.'); },
     fail(detail) { if (!committing) finish('failed', detail); },

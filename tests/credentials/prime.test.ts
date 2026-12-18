@@ -75,7 +75,7 @@ describe('primeCredentials', () => {
     const second = 'profile-65052';
     selectMock.mockResolvedValue({
       ...createFileBackend(), name: 'keychain',
-      get: async (profile: string) => profile === first
+      read: async (profile: string) => profile === first
         ? { token: 'account-A', secret: 'secret-A' }
         : { token: 'account-B', secret: 'secret-B' },
     });
@@ -114,7 +114,7 @@ describe('primeCredentials', () => {
     const entered = once(gate, 'started');
     selectMock.mockResolvedValueOnce({
       ...createFileBackend(),
-      get: async () => {
+      read: async () => {
         const waiting = once(gate, 'release');
         gate.emit('started');
         await waiting;
@@ -137,7 +137,7 @@ describe('primeCredentials', () => {
     saveConfig('account-A', 'secret-A');
     publishCredentialRevision(readCredentialScope(), true);
     if (failure === 'throws') selectMock.mockRejectedValue(new Error('keychain locked'));
-    else if (failure === 'missing') selectMock.mockResolvedValue({ ...createFileBackend(), name: 'keychain', get: async () => null });
+    else if (failure === 'missing') selectMock.mockResolvedValue({ ...createFileBackend(), name: 'keychain', read: async () => ({ token: null, secret: null }) });
     else selectMock.mockResolvedValue(createFileBackend());
     const dispatched: string[] = [];
     axios.defaults.adapter = async config => {
@@ -150,7 +150,7 @@ describe('primeCredentials', () => {
     expect(dispatched).toEqual([]);
     selectMock.mockResolvedValue({
       ...createFileBackend(), name: 'keychain',
-      get: async () => ({ token: 'account-B', secret: 'secret-B' }),
+      read: async () => ({ token: 'account-B', secret: 'secret-B' }),
     });
     expect((await createClient().get('/v1.1/devices')).data.body).toEqual({ account: 'account-B' });
     expect(dispatched).toEqual(['account-B']);
@@ -177,7 +177,7 @@ describe('primeCredentials', () => {
     await expect(primeCredentials(profile)).rejects.toThrow(/keychain/i);
     const next = readCredentialScope(profile, true);
     const replacement = await commitCredentialChange(next, 'keychain', () => {
-      selectMock.mockResolvedValue({ name: 'keychain', get: async () => ({ token: 'native', secret: 'native-secret' }) });
+      selectMock.mockResolvedValue({ name: 'keychain', read: async () => ({ token: 'native', secret: 'native-secret' }) });
     });
     expect(readCredentialScope(profile, true).revision).toBe(replacement.revision);
     await primeCredentials(profile);
@@ -228,7 +228,7 @@ describe('primeCredentials', () => {
     process.argv.push('--config', path.join(home, '.switchbot', 'config.json'));
     expect(loadConfig().token).toBe('account-B');
     process.argv = ['node', 'switchbot'];
-    selectMock.mockResolvedValue({ name: 'keychain', get: async () => ({ token: 'account-A', secret: 'secret-A' }) });
+    selectMock.mockResolvedValue({ name: 'keychain', read: async () => ({ token: 'account-A', secret: 'secret-A' }) });
     await primeCredentials('default');
     expect(loadConfig().token).toBe('account-A');
   });
@@ -239,7 +239,7 @@ describe('primeCredentials', () => {
     vi.stubEnv('SWITCHBOT_SECRET', 'env-secret');
     selectMock.mockResolvedValue({
       name: 'keychain',
-      get: () => new Promise(() => {}),
+      read: () => new Promise(() => {}),
     });
 
     const outcome = Promise.race([
@@ -251,26 +251,26 @@ describe('primeCredentials', () => {
   });
 
   it('caches a successful keychain read and makes it accessible via getPrimedCredentials', async () => {
-    const get = vi.fn().mockResolvedValue({ token: 'T', secret: 'S' });
-    selectMock.mockResolvedValue({ name: 'keychain', get } as any);
+    const read = vi.fn().mockResolvedValue({ token: 'T', secret: 'S' });
+    selectMock.mockResolvedValue({ name: 'keychain', read });
 
     await primeCredentials('default');
     expect(getPrimedCredentials('default')).toEqual({ token: 'T', secret: 'S' });
     expect(selectMock).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith('default');
+    expect(read).toHaveBeenCalledWith('default');
   });
 
   it('returns null from getPrimedCredentials when the keychain lookup returned null', async () => {
-    const get = vi.fn().mockResolvedValue(null);
-    selectMock.mockResolvedValue({ name: 'file', get } as any);
+    const read = vi.fn().mockResolvedValue({ token: null, secret: null });
+    selectMock.mockResolvedValue({ name: 'file', read });
 
     await primeCredentials('default');
     expect(getPrimedCredentials('default')).toBeNull();
   });
 
   it('returns null for a profile different from the primed one', async () => {
-    const get = vi.fn().mockResolvedValue({ token: 'T', secret: 'S' });
-    selectMock.mockResolvedValue({ name: 'keychain', get } as any);
+    const read = vi.fn().mockResolvedValue({ token: 'T', secret: 'S' });
+    selectMock.mockResolvedValue({ name: 'keychain', read });
 
     await primeCredentials('default');
     expect(getPrimedCredentials('work')).toBeNull();
@@ -279,15 +279,15 @@ describe('primeCredentials', () => {
   it("shares one keychain lookup for concurrent refreshes of a profile", async () => {
     let resolveGet!: (creds: { token: string; secret: string }) => void;
     const pending = new Promise<{ token: string; secret: string }>((resolve) => { resolveGet = resolve; });
-    const get = vi.fn().mockReturnValue(pending);
-    selectMock.mockResolvedValue({ name: "keychain", get } as any);
+    const read = vi.fn().mockReturnValue(pending);
+    selectMock.mockResolvedValue({ name: "keychain", read });
 
     const first = primeCredentials("default");
     const second = primeCredentials("default");
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(get).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledOnce();
     resolveGet({ token: "fresh-token", secret: "fresh-secret" });
     await Promise.all([first, second]);
 
@@ -295,8 +295,8 @@ describe('primeCredentials', () => {
   });
 
   it('repriming the same profile short-circuits (no extra store selection)', async () => {
-    const get = vi.fn().mockResolvedValue(null);
-    selectMock.mockResolvedValue({ name: 'file', get } as any);
+    const read = vi.fn().mockResolvedValue({ token: null, secret: null });
+    selectMock.mockResolvedValue({ name: 'file', read });
 
     await primeCredentials('default');
     await primeCredentials('default');
@@ -308,8 +308,8 @@ describe('primeCredentials', () => {
     const getA = vi.fn().mockResolvedValue({ token: 'TA', secret: 'SA' });
     const getB = vi.fn().mockResolvedValue({ token: 'TB', secret: 'SB' });
     selectMock
-      .mockResolvedValueOnce({ name: 'keychain', get: getA } as any)
-      .mockResolvedValueOnce({ name: 'keychain', get: getB } as any);
+      .mockResolvedValueOnce({ name: 'keychain', read: getA })
+      .mockResolvedValueOnce({ name: 'keychain', read: getB });
 
     await primeCredentials('a');
     expect(getPrimedCredentials('a')).toEqual({ token: 'TA', secret: 'SA' });
@@ -325,17 +325,26 @@ describe('primeCredentials', () => {
     expect(getPrimedCredentials('default')).toBeNull();
   });
 
-  it('swallows errors from the backend get()', async () => {
-    const get = vi.fn().mockRejectedValue(new Error('timeout'));
-    selectMock.mockResolvedValue({ name: 'keychain', get } as any);
+  it('preserves a valid file fallback when native reads fail', async () => {
+    saveConfig('file-token', 'file-secret');
+    const read = vi.fn().mockRejectedValue(new Error('timeout'));
+    selectMock.mockResolvedValue({ name: 'keychain', read });
+
+    await primeCredentials('default');
+    expect(loadConfig()).toEqual({ token: 'file-token', secret: 'file-secret' });
+  });
+
+  it('does not cache incomplete credentials when a read fails', async () => {
+    const read = vi.fn().mockRejectedValue(new Error('timeout'));
+    selectMock.mockResolvedValue({ name: 'keychain', read });
 
     await expect(primeCredentials('default')).resolves.toBeUndefined();
     expect(getPrimedCredentials('default')).toBeNull();
   });
 
   it('clearPrimedCredentials() clears the in-memory cache immediately', async () => {
-    const get = vi.fn().mockResolvedValue({ token: 'T', secret: 'S' });
-    selectMock.mockResolvedValue({ name: 'keychain', get } as any);
+    const read = vi.fn().mockResolvedValue({ token: 'T', secret: 'S' });
+    selectMock.mockResolvedValue({ name: 'keychain', read });
 
     await primeCredentials('default');
     expect(getPrimedCredentials('default')).not.toBeNull();
@@ -346,23 +355,19 @@ describe('primeCredentials', () => {
 });
 
 describe('clearPrimedCredentials() race — no-arg path vs in-flight prime', () => {
-  it('discards in-flight result when no-arg clear fires before store.get() resolves', async () => {
-    // Set up a deferred resolve so we can fire clearPrimedCredentials()
-    // while primeCredentials() is suspended at `await store.get()`.
+  it('discards in-flight result when no-arg clear fires before store.read() resolves', async () => {
     let resolveGet!: (v: { token: string; secret: string } | null) => void;
     const getDeferred = new Promise<{ token: string; secret: string } | null>(
       (res) => { resolveGet = res; }
     );
-    const get = vi.fn().mockReturnValue(getDeferred);
-    selectMock.mockResolvedValue({ name: 'keychain', get } as any);
+    const read = vi.fn().mockReturnValue(getDeferred);
+    selectMock.mockResolvedValue({ name: 'keychain', read });
 
-    // Start prime without await — it suspends at store.get()
     const primePromise = primeCredentials('p1');
 
     // Fire the no-arg clear while p1 is NOT yet in `caches`
     clearPrimedCredentials();
 
-    // Now let store.get() resolve with fresh credentials
     resolveGet({ token: 'STALE', secret: 'STALE' });
     await primePromise;
 
@@ -371,8 +376,8 @@ describe('clearPrimedCredentials() race — no-arg path vs in-flight prime', () 
   });
 
   it('no-arg clear after prime completes evicts the cached entry', async () => {
-    const get = vi.fn().mockResolvedValue({ token: 'T', secret: 'S' });
-    selectMock.mockResolvedValue({ name: 'keychain', get } as any);
+    const read = vi.fn().mockResolvedValue({ token: 'T', secret: 'S' });
+    selectMock.mockResolvedValue({ name: 'keychain', read });
 
     await primeCredentials('p2');
     expect(getPrimedCredentials('p2')).not.toBeNull();
@@ -385,8 +390,8 @@ describe('clearPrimedCredentials() race — no-arg path vs in-flight prime', () 
     const getA = vi.fn().mockResolvedValue({ token: 'TA', secret: 'SA' });
     const getB = vi.fn().mockResolvedValue({ token: 'TB', secret: 'SB' });
     selectMock
-      .mockResolvedValueOnce({ name: 'keychain', get: getA } as any)
-      .mockResolvedValueOnce({ name: 'keychain', get: getB } as any);
+      .mockResolvedValueOnce({ name: 'keychain', read: getA })
+      .mockResolvedValueOnce({ name: 'keychain', read: getB });
 
     await primeCredentials('a');
     await primeCredentials('b');

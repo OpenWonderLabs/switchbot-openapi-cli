@@ -15,7 +15,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 vi.mock('../../src/credentials/keychain.js', () => ({
   selectCredentialStore: async () => ({
-    get: async () => ({ token: fixture.token, secret: 'offline-secret' }),
+    read: async () => ({ token: fixture.token, secret: 'offline-secret' }),
   }),
 }));
 

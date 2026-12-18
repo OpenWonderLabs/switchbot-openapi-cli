@@ -42,7 +42,9 @@ export async function startLocalScanLogin(options: ScanLoginOptions & {
 
   const withLaunchHint = (result: LocalScanStatus): LocalScanStatus => {
     if (viewer.viewed || (result.state !== 'waiting_scan' && result.state !== 'expired')) return result;
-    return { ...result, message: `${result.message} If no page opened: ${fallback}` };
+    const cancel = options.owner === 'mcp' && result.state === 'waiting_scan'
+      ? 'First use action=cancel on this connection and wait for cancelled. ' : '';
+    return { ...result, message: `${result.message} If no page opened: ${cancel}${fallback}` };
   };
   return {
     status: () => withLaunchHint(session.status()),

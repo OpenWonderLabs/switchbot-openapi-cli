@@ -448,8 +448,8 @@ describe('config', () => {
 
   describe('keychain bridge', () => {
     async function primeWith(profile: string, creds: { token: string; secret: string } | null) {
-      const get = vi.fn().mockResolvedValue(creds);
-      selectMock.mockResolvedValue({ name: 'keychain', get } as unknown);
+      const read = vi.fn().mockResolvedValue(creds ?? { token: null, secret: null });
+      selectMock.mockResolvedValue({ name: 'keychain', read });
       await primeCredentials(profile);
     }
 

@@ -47,7 +47,7 @@ vi.mock('../../src/api/client.js', () => ({
 
 // OS keychain I/O is external to this protocol suite; never read user secrets.
 vi.mock('../../src/credentials/keychain.js', () => ({
-  selectCredentialStore: async () => ({ get: async () => null }),
+  selectCredentialStore: async () => ({ read: async () => ({ token: null, secret: null }) }),
 }));
 
 // Mock the cache so MCP's send_command validation/destructive-check paths are

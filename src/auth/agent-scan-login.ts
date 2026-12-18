@@ -72,7 +72,9 @@ export async function startAgentScan(options: ScanLoginOptions & { replacing: bo
       message = `Sign-in approved in the ${method}. Only confirm if you signed in yourself and want to ${operation} for ${destination}.`;
     } else if (result.state === 'failed') {
       // An agent reply or a receipt must not include upstream response bodies, paths or grants.
-      message = 'Sign-in failed. Check the account and network before starting a new login.';
+      message = recovery?.reason === 'AUTH_STORAGE_UNAVAILABLE'
+        ? 'Sign-in failed. Check the credential store and its permissions before trying again.'
+        : 'Sign-in failed. Check the account and network before starting a new login.';
     }
     if (options.credentialNotice && (result.state === 'waiting_scan' || result.state === 'awaiting_confirmation')) {
       message += ` ${options.credentialNotice}`;

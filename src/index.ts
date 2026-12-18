@@ -24,12 +24,11 @@ program.hook('preAction', async (_, command) => {
   if (command.parent?.name() === 'cache' && command.name() === 'clear') return;
   if (command.name() === 'recover' && (command.parent?.name() === 'keychain' || command.parent?.name() === 'config')) return;
   try {
-    if (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) readCredentialScope();
-    if (command.name() === 'agent-bootstrap') return; // Discovery never unlocks a keychain.
-    // QR controls only read private receipts. At start, the worker captures
-    // the authoritative credential target with strict, per-field reads.
-    if (command.parent?.name() === 'auth' &&
-        (command.name() === 'qr' || (command.name() === 'login' && command.opts().agent))) return;
+    const qr = command.parent?.name() === 'auth' && command.name() === 'qr';
+    // Receipt-only commands still need a readable revision, not a keychain lookup.
+    if (qr || (getConfigPath() && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET))) readCredentialScope();
+    if (qr || command.name() === 'agent-bootstrap' ||
+        (command.parent?.name() === 'auth' && command.name() === 'login' && command.opts().agent)) return;
     await primeCredentials(getActiveProfile() ?? 'default');
   } catch (error) {
     if (!(error instanceof KeychainCredentialsUnavailableError || error instanceof CredentialChangePendingError)) throw error;

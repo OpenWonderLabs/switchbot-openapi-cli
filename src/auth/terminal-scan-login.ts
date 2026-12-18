@@ -131,6 +131,7 @@ async function authorizeProfile(
       // readline pauses stdin on close. Discard typeahead while looking up the new profile.
       process.stdin.resume();
       target = await selectProfile(choice);
+      scan.selectTarget(target);
     }
     if (scan.status().state !== 'awaiting_confirmation') return;
   }
@@ -216,7 +217,7 @@ export async function runTerminalScanLogin(
       return scan.wait();
     }
     process.stderr.write(CLEAR_SCREEN + 'Verifying OpenAPI access…\n');
-    return await scan.confirm(target);
+    return await scan.confirm();
   } finally {
     draw = undefined;
     clearInterval(timer);

@@ -492,6 +492,9 @@ describe('auth login', () => {
     [['auth', 'login', '--timeout', '30'], 30_000],
     [['auth', 'login', '--timeout=60'], 60_000],
     [['--timeout', '4500', 'auth', 'login'], 120_000],
+    [['--profile', 'login', '--timeout', '4500', 'auth', 'login'], 120_000],
+    [['--config', 'login', '--timeout=4500', 'auth', 'login'], 120_000],
+    [['--timeout', '4500', 'auth', 'login', '--timeout=30', '--profile', 'login'], 30_000],
   ] as const)('keeps the browser deadline distinct from root HTTP timeouts (%#)', async (argv, timeoutMs) => {
     browserLoginMock.mockRejectedValue(new Error('cancelled'));
     selectMock.mockResolvedValue(makeStore({ writable: true }));
