@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 import QRCode from 'qrcode';
+import { QUIET_ZONE, renderQrText } from './qr-text.js';
 import { OAUTH_CALLBACK_PORT } from './constants.js';
 import { attachScanOAuth } from './scan-oauth.js';
 import { qrLoginHint } from './login-launcher.js';
@@ -8,7 +9,6 @@ import { createScanSession, type LocalScanLogin, type LocalScanStatus, type Scan
 const ENTER_SCREEN = '\x1b[?1049h';
 const CLEAR_SCREEN = '\x1b[2J\x1b[H';
 const LEAVE_SCREEN = '\x1b[0m\x1b[?1049l';
-const QUIET_ZONE = 4;
 
 function countdown(deadline: number): string {
   const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
@@ -21,34 +21,25 @@ function loginLink(url: string): string {
   return `\x1b[4m\x1b]8;;${url}\x1b\\${url}\x1b]8;;\x1b\\\x1b[0m`;
 }
 
-function terminalQr(content: string, extraRows: number) {
+function terminalQr(content: string, extraRows: number, compact: boolean) {
   const { columns, rows } = process.stderr;
+  const cellWidth = (size: number) => Math.ceil((size + 2 * QUIET_ZONE) / (compact ? 2 : 1));
   const fits = (width: number) => (!columns || columns > width) && (!rows || rows >= Math.ceil(width / 2) + extraRows);
   let { modules } = QRCode.create(content);
   // Prefer the normal error correction level, but allow a smaller standard symbol
   // if wrapping the complete URL would otherwise scroll the QR off screen.
-  if (!fits(modules.size + 2 * QUIET_ZONE)) modules = QRCode.create(content, { errorCorrectionLevel: 'L' }).modules;
-  const width = modules.size + 2 * QUIET_ZONE;
+  if (!fits(cellWidth(modules.size))) modules = QRCode.create(content, { errorCorrectionLevel: 'L' }).modules;
+  const width = cellWidth(modules.size);
   const height = Math.ceil(width / 2);
   if (!fits(width)) {
     throw new Error(`The terminal is too small for this QR code. Resize to at least ${width + 1} columns by ${height + extraRows} rows. ${qrLoginHint('browser')}`);
   }
-  const dark = (row: number, col: number) =>
-    row >= 0 && row < modules.size && col >= 0 && col < modules.size && modules.get(row, col) !== 0;
-  const cells = [' ', '▄', '▀', '█'];
-  let text = '';
-  for (let row = -QUIET_ZONE; row < modules.size + QUIET_ZONE; row += 2) {
-    text += '\x1b[30;47m';
-    for (let col = -QUIET_ZONE; col < modules.size + QUIET_ZONE; col++) {
-      text += cells[(dark(row, col) ? 2 : 0) + (dark(row + 1, col) ? 1 : 0)];
-    }
-    text += '\x1b[0m\n';
-  }
-  return { text, height };
+  return { text: renderQrText(modules, 'terminal', compact), height };
 }
 
 export interface TerminalLoginTarget extends ScanLoginOptions {
   replacing: boolean;
+  compact?: boolean;
 }
 
 type ProfileSelector = (name: string) => Promise<TerminalLoginTarget>;
@@ -189,7 +180,7 @@ export async function runTerminalScanLogin(
       ? `${destination}  ·  Sign-in will ${options.replacing ? 'replace' : 'save'} OpenAPI credentials automatically${warning}`
       : '';
     const noticeRows = Math.ceil(notice.length / columns);
-    const qr = terminalQr(content, noticeRows + captionRows + footerRows);
+    const qr = terminalQr(content, noticeRows + captionRows + footerRows, !!options.compact);
     let clockRow = 1;
     draw = (scanned) => {
       clockRow = noticeRows + (scanned ? 1 : qr.height + 1);

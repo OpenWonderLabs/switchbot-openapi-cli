@@ -1,19 +1,24 @@
 import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
 import { LoginError, loginRecovery, type LoginRecovery } from './login-recovery.js';
+import { qrLoginHint } from './login-launcher.js';
 import { sessionDir, lockSession, publish, storageError, stale, type Receipt } from './scan-lock.js';
 import { credentialDestination, readCredentialScope } from '../credentials/scope.js';
-import { canonicalPath } from '../credentials/files.js';
+import { canonicalPath, readConfigForUpdate } from '../credentials/files.js';
 import { startAgentScan, type DisplayState, type AgentScanLogin, type AgentScanStart, type AgentScanStatus } from './agent-scan-login.js';
 import type { ScanLoginOptions } from './scan-session.js';
 
 // One short-lived worker per account. Grants, polling tokens and OAuth state stay
-// in its memory. Subsequent commands exchange only a redacted receipt and an
-// empty, session-specific confirm/cancel/show signal in the user's private directory.
-type Reply = { data: AgentScanStart } | { error: string; recovery?: LoginRecovery };
+// in its memory. Status receipts never include sign-in material. Only an
+// explicit text redisplay gets a response on its private control descriptor.
+type TextStyle = 'ascii' | 'compact';
+type Delivery = { output?: string; mode?: 'browser' | 'image' | 'text'; here?: boolean; compact?: boolean };
+type StartResult = AgentScanStart & { display?: DisplayState };
+type Reply = { data: StartResult } | { error: string; recovery?: LoginRecovery };
 const inactive = 'No matching QR login. Use the same session ID and credential destination.';
 const running = new Set(['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting']);
 
@@ -38,7 +43,8 @@ function saveImage(output: string, image: Buffer): () => void {
   }
 }
 
-async function serve(options: ScanLoginOptions & { replacing: boolean }, output?: string) {
+async function serve(options: ScanLoginOptions & { replacing: boolean }, { output, mode, compact }: Delivery) {
+  const browser = mode === 'browser';
   const dir = sessionDir();
   let active: AgentScanLogin | undefined;
   let revision: string | undefined;
@@ -49,6 +55,7 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
   const unlock = lockSession(dir, stop);
   try {
     let display: DisplayState | undefined;
+    let finishLaunch: (() => void) | undefined;
     const update = () => {
       if (!active) return;
       const status = active.status();
@@ -58,11 +65,19 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
         catch { /* Retry at termination and report a cleanup failure then. */ }
         display = undefined;
       }
+      if (display !== 'open_requested') finishLaunch?.();
       try { publish(dir, { status: { ...status, display }, revision }); }
       catch { stop(); }
     };
+    const savePreview = (image: Buffer) => {
+      const file = path.join(dir, `${randomUUID()}.png`);
+      cleanup = saveImage(file, image);
+      return file;
+    };
     const session = await startAgentScan({
       ...options, owner: undefined, onScanChange: () => queueMicrotask(update),
+      chatQr: mode === 'image' ? savePreview : mode === 'browser' ? undefined : mode,
+      compact,
       async save(credentials, commit) {
         const saved = await options.save(credentials, commit);
         revision = saved.revision;
@@ -72,39 +87,85 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
     active = session;
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
-    const cancel = `${session.sessionId}.cancel`;
-    const confirm = `${session.sessionId}.confirm`;
-    const show = `${session.sessionId}.show`;
+    const control = (action: string) => path.join(dir, `${session.sessionId}.${action}`);
+    const cancel = control('cancel');
+    const confirm = control('confirm');
+    const show = control('show');
+    const compactRequest = control('compact');
+    const requests = [control('ascii'), compactRequest, show];
     let opening = false;
+    const redisplay = async (request: string) => {
+      opening = true;
+      try {
+        if (request === show) return await session.show();
+        // Only a browser-only login forbids text. A failed attempt to open
+        // a viewer for a chat QR must not revoke its original delivery mode.
+        if (browser) return;
+        const text = await session.replayText(request === compactRequest);
+        if (!text || session.status().state !== 'waiting_scan') return;
+        // The caller retains its read descriptor after we unlink the response.
+        const fd = fs.openSync(request, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        try {
+          const file = fs.fstatSync(fd);
+          if (!file.isFile() || file.nlink !== 1 || file.size) return;
+          fs.writeFileSync(fd, text);
+        } finally { fs.closeSync(fd); }
+        if (display === 'unavailable') { display = 'text_sent'; update(); }
+      } catch {
+        // An empty text reply signals failure without cancelling the login.
+        if (request === show) { display = 'unavailable'; update(); }
+      } finally {
+        try { fs.rmSync(request, { force: true }); }
+        catch { stop(); }
+        opening = false;
+      }
+    };
     const checkControl = () => {
       try {
-        if (fs.existsSync(path.join(dir, cancel))) stop();
-        else if (fs.existsSync(path.join(dir, confirm)) && session.status().state === 'awaiting_confirmation') {
+        if (fs.existsSync(cancel)) stop();
+        else if (fs.existsSync(confirm) && session.status().state === 'awaiting_confirmation') {
           void session.confirm().catch(stop);
           update();
-        } else if (!opening && fs.existsSync(path.join(dir, show))) {
-          opening = true;
-          void session.show().catch(() => {
-            display = 'unavailable';
-            update();
-          }).finally(() => {
-            try { fs.rmSync(path.join(dir, show), { force: true }); }
-            catch { stop(); }
-            opening = false;
-          });
+        } else if (!opening) {
+          const request = requests.find(fs.existsSync);
+          if (request) void redisplay(request);
         }
       } catch { stop(); }
     };
     watcher = fs.watch(dir, (_, name) => {
-      if (!name || name === show || name === cancel || name === confirm) checkControl();
+      if (!name || name.startsWith(session.sessionId)) checkControl();
     });
     watcher.once('error', stop);
     // Filesystem events can be coalesced or lost on supported platforms. The
     // private control files are authoritative; the watcher only accelerates them.
     controlPoll = setInterval(checkControl, 100);
     controlPoll.unref();
-    const data = session.takePresentation(output ? image => { cleanup = saveImage(output, image); } : undefined);
-    publish(dir, { status: session.status() });
+    // The local viewer owns the image and link. Neither crosses IPC in browser mode.
+    if (browser) {
+      await session.show();
+      // Successful process creation does not mean a browser received the page.
+      // Wait for the viewer GET, not for a scan or credential approval.
+      if (display === 'open_requested') {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 5_000);
+          finishLaunch = () => { clearTimeout(timer); resolve(); };
+        });
+        finishLaunch = undefined;
+      }
+      if (display !== 'page_requested' && session.status().state === 'waiting_scan') {
+        session.close();
+        publish(dir, { status: session.status() });
+        throw new LoginError(`The browser did not load the QR page. This login was cancelled. ${qrLoginHint('terminal')}`,
+          { reason: 'AUTH_DISPLAY_UNAVAILABLE', action: 'use_private_terminal' });
+      }
+    }
+    const data: StartResult = browser ? { ...session.status(), display }
+      : session.takePresentation(output ? image => { cleanup = saveImage(output, image); } : undefined);
+    // Only the foreground CLI can access the invoking terminal. The receipt
+    // records delivery, never the QR or an assumption about its visibility.
+    if (data.state === 'waiting_scan' && (data.file_path || data.qrPng || output)) display = 'image_sent';
+    else if (data.qrText) display = 'text_sent';
+    publish(dir, { status: { ...session.status(), display } });
     process.send!({ data }, (error: Error | null) => { if (error) stop(); });
     if (await session.approved) update();
     await session.wait();
@@ -114,7 +175,7 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
     catch { status.message += ' Remove the private QR image manually.'; }
     cleanup = undefined;
     publish(dir, { status, revision });
-    for (const file of [confirm, cancel, show]) fs.rmSync(path.join(dir, file), { force: true });
+    for (const file of [confirm, cancel, ...requests]) fs.rmSync(file, { force: true });
   } finally {
     clearInterval(controlPoll);
     watcher?.close();
@@ -128,20 +189,32 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, output?
 /** Fork the same CLI with its original argv, including --config/--profile. Only
  * the initial response crosses the private parent/child IPC channel. */
 export async function startBackgroundScan(
-  options: () => Promise<ScanLoginOptions & { replacing: boolean }>, output?: string,
-): Promise<AgentScanStart | undefined> {
+  options: () => Promise<ScanLoginOptions & { replacing: boolean }>, delivery: Delivery,
+): Promise<StartResult | undefined> {
   if (process.send && process.env.SWITCHBOT_QR_WORKER === '1') {
-    try { await serve(await options(), output); }
+    try { await serve(await options(), delivery); }
     catch (error) {
       if (process.connected) process.send({ error: error instanceof Error && !('code' in error) ? error.message : storageError, recovery: loginRecovery(error) });
     }
     return;
   }
+  // Only an explicit in-place display request can reuse an existing login.
+  // Pin its ID before redisplay so a concurrent replacement cannot leak through.
+  if (delivery.here) {
+    const status = readReceipt(sessionDir());
+    if (status && 'owner' in status) throw new Error(status.message);
+    if (status?.state === 'waiting_scan') {
+      const replay = await controlBackgroundScan(delivery.compact ? 'compact' : 'ascii', status.sessionId);
+      if ('qrText' in replay) return replay;
+      throw new Error(inactive);
+    }
+    if (status && !['expired', 'cancelled', 'failed', 'changed'].includes(status.state)) return status;
+  }
   return new Promise((resolve, reject) => {
     // The parent owns the terminal. Even a plain --output launch has a
     // non-interactive worker; its only output channel is the private IPC reply.
     const args = process.argv.slice(2);
-    if (!args.includes('--json')) args.unshift('--json');
+    if (delivery.output && !args.includes('--json')) args.unshift('--json');
     const child = fork(process.argv[1], args, {
       detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: { ...process.env, SWITCHBOT_QR_WORKER: '1' },
@@ -178,11 +251,16 @@ function readReceipt(dir: string): Receipt['status'] | undefined {
   }
   const { status, revision } = record;
   if ('owner' in status) return status;
-  if (status.state === 'connected' && (!revision || readCredentialScope().revision !== revision ||
-      (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET))) {
-    return { ...status, state: 'changed', backend: undefined, message: 'Credentials changed after this login. Check the current account before continuing.' };
+  if (status.state !== 'connected') return status;
+  const scope = readCredentialScope();
+  if (revision && scope.revision === revision && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) {
+    if (status.backend !== 'file') return status;
+    // Removing file credentials outside the CLI does not rotate the revision.
+    // Never query the native keystore just to check a receipt.
+    const { token, secret } = readConfigForUpdate(scope.file);
+    if (token?.trim() && secret?.trim()) return status;
   }
-  return status;
+  return { ...status, state: 'changed', backend: undefined, message: 'Credentials changed after this login. Check the current account before continuing.' };
 }
 
 // The public view is intentionally constructed from an allowlist. A second
@@ -196,7 +274,7 @@ export function externalScanStatus() {
   };
 }
 
-export async function controlBackgroundScan(action: 'status' | 'confirm' | 'cancel' | 'show', id?: string, includeTimings = false) {
+export async function controlBackgroundScan(action: 'status' | 'confirm' | 'cancel' | 'show' | TextStyle, id?: string, includeTimings = false) {
   const dir = sessionDir();
   const read = () => {
     const status = readReceipt(dir);
@@ -211,32 +289,48 @@ export async function controlBackgroundScan(action: 'status' | 'confirm' | 'canc
   const status = read();
   if (action === 'status') return status ?? { state: 'idle' as const, message: 'No QR login for this destination.' };
   if (!status || 'owner' in status || !id || !running.has(status.state)) throw new Error(inactive);
-  if (action === 'show' && (status.state !== 'waiting_scan' || Date.parse(status.expiresAt) <= Date.now())) {
+  const text = action === 'ascii' || action === 'compact';
+  const redisplay = action === 'show' || text;
+  if (redisplay && (status.state !== 'waiting_scan' || Date.parse(status.expiresAt) <= Date.now())) {
     throw new Error('Only a live, unscanned QR can be shown.');
   }
-  if ((action === 'confirm' || action === 'show') && process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) {
+  if ((action === 'confirm' || redisplay) && process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) {
     throw new Error('Remove SWITCHBOT_TOKEN and SWITCHBOT_SECRET before confirming; they override the selected destination.');
   }
   if (action === 'confirm' && status.state !== 'awaiting_confirmation') {
     throw new Error('No sign-in is awaiting confirmation. Check the session status first.');
   }
+  const request = path.join(dir, `${id}.${action}`);
+  let reply: number | undefined;
   try {
-    fs.writeFileSync(path.join(dir, `${id}.${action}`), '', { flag: 'wx', mode: 0o600 });
+    if (text) reply = fs.openSync(request, 'wx+', 0o600);
+    else fs.writeFileSync(request, '', { flag: 'wx', mode: 0o600 });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(storageError);
+    if (text || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(storageError);
   }
   // Only the worker can say whether cancellation won the race with a commit.
-  const deadline = Date.now() + (action === 'show' ? 5_000 : 120_000);
-  while (Date.now() < deadline) {
-    await delay(100);
-    const result = read();
-    if (action === 'show') {
-      if (!result || 'owner' in result || result.state !== 'waiting_scan') throw new Error(inactive);
-      if (fs.existsSync(path.join(dir, `${id}.show`))) continue;
-      if (!result.display || result.display === 'unavailable') throw new Error('Cannot reopen this QR. Check auth qr --status.');
-      return result;
+  const deadline = Date.now() + (redisplay ? 5_000 : 120_000);
+  try {
+    while (Date.now() < deadline) {
+      await delay(100);
+      const result = read();
+      if (redisplay) {
+        if (!result || 'owner' in result || result.state !== 'waiting_scan' || Date.parse(result.expiresAt) <= Date.now()) throw new Error(inactive);
+        if (fs.existsSync(request)) continue;
+        if (reply !== undefined) {
+          const qrText = fs.readFileSync(reply, 'utf8');
+          if (!qrText) throw new Error('Cannot redisplay this QR. Check auth qr --status.');
+          return { ...result, qrText };
+        }
+        if (result.display !== 'open_requested' && result.display !== 'page_requested') {
+          throw new Error('Cannot reopen this QR. Check auth qr --status.');
+        }
+        return result;
+      }
+      if (result && !running.has(result.state)) return result;
     }
-    if (result && !running.has(result.state)) return result;
+    throw new Error('No response from the login process. Check auth qr --status before retrying.');
+  } finally {
+    if (reply !== undefined) fs.closeSync(reply);
   }
-  throw new Error('No response from the login process. Check auth qr --status before retrying.');
 }

@@ -1,5 +1,5 @@
 import { Command } from 'commander';
-import { agentLoginFlow } from '../install/auth-hint.js';
+import { agentLoginFlow, cliSignInHint, codexQrMode } from '../install/auth-hint.js';
 import { printJson, exitWithError } from '../utils/output.js';
 import { loadCache } from '../devices/cache.js';
 import {
@@ -47,8 +47,9 @@ const QUICK_REFERENCE = {
   history: ['history range <id> --since 7d', 'history stats <id>'],
   meta: ['devices meta set <id> --alias <name>', 'devices meta list', 'devices meta get <id>'],
   policy: ['policy validate', 'policy new', 'policy migrate'],
-  auth: ['auth login --agent --json', 'auth qr --no-wait --json', 'auth qr --status', 'auth qr --confirm <sessionId>',
-    'auth qr --cancel <sessionId>', 'auth qr --show <sessionId> --browser', 'auth keychain describe', 'auth keychain migrate', 'auth keychain get'],
+  auth: ['auth login --agent --json', 'auth login --agent --format markdown', 'auth qr --no-wait --json', 'auth qr --status', 'auth qr --confirm <sessionId>',
+    'auth qr --cancel <sessionId>', 'auth qr --show <sessionId> --ascii', 'auth qr --show <sessionId> --browser', 'auth qr --here',
+    'auth keychain describe', 'auth keychain migrate', 'auth keychain get'],
 };
 
 interface PolicyStatus {
@@ -123,16 +124,25 @@ async function authSummary(backend?: CredentialsBackend) {
   const credentialState = localCredentialState(backend);
   const receipt = await controlBackgroundScan('status').catch(() => undefined);
   const qrSessionState = receipt?.state ?? 'unknown';
-  const actions = { missing: 'offer_sign_in', present: 'continue', partial: 'check_credentials', unknown: 'check_credentials' };
+  const actions = { missing: 'start_private_qr', present: 'continue', partial: 'check_credentials', unknown: 'check_credentials' };
   let nextAction = actions[credentialState];
   if (receipt && 'owner' in receipt) nextAction = 'return_to_owner';
   else if (['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting'].includes(qrSessionState)) nextAction = 'check_session';
-  else if (['unknown', 'changed', 'verification_required', 'saved_unsynced'].includes(qrSessionState)) nextAction = 'check_credentials';
+  // A completed login becomes "changed" after logout. Its receipt cannot
+  // authorize a retry, but must not block a new task on a known empty store.
+  else if (['unknown', 'verification_required', 'saved_unsynced'].includes(qrSessionState) ||
+      (qrSessionState === 'changed' && credentialState !== 'missing')) nextAction = 'check_credentials';
   else if (receipt?.state === 'failed' && credentialState !== 'present') nextAction = receipt.recovery?.action ?? 'check_failure';
+  const mode = codexQrMode();
   return {
     credentialState, verification: 'not_checked', qrSessionState,
-    preferredMethod: 'qr', presentation: 'qr_with_optional_browser_link', requiresPrivateChat: true,
+    preferredMethod: 'qr', presentation: mode === 'image' ? 'local_png' : mode ? 'terminal_or_text' : 'qr_with_optional_browser_link',
+    requiresPrivateChat: true,
     agentCommand: agentLoginFlow.start, supportsRedisplay: true, requiresSaveConsent: true,
+    ...(nextAction === 'start_private_qr' && {
+      requiresDeviceRequest: true, requiresExplicitStart: false, browserCommand: agentLoginFlow.browserCommand,
+      agentInstructions: mode ? cliSignInHint('AUTH_REQUIRED') : `${agentLoginFlow.deviceRequest} ${agentLoginFlow.delivery}`,
+    }),
     nextAction,
   };
 }
@@ -231,6 +241,7 @@ Examples:
         };
       });
 
+      const auth = await authSummary(credentialsBackend);
       const payload: Record<string, unknown> = {
         schemaVersion: AGENT_BOOTSTRAP_SCHEMA_VERSION,
         generatedAt: new Date().toISOString(),
@@ -255,7 +266,7 @@ Examples:
         },
         policyStatus: readPolicyStatus(),
         credentialsBackend: credentialsBackend ?? { name: 'file', label: 'File (~/.switchbot/config.json)', writable: true },
-        auth: await authSummary(credentialsBackend),
+        auth,
         devices: cachedDevices,
         catalog: {
           scope,
@@ -265,7 +276,9 @@ Examples:
         // An empty array signals "nothing to act on" — agents should not treat
         // it as a disabled or missing field.
         hints: cachedDevices.length === 0
-          ? ['No cached devices. Run `switchbot devices list` to refresh the cache, or `switchbot schema export` for the full offline catalog.']
+          ? [auth.nextAction === 'start_private_qr'
+              ? 'No cached devices. For a requested device task, follow data.auth.agentInstructions before refreshing.'
+              : 'No cached devices. Run `switchbot devices list` to refresh the cache, or `switchbot schema export` for the full offline catalog.']
           : [],
       };
 

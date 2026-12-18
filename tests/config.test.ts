@@ -66,6 +66,8 @@ describe('config', () => {
   });
 
   describe('loadConfig', () => {
+    beforeEach(() => { vi.stubEnv('CODEX_THREAD_ID', undefined); });
+    afterEach(() => { vi.unstubAllEnvs(); });
     it('prefers env vars when both SWITCHBOT_TOKEN and SWITCHBOT_SECRET are set', () => {
       process.env.SWITCHBOT_TOKEN = 'env-token';
       process.env.SWITCHBOT_SECRET = 'env-secret';
@@ -118,7 +120,9 @@ describe('config', () => {
       expect(output).toMatch(/show the QR code and official link directly/i);
       expect(output).toMatch(/never display.*group.*public/i);
       expect(output).toMatch(/confirm before saving/i);
-      expect(output).toContain('switchbot auth qr --no-wait --json');
+      expect(output).toContain('switchbot auth login --agent --json');
+      expect(output).toMatch(/trusted private chat.*without asking first.*--browser.*private terminal/);
+      expect(output).not.toContain('ask “Show');
       expect(output).toContain('SWITCHBOT_TOKEN');
     });
 
@@ -135,7 +139,7 @@ describe('config', () => {
         expect(() => loadConfig()).toThrow('__exit');
         const msg = errSpy.mock.calls.flat().join('\n');
         expect(msg).toContain(`switchbot --profile ${profile} auth qr`);
-        expect(msg).toContain(`switchbot --profile ${profile} auth qr --no-wait --json`);
+        expect(msg).toContain(`switchbot --profile ${profile} auth login --agent --json`);
         expect(msg).toContain(`switchbot --profile ${profile} config set-token`);
       } finally {
         process.argv = origArgv;
@@ -162,6 +166,7 @@ describe('config', () => {
         const msg = json ? JSON.parse(stdout).error.hint : stderr;
         expect(msg).toContain('Set SWITCHBOT_CONFIG');
         expect(msg).toContain('switchbot --config "$SWITCHBOT_CONFIG" auth qr');
+        expect(msg).toContain('switchbot --config "$SWITCHBOT_CONFIG" auth login --agent --json');
         expect(msg).toContain('switchbot --config "$SWITCHBOT_CONFIG" config set-token');
         expect(msg).not.toContain('--profile');
         expect(msg).not.toContain('switchbot auth qr');
@@ -186,7 +191,7 @@ describe('config', () => {
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to read config file'));
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('repair it before signing in'));
-      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('switchbot auth qr'));
+      expect(errSpy.mock.calls.flat().join(' ')).not.toMatch(/auth qr|auth login/);
     });
 
     it('exits(1) when JSON parses but token is missing', () => {
@@ -200,7 +205,7 @@ describe('config', () => {
       expect(() => loadConfig()).toThrow('__exit');
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid config format'));
-      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('switchbot auth qr'));
+      expect(errSpy.mock.calls.flat().join(' ')).not.toMatch(/auth qr|auth login/);
     });
 
     it('exits(1) when JSON parses but secret is missing', () => {
