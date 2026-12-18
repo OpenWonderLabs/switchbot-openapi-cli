@@ -1,4 +1,4 @@
-import { fork } from 'node:child_process';
+import { fork, type SpawnOptions } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -215,10 +215,12 @@ export async function startBackgroundScan(
     // non-interactive worker; its only output channel is the private IPC reply.
     const args = process.argv.slice(2);
     if (delivery.output && !args.includes('--json')) args.unshift('--json');
-    const child = fork(process.argv[1], args, {
-      detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    // fork forwards these options to spawn, including windowsHide.
+    const workerOptions: SpawnOptions = {
+      detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: { ...process.env, SWITCHBOT_QR_WORKER: '1' },
-    });
+    };
+    const child = fork(process.argv[1], args, workerOptions);
     const failed = () => {
       clearTimeout(timer);
       reject(new Error('Could not start the QR login process. Use switchbot auth qr in a private terminal.'));

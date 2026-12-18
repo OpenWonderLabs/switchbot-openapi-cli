@@ -30,7 +30,13 @@ const boundaries = `
   event('start');
   process.once('exit', () => event('exit'));
   const fork = cp.fork;
+  const recordWindow = (name, options) => {
+    if (process.platform === 'win32' && mode === 'partial-native') {
+      fs.appendFileSync(process.env.HOME + '/window-flags', name + ':' + options?.windowsHide + '\\n');
+    }
+  };
   cp.fork = (...args) => {
+    recordWindow('worker', args[2]);
     const child = fork(...args);
     event('start', child.pid);
     child.once('exit', () => event('exit', child.pid));
@@ -93,6 +99,7 @@ const boundaries = `
     return child;
   };
   cp.spawn = (command, args = [], options) => {
+    if (command === 'where' || command === 'powershell.exe') recordWindow(command, options);
     const encoded = args.includes('-EncodedCommand') ? Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le') : '';
     if (/\\/(xterm|x-terminal-emulator)$/.test(command) || encoded.startsWith('Start-Process')) {
       writeFileSync(process.env.HOME + '/terminal-launch', '1');
@@ -337,7 +344,7 @@ function processOptions(mode = '') {
       SWITCHBOT_OAUTH_CLIENT_SECRET: 'fixture-client-secret',
       SWITCHBOT_TOKEN_AES_KEY: 'test-only-key123', SWITCHBOT_TOKEN_AES_IV: 'test-only-iv1234',
       QR_TEST_MODE: mode, QR_TEST_URL: urlFile,
-      CODEX_THREAD_ID: '', WT_SESSION: '', SWITCHBOT_QR_COMPACT: '',
+      CODEX_THREAD_ID: '', WT_SESSION: '', SWITCHBOT_QR_COMPACT: '', SWITCHBOT_QR_MODE: '',
     },
   };
 }
@@ -578,6 +585,7 @@ describe('trusted agent QR login', () => {
   }
 
   const windowsTerminal = { ...localCodex, WT_SESSION: 'windows-terminal', CI: '1' };
+  const windowsImage = { ...windowsTerminal, SWITCHBOT_QR_MODE: 'image' };
 
   function localPreview(result: CliResult) {
     expect(result.code).toBe(0);
@@ -604,10 +612,27 @@ describe('trusted agent QR login', () => {
   describe('Codex inline image', () => {
     const imageTerminal = { ...localCodex, TERM: 'xterm-kitty', KITTY_WINDOW_ID: '1', CI: '1' };
 
+    qrTest.each([
+      { ...localCodex, TERM: 'dumb', DISPLAY: '', CODEX_CI: '1' },
+      { ...localCodex, TERM: '', DISPLAY: '' },
+      { ...imageTerminal, SWITCHBOT_QR_MODE: 'text' },
+      { ...localCodex, SSH_CONNECTION: 'remote', SWITCHBOT_QR_MODE: 'image' },
+      { ...windowsTerminal, SWITCHBOT_QR_COMPACT: '0' },
+    ])('selects standard text for Codex JSON without a usable preview (case %#)', async env => {
+      const data = privateStart(await cli(['auth', 'login', '--agent', '--json'], 'linked', 8_000, env));
+      try {
+        expect(data.presentation.kind).toBe('inline_text');
+        expect(data.file_path).toBeUndefined();
+        expectChatQr(data.qrText);
+      } finally {
+        await qr('--cancel', data.sessionId);
+      }
+    }, 12_000);
+
     qrTest('falls back to compact text if a Windows Terminal PNG cannot be saved', async () => {
       const payload = 'https://example.test/q/' + 'a'.repeat(62);
       const start = await cli(['auth', 'login', '--agent', '--json'], 'preview-denied', 8_000,
-        { ...windowsTerminal, QR_TEST_CONTENT: payload });
+        { ...windowsImage, QR_TEST_CONTENT: payload });
       const data = privateStart(start);
       expect(data.presentation.kind).toBe('inline_text');
       expect(start.out).not.toMatch(/file_path|\.png|qrMarkdown|verificationUrl/);
@@ -686,7 +711,7 @@ describe('trusted agent QR login', () => {
     }, 12_000);
 
     qrTest.each(['expired', 'scan-back', 'no-loopback'])('removes the image and refuses text after %s', async mode => {
-      const data = localPreview(await cli(['auth', 'qr', '--no-wait', '--json'], mode, 8_000, windowsTerminal));
+      const data = localPreview(await cli(['auth', 'qr', '--no-wait', '--json'], mode, 8_000, windowsImage));
       await waitForState(data.sessionId, mode === 'expired' ? 'expired' : mode === 'scan-back' ? 'waiting_app' : 'awaiting_confirmation');
       expect(existsSync(data.file_path)).toBe(false);
       expect((await qr('--show', data.sessionId, '--ascii')).code).toBe(1);
@@ -895,7 +920,7 @@ describe('trusted agent QR login', () => {
     }, 12_000);
 
     qrTest('honors an explicit local PNG request on Windows Terminal', async () => {
-      const data = localPreview(await cli(['auth', 'login', '--agent', '--json'], 'linked', 8_000, windowsTerminal));
+      const data = localPreview(await cli(['auth', 'login', '--agent', '--json'], 'linked', 8_000, windowsImage));
       expect((await qr('--cancel', data.sessionId)).code).toBe(0);
       expect(existsSync(data.file_path)).toBe(false);
     });
@@ -1011,6 +1036,31 @@ describe('trusted agent QR login', () => {
     expect(existsSync(png)).toBe(false);
     expect(existsSync(config)).toBe(false);
   }, 8_000);
+
+  qrTest('guides a fresh text-only Codex agent back to the same QR after explicit PNG export', async () => {
+    const env = { ...localCodex, TERM: 'dumb', DISPLAY: '', CODEX_CI: '1' };
+    const png = join(home, 'export.png');
+    const run = (...args: string[]) => cli(['auth', ...args], 'linked', 8_000, env);
+    const start = await run('login', '--agent', '--json', '--output', png);
+    const { data } = JSON.parse(start.out);
+    try {
+      expect(data.presentation.kind).toBe('private_png');
+      expect(existsSync(png)).toBe(true);
+      expect(start.out).not.toMatch(/qrText|qrPng|QR image inline/);
+      expect(data.agentInstructions).toContain('--show <sessionId> --ascii');
+      const status = JSON.parse((await run('qr', '--status', data.sessionId, '--json')).out).data;
+      expect(status.agentInstructions).not.toContain('Use the original private QR image');
+      expect(status.agentInstructions).toContain('--show <sessionId> --ascii');
+      const replay = await run('qr', '--show', data.sessionId, '--ascii');
+      expectChatQr(replay.out.match(/^```text\n([^`]+)\n```$/m)![1]);
+      expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
+      const help = await run('login', '--help');
+      expect(help.out).not.toContain('QR image inline');
+      expect(help.out).toContain('Do not add --output');
+    } finally {
+      await qr('--cancel', data.sessionId);
+    }
+  }, 12_000);
 
   qrTest('starts agent login silently and returns a private PNG before approval', async () => {
     const png = join(home, 'agent.png');
@@ -1279,6 +1329,11 @@ describe('trusted agent QR login', () => {
     // Only the worker needs a strict snapshot of the two native fields.
     expect(readFileSync(accesses, 'utf8').length).toBe(2);
     expect((await qr('--profile', 'work', '--cancel', start.sessionId)).code).toBe(0);
+    if (process.platform === 'win32') {
+      const flags = readFileSync(join(home, 'window-flags'), 'utf8').trim().split('\n');
+      expect(flags).toEqual(expect.arrayContaining(['worker:true', 'where:true', 'powershell.exe:true']));
+      expect(flags.every(flag => flag.endsWith(':true'))).toBe(true);
+    }
   });
 
   qrTest('checks native credential hints without reading secrets and honors file fallback', async () => {

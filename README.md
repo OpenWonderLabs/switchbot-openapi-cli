@@ -297,16 +297,23 @@ Agent mode does not wait for sign-in. Check `state` and `nextAction` before cont
 In Codex, `auth login` and `auth qr` default to a background QR session
 without launching a browser or another terminal. In Codex, `auth qr --ascii`
 also requires a separate save confirmation, even with `--profile` or `--config`.
-On Windows Terminal and WSL, automatic sign-in prefers text unless Kitty
-graphics are detected.
+In Codex, run `switchbot agent-bootstrap --sections auth --json` to
+preview the suggested presentation and command without starting a login.
+Automatic login and `--agent --json` use the same selection. Remote shells
+use text. Locally, Kitty-compatible graphics or a desktop display with a
+non-dumb terminal suggest PNG. Windows Terminal and WSL prefer text unless
+Kitty graphics are detected. Unknown environments use text.
+These signals cannot verify that a chat client displayed an image.
+Set `SWITCHBOT_QR_MODE=text` or `SWITCHBOT_QR_MODE=image` to override the
+local Codex preference. Unset it to restore automatic selection.
 If the reply only shows a label, **type `!switchbot auth qr --here` in the
 private Codex input box**, including the `!`. Codex displays the command
 output directly. It reuses the current unscanned CLI code or starts one
 if none is pending. Add `--ascii` if characters appear as boxes. Use the
 same profile or config throughout. After approving in the app, tell Codex;
 saving credentials still requires separate consent.
-For a private 256 × 256 PNG in local Codex, explicitly request
-`switchbot auth login --agent --json`. Follow `data.hint` to show the
+For `switchbot auth login --agent --json`, show `data.qrText` verbatim
+in a code block when present. For a private 256 × 256 PNG, follow `data.hint` to show the
 image at `data.file_path` in the private reply. The file is
 removed when scanned, cancelled or expired. If only a label appears or the
 image is hard to scan, ask for the same QR as text (`auth qr --show <sessionId> --ascii`).

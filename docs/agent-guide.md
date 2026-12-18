@@ -240,9 +240,16 @@ the failed request. The command is an argument array for `switchbot`; keep
 the original destination flags. For JSON, follow `data.agentInstructions`
 and `data.nextAction`. No Skill or MCP setup is needed.
 
-Use the advertised command. On Windows Terminal and WSL it normally
-requests a text code block because an image can appear as just its label.
-For an explicit local PNG in Codex, use `switchbot auth login --agent --json`.
+Use the advertised command. Codex sessions without a graphics signal,
+including most Windows Terminal and WSL sessions, default to text.
+`switchbot auth login --agent --json` also adapts to the environment.
+Read `data.presentation.kind` on a new QR. For `inline_text`, copy
+`data.qrText` verbatim into one code block with decoded newlines.
+If the local client has verified PNG support, it can set
+`SWITCHBOT_QR_MODE=image`. Use `SWITCHBOT_QR_MODE=text` for text-only clients.
+Omit `--output` for chat. If a PNG was exported in a text-only session,
+run `switchbot auth qr --show <sessionId> --ascii` at the same destination
+and copy the complete code block into the private reply before waiting.
 For `local_png`, follow `data.hint` and display
 the PNG at `data.file_path` inline or as an image attachment in the private
 reply. Do not upload it, open a window or just print the path.

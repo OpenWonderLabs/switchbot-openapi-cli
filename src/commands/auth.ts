@@ -313,7 +313,7 @@ async function runAgentCommand(options: QrOptions, requested?: 'browser' | 'imag
       const timings: LoginTimings | undefined = options.timings ? {} : undefined;
       const startupMs = Math.round(performance.now());
       // Explicit --output, --browser and text-only Markdown take precedence.
-      const mode = output !== undefined ? undefined : requested === 'ascii' ? 'text' : requested ?? codexQrMode('agent-json');
+      const mode = output !== undefined ? undefined : requested === 'ascii' ? 'text' : requested ?? codexQrMode();
       const data = await startBackgroundScan(() => scanLoginOptions(timings), {
         output, mode, compact: requested === 'ascii' ? false : undefined,
       });
@@ -719,7 +719,7 @@ After the user signs in, check --status and ask before --confirm. Use the same d
 In a trusted private chat, use ${agentLoginFlow.start.join(' ')} for an explicit sign-in request or a device task blocked by missing credentials.
 ${agentLoginFlow.deviceRequest}
 ${agentLoginFlow.delivery}
-${agentLoginFlow.presentation}
+${codexQrMode() === 'text' ? '' : agentLoginFlow.presentation}
 ${agentLoginFlow.redisplay}
 ${agentLoginFlow.status}
 ${agentLoginFlow.confirm}
@@ -729,9 +729,9 @@ ${agentLoginFlow.resume}`)
     .option('--timeout <seconds>', 'Browser login timeout in seconds (default: 120)', '120')
     .addOption(new Option('--method <method>', 'Use browser OAuth even in a terminal').choices(['browser']))
     .option('--timings', 'Include local phase durations for --agent --json')
-    .option('--agent', 'Start a private QR session with --json (local PNG in Codex) or --format markdown (text QR)')
+    .option('--agent', 'Start a private QR session with --json (adaptive text or PNG in Codex) or --format markdown (text QR)')
     .option('--browser', 'With --agent, open the QR on this computer instead of returning the image and link')
-    .option('--output <file.png>', 'Write the agent QR to a new private PNG instead of returning image data')
+    .option('--output <file.png>', 'Export a new private PNG only on request. Omit for automatic chat display.')
     .action(async (options: { open: boolean; timeout: string; agent?: boolean; browser?: boolean; timings?: boolean; method?: 'browser'; output?: string }, command: Command) => {
       // Commander can consume --timeout on the root before dispatching to auth login.
       const browserOptions = options.method === 'browser' || !options.open ||

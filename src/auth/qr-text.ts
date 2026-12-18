@@ -13,13 +13,15 @@ function hasKittyGraphics(): boolean {
     /kitty|ghostty|wezterm/i.test(env.TERM ?? '') || /^(kitty|ghostty|wezterm)$/i.test(env.TERM_PROGRAM ?? ''));
 }
 
-/** Codex needs the outer terminal's pixel dimensions to render Sixel. WSL
- * and Windows Terminal can report only the grid, even with Sixel enabled.
- * The tool PTY cannot tell us whether a preview actually reached the user. */
+/** The tool PTY cannot acknowledge a chat preview. Prefer standard text
+ * unless the local client advertises graphics or a desktop display. */
 export function preferTextQr(): boolean {
   const env = process.env;
-  return !!(env.WT_SESSION || env.WSL_DISTRO_NAME || env.WSL_INTEROP ||
-    /^WindowsTerminal$/i.test(env.TERM_PROGRAM ?? '')) && !hasKittyGraphics();
+  if (env.SWITCHBOT_QR_MODE === 'text') return true;
+  if (env.SWITCHBOT_QR_MODE === 'image' || hasKittyGraphics()) return false;
+  return !env.TERM || env.TERM === 'dumb' || !(env.DISPLAY || env.WAYLAND_DISPLAY) ||
+    !!(env.WT_SESSION || env.WSL_DISTRO_NAME || env.WSL_INTEROP ||
+      /^WindowsTerminal$/i.test(env.TERM_PROGRAM ?? ''));
 }
 
 /** Only the text renderer needs to know whether the font likely supports octants. */

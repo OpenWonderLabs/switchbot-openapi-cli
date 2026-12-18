@@ -19,14 +19,19 @@ function codexDisplayHint(): string {
   return ` If not visible, tell the user to press Ctrl+T for the original output or ${fallback} in private Codex chat.`;
 }
 
-export function codexQrMode(request: 'auto' | 'agent-json' = 'auto'): 'image' | 'text' | undefined {
+export function codexQrMode(): 'image' | 'text' | undefined {
   if (!process.env.CODEX_THREAD_ID) return;
-  if (isRemoteTerminal() || (request === 'auto' && preferTextQr())) return 'text';
+  if (isRemoteTerminal() || preferTextQr()) return 'text';
   return 'image';
 }
 
 function textFallback() {
   return `${configPathHint()}If missing or unreadable, use ${credentialCommand()} auth qr --show <sessionId> --ascii for the same QR. Do not restart login.`;
+}
+
+function exportedQrText(replay = false) {
+  const when = replay ? 'If the QR is missing from private chat' : 'For private chat';
+  return `A saved PNG does not confirm chat delivery. ${configPathHint()}${when}, run ${credentialCommand()} auth qr --show <sessionId> --ascii with the returned sessionId before replying. Copy the complete text code block verbatim. Do not link the file or restart login.`;
 }
 
 export const agentLoginFlow = {
@@ -38,14 +43,17 @@ export const agentLoginFlow = {
     return `Show the PNG at data.file_path inline or as an image attachment in your private reply. A path, label or tool preview alone is not visible as a QR. Do not upload it, open a window or redraw it. ${textFallback()}`;
   },
   get textPresentation() { return textPresentation + codexDisplayHint(); },
-  presentation: 'For a PNG, show the QR image inline, not a path, command or Base64. Include any official link unchanged and clickable for use on the same machine. Never redraw or forward either.',
+  get presentation() {
+    return codexQrMode() === 'text' ? exportedQrText()
+      : 'For a PNG, show the QR image inline, not a path, command or Base64. Include any official link unchanged and clickable for use on the same machine. Never redraw or forward either.';
+  },
   deviceRequest: 'For a user-requested device task blocked by missing credentials in a trusted private chat with private tools, start one QR now without asking first. This includes listing devices to find the target of a requested change. Never start on discovery alone, diagnostics, or in shared or untrusted contexts.',
   get delivery() {
     const mode = codexQrMode();
     if (!mode) return 'Use --format markdown instead of --json for text-only chat. Use --browser only on explicit request on the user’s private computer.';
     return mode === 'image'
       ? 'Show the QR image from data.file_path in your private reply if present. Follow data.hint and data.agentInstructions. Do not open a window.'
-      : 'Keep the full QR in the tool transcript. Copy only the QR code block verbatim into your private reply. Never convert it to an image, use a link or open another window.';
+      : 'Do not add --output for chat. Keep the full QR in the tool transcript. Copy only the QR code block verbatim into your private reply. Never convert it to an image, use a link or open another window.';
   },
   get redisplay() {
     return `${textFallback()} Only on explicit request, use ${credentialCommand()} auth qr --show <sessionId> --browser on the original private machine.`;
@@ -81,6 +89,7 @@ export function agentInstructions(action: string, presentation?: 'text' | 'image
     }
     case 'wait_for_scan':
       if (presentation === 'image_sent') {
+        if (codexQrMode() === 'text') return `${exportedQrText(true)} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
         return `Use the original private QR image. ${textFallback()}${codexDisplayHint()} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
       }
       if (presentation === 'text_sent') {
