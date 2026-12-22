@@ -12,6 +12,7 @@
  * try to `apt install libsecret-tools` on the user's behalf.
  */
 
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
   accountFor,
@@ -55,10 +56,9 @@ export async function linuxAvailable(probeOnly = false): Promise<boolean> {
   const which = await run('which', ['secret-tool']);
   if (which.code !== 0 || which.stdout.trim().length === 0) return false;
   if (probeOnly) return true; // Bootstrap only needs to know whether a native helper exists.
-  // Probe the secret service is actually running. `secret-tool search`
-  // with a bogus attribute returns 0 on miss but 1 when the D-Bus
-  // service isn't reachable — so we use the exit code to distinguish.
-  const probe = await run('secret-tool', ['search', 'service', CREDENTIAL_SERVICE]);
+  // A fresh synthetic service cannot match the application's stored secrets.
+  // Keep the existing success/no-match exit codes and file fallback.
+  const probe = await run('secret-tool', ['search', 'service', `switchbot-probe-${randomUUID()}`]);
   return probe.code === 0 || probe.code === 1;
 }
 

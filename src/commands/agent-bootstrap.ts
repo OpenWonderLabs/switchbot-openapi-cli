@@ -9,7 +9,7 @@ import {
 } from '../devices/catalog.js';
 import { readCredentialScope } from '../credentials/scope.js';
 import { readConfigForUpdate } from '../credentials/files.js';
-import { controlBackgroundScan } from '../auth/background-scan-login.js';
+import { controlBackgroundScan, redisplayModes } from '../auth/background-scan-login.js';
 import { readProfileMeta } from '../config.js';
 import { todayUsage, DAILY_QUOTA } from '../utils/quota.js';
 import { ALL_STRATEGIES } from '../utils/name-resolver.js';
@@ -92,12 +92,18 @@ interface CredentialsBackend {
   name: CredentialBackendName;
   label: string;
   writable: boolean;
+  verification?: 'not_checked';
 }
 
 async function readCredentialsBackend(): Promise<CredentialsBackend | undefined> {
   try {
     const store = await selectCredentialStore({ probeOnly: true });
     const desc = store.describe();
+    // Discovery only located secret-tool. Do not search the user's keyring.
+    if (store.name === 'secret-service') {
+      return { name: store.name, label: 'Secret Service helper detected (service unverified)',
+        writable: false, verification: 'not_checked' };
+    }
     return { name: store.name, label: desc.backend, writable: desc.writable };
   } catch {
     return undefined;
@@ -134,11 +140,13 @@ async function authSummary(backend?: CredentialsBackend) {
       (qrSessionState === 'changed' && credentialState !== 'missing')) nextAction = 'check_credentials';
   else if (receipt?.state === 'failed' && credentialState !== 'present') nextAction = receipt.recovery?.action ?? 'check_failure';
   const mode = agentQrMode();
+  const modes = receipt?.state === 'waiting_scan' && 'sessionId' in receipt ? redisplayModes(receipt.sessionId) : [];
   return {
     credentialState, verification: 'not_checked', qrSessionState,
     preferredMethod: 'qr', presentation: mode === 'image' ? 'local_png' : mode ? 'terminal_or_text' : 'qr_with_optional_browser_link',
     requiresPrivateChat: true,
-    agentCommand: agentLoginFlow.start, supportsRedisplay: true, requiresSaveConsent: true,
+    agentCommand: agentLoginFlow.start, supportsRedisplay: modes.length > 0,
+    redisplayModes: modes, requiresSaveConsent: true,
     ...(nextAction === 'start_private_qr' && {
       requiresDeviceRequest: true, requiresExplicitStart: false, browserCommand: agentLoginFlow.browserCommand,
       agentInstructions: mode ? cliSignInHint('AUTH_REQUIRED') : `${agentLoginFlow.deviceRequest} ${agentLoginFlow.delivery}`,
@@ -247,7 +255,11 @@ Examples:
         generatedAt: new Date().toISOString(),
         cliVersion: pkgVersion,
         identity: IDENTITY,
-        quickReference: QUICK_REFERENCE,
+        quickReference: {
+          ...QUICK_REFERENCE,
+          auth: QUICK_REFERENCE.auth.filter(command => !command.includes('--show ') ||
+            auth.redisplayModes.some(mode => command.endsWith('--' + mode))),
+        },
         safetyTiers: SAFETY_TIERS,
         nameStrategies: [...ALL_STRATEGIES],
         profile: meta
@@ -265,7 +277,7 @@ Examples:
           dailyLimit: DAILY_QUOTA,
         },
         policyStatus: readPolicyStatus(),
-        credentialsBackend: credentialsBackend ?? { name: 'file', label: 'File (~/.switchbot/config.json)', writable: true },
+        credentialsBackend: credentialsBackend ?? { name: 'file', label: 'File fallback (backend unverified)', writable: false, verification: 'not_checked' },
         auth,
         devices: cachedDevices,
         catalog: {

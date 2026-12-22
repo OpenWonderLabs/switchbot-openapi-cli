@@ -235,6 +235,17 @@ For a new device request, check `switchbot agent-bootstrap --sections auth`
 at the same destination. If it reports `missing` and `start_private_qr`,
 follow `data.auth.agentInstructions` for a new login. Never reuse the old ID.
 
+On Linux, offline bootstrap only checks whether `secret-tool` exists.
+For a detected helper, `credentialsBackend.writable=false` with
+`verification=not_checked` means service availability is unverified.
+Use `auth keychain describe --json` for current backend selection. An
+unavailable service can cause file fallback. Check the saved `backend`
+after confirmation. An explicit `--config` writes to the selected file.
+
+On `return_to_owner`, go back to the original connection and destination
+flags, even when another selector names the same file. MCP `present_qr`
+includes an image. On `wait_for_scan`, keep using the previous image.
+
 With just the CLI, read `error.hint` and `error.recovery.agentCommand` from
 the failed request. The command is an argument array for `switchbot`; keep
 the original destination flags. For JSON, follow `data.agentInstructions`
@@ -282,7 +293,12 @@ If a restricted sandbox or Windows command runner terminates the background
 worker before sign-in completes, `auth qr --status` reports the unexpected
 exit immediately; ask the user to run `switchbot auth qr` in a private
 terminal (or approve unsandboxed execution for the login command).
-If the code wraps, widen the terminal. Only on explicit request, use
+If the code wraps, widen the terminal. Check `data.auth.redisplayModes` in
+`agent-bootstrap --sections auth` for the same destination. While
+`waiting_scan`, a stateless text QR supports only `--ascii`. A background
+chat image supports `ascii` and `browser`, and a browser-only login supports
+only `browser`. The boolean `supportsRedisplay` indicates whether any mode
+is available. Only on explicit request and when `browser` is listed, use
 `switchbot auth qr --show <sessionId> --browser` on the original private
 computer. Do not start a second login. `open_requested` means launch
 requested; `page_requested` is not approval.

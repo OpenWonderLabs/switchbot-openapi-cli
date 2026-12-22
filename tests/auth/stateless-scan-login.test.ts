@@ -39,10 +39,14 @@ import {
 import {
   activeStatelessOwner,
   claimLogin,
+  lockSession,
   publish,
   sessionDir,
   type Receipt,
 } from '../../src/auth/scan-lock.js';
+import * as locks from '../../src/auth/scan-lock.js';
+import { startBackgroundScan } from '../../src/auth/background-scan-login.js';
+import * as targets from '../../src/credentials/target.js';
 import { LoginError } from '../../src/auth/login-recovery.js';
 
 function readReceipt(dir: string): Receipt {
@@ -269,6 +273,164 @@ describe('stateless text QR login (in-process)', () => {
     const done = await controlStatelessScan(dir, readReceipt(dir), 'confirm', start.sessionId);
     expect(done.state).toBe('connected');
     expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).token).toBe('saved-token');
+  });
+
+  async function pendingLogin() {
+    const { sessionId } = await startStatelessTextScan('default');
+    const dir = sessionDir();
+    exchangeMocks.pollScanChallenge.mockResolvedValueOnce({ state: 'awaiting_confirmation', authCode: 'fixture' });
+    await controlStatelessScan(dir, readReceipt(dir), 'status', sessionId);
+    const receipt = readReceipt(dir);
+    return { dir, sessionId, receipt, confirm: () => controlStatelessScan(dir, receipt, 'confirm', sessionId) };
+  }
+
+  it.each(['waiting_scan', 'waiting_app'])('discards consent received in %s while a poll owns the lock', async state => {
+    const original = JSON.stringify({ token: 'original', secret: 'fixture' });
+    fs.writeFileSync(configFile, original);
+    const { sessionId } = await startStatelessTextScan('default');
+    const dir = sessionDir();
+    const control = (action: 'status' | 'confirm') => controlStatelessScan(dir, readReceipt(dir), action, sessionId);
+    if (state === 'waiting_app') {
+      exchangeMocks.pollScanChallenge.mockResolvedValueOnce({ state });
+      await control('status');
+    }
+    let approve!: () => void;
+    const gate = new Promise<void>(resolve => { approve = resolve; });
+    exchangeMocks.pollScanChallenge.mockImplementationOnce(async () => {
+      await gate;
+      return { state: 'awaiting_confirmation', authCode: 'fixture' };
+    });
+    const poll = control('status');
+    expect(readReceipt(dir).status.state).toBe(state);
+    const early = control('confirm').catch(error => error.message);
+    const immediate = await Promise.race([early, Promise.resolve().then(() => 'queued')]);
+    approve();
+    expect((await poll).state).toBe('awaiting_confirmation');
+    expect(await early).toMatch(/No sign-in is awaiting/);
+    expect(immediate).toMatch(/No sign-in is awaiting/);
+    expect(exchangeMocks.redeemScanChallenge).not.toHaveBeenCalled();
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(original);
+    expect((await control('confirm')).state).toBe('connected');
+    expect(exchangeMocks.redeemScanChallenge).toHaveBeenCalledTimes(1);
+  });
+
+  it('commits only once when another valid confirmation is queued', async () => {
+    const { confirm, dir } = await pendingLogin();
+    const save = vi.spyOn(targets, 'saveCredentialTarget');
+    const first = confirm();
+    const second = confirm();
+    expect((await first).state).toBe('connected');
+    await expect(second).rejects.toThrow(/No matching/);
+    expect(exchangeMocks.redeemScanChallenge).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(readReceipt(dir).status.state).toBe('connected');
+  });
+
+  it.each(['cancelled', 'expired', 'changed'])('rechecks %s after waiting for the session lock', async state => {
+    const { dir, confirm, receipt } = await pendingLogin();
+    const unlock = lockSession(dir, () => {}, true);
+    const result = confirm();
+    try {
+      if (state === 'cancelled') publish(dir, { status: { ...receipt.status, state } });
+      if (state === 'expired') vi.spyOn(Date, 'now').mockReturnValue(activeStatelessOwner()!.expiresAt);
+      if (state === 'changed') fs.writeFileSync(configFile, '{}');
+    } finally { unlock(); }
+    if (state === 'cancelled') await expect(result).rejects.toThrow(/No matching/);
+    else expect((await result).state).toBe(state);
+    expect(readReceipt(dir).status.state).toBe(state);
+    expect(exchangeMocks.redeemScanChallenge).not.toHaveBeenCalled();
+    expect(fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : '').toBe(state === 'changed' ? '{}' : '');
+  });
+
+  it.each(['exchange', 'verify', 'commit'])('expires during %s without committing', async stage => {
+    const { confirm, dir } = await pendingLogin();
+    const deadline = activeStatelessOwner()!.expiresAt;
+    const expire = () => { vi.spyOn(Date, 'now').mockReturnValue(deadline); };
+    if (stage === 'exchange') exchangeMocks.redeemScanChallenge.mockImplementationOnce(async () => {
+      expire();
+      return { token: 'dummy', secret: 'fixture' };
+    });
+    if (stage === 'verify') exchangeMocks.verifyCredentials.mockImplementationOnce(async () => {
+      expire();
+      return { ok: true };
+    });
+    if (stage === 'commit') {
+      const save = targets.saveCredentialTarget;
+      vi.spyOn(targets, 'saveCredentialTarget').mockImplementationOnce((target, credentials, begin) =>
+        save(target, credentials, () => { expire(); begin?.(); }));
+    }
+    expect((await confirm()).state).toBe('expired');
+    expect(readReceipt(dir).status.state).toBe('expired');
+    if (stage === 'exchange') expect(exchangeMocks.verifyCredentials).not.toHaveBeenCalled();
+    expect(fs.existsSync(configFile)).toBe(false);
+  });
+
+  it.each(['exchange', 'verify'])('preserves a changed target during %s', async stage => {
+    const { confirm } = await pendingLogin();
+    const changed = JSON.stringify({ token: 'other', secret: 'fixture' });
+    if (stage === 'exchange') exchangeMocks.redeemScanChallenge.mockImplementationOnce(async () => {
+      fs.writeFileSync(configFile, changed);
+      return { token: 'dummy', secret: 'fixture' };
+    });
+    else exchangeMocks.verifyCredentials.mockImplementationOnce(async () => {
+      fs.writeFileSync(configFile, changed);
+      return { ok: true };
+    });
+    expect((await confirm()).state).toBe('failed');
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(changed);
+    if (stage === 'exchange') expect(exchangeMocks.verifyCredentials).not.toHaveBeenCalled();
+  });
+
+  it('leaves a superseding cancellation intact when verification returns', async () => {
+    const { dir, confirm, receipt } = await pendingLogin();
+    exchangeMocks.verifyCredentials.mockImplementationOnce(async () => {
+      publish(dir, { status: { ...receipt.status, state: 'cancelled' } });
+      return { ok: true };
+    });
+    await expect(confirm()).rejects.toThrow(/No matching/);
+    expect(readReceipt(dir).status.state).toBe('cancelled');
+    expect(fs.existsSync(configFile)).toBe(false);
+  });
+
+  it('stops before saving when the session lock reports lost ownership', async () => {
+    const { confirm } = await pendingLogin();
+    const acquire = locks.lockSession;
+    let loseLock!: () => void;
+    vi.spyOn(locks, 'lockSession').mockImplementationOnce((dir, compromised, allowStateless) => {
+      loseLock = compromised;
+      return acquire(dir, compromised, allowStateless);
+    });
+    exchangeMocks.verifyCredentials.mockImplementationOnce(async () => {
+      loseLock();
+      return { ok: true };
+    });
+    await expect(confirm()).rejects.toThrow(/No matching/);
+    expect(fs.existsSync(configFile)).toBe(false);
+  });
+
+  it('times out without retaining a queued confirmation', async () => {
+    const { dir, confirm } = await pendingLogin();
+    const unlock = lockSession(dir, () => {}, true);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const queued = confirm();
+      clock.mockReturnValue(now + 1_501);
+      await expect(queued).rejects.toMatchObject({ recovery: { reason: 'AUTH_SESSION_ACTIVE' } });
+    } finally { unlock(); }
+    expect(readReceipt(dir).status.state).toBe('awaiting_confirmation');
+    expect(exchangeMocks.redeemScanChallenge).not.toHaveBeenCalled();
+    expect(fs.existsSync(configFile)).toBe(false);
+  });
+
+  it('reports expiry in place without issuing another challenge or returning the old QR', async () => {
+    const { sessionId } = await pendingLogin();
+    vi.spyOn(Date, 'now').mockReturnValue(activeStatelessOwner()!.expiresAt);
+    const result = await startBackgroundScan(vi.fn(), { mode: 'text', here: true });
+    expect(result).toMatchObject({ state: 'expired', sessionId });
+    expect(result?.qrText).toBeUndefined();
+    expect(exchangeMocks.createScanChallenge).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(configFile)).toBe(false);
   });
 
   it('enforces post-await expiry deadlines on slow challenge creation, slow poll, and slow redisplay', async () => {

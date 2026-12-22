@@ -416,10 +416,25 @@ function readLatestReceipt(dir: string): Receipt | undefined {
   }
 }
 
+function ownsConfirmation(dir: string, receipt: Receipt, record: StatelessSessionRecord): boolean {
+  const { status } = receipt;
+  const owner = activeStatelessOwner();
+  return !!receipt.stateless && !('owner' in status) && status.sessionId === record.sessionId &&
+    status.target === record.target && (record.target === 'config' || status.profile === record.profile) &&
+    status.replacing === record.replacing && Date.parse(status.expiresAt) === record.expiresAt &&
+    owner?.dir === dir && owner.sessionId === record.sessionId && owner.expiresAt === record.expiresAt &&
+    owner.target === record.target && owner.scopeKey === record.scopeKey && owner.scopeFile === record.scopeFile &&
+    owner.scopeCacheDir === record.scopeCacheDir && owner.scopeStateDir === record.scopeStateDir &&
+    owner.scopeRevision === record.scopeRevision && owner.fileHash === record.fileHash;
+}
+
+class ConfirmationExpired extends Error {}
+class ConfirmationLost extends Error {}
+
 export async function controlStatelessScan(
   dir: string,
   receipt: Receipt,
-  action: 'status' | 'confirm' | 'cancel' | 'show' | TextStyle,
+  action: 'status' | 'confirm' | 'cancel' | 'show' | TextStyle | { here: TextStyle },
   id?: string,
   includeTimings = false,
   offlineOnly = false,
@@ -427,13 +442,26 @@ export async function controlStatelessScan(
   if ('owner' in receipt.status) throw new Error(inactive);
   const initial = receipt.status as AgentScanStatus & { display?: 'text_sent' };
   if (id !== undefined && initial.sessionId !== id) throw new Error(inactive);
+  const here = typeof action === 'object';
+  let admittedTicket: string | undefined;
+  // A queued request must never inherit approval from a concurrent poll.
+  if (action === 'confirm') {
+    if (initial.state !== 'awaiting_confirmation') {
+      throw new Error('No sign-in is awaiting confirmation. Check the session status first.');
+    }
+    const ticket = id && readSessionRecord(dir, id);
+    if (!ticket || !ticket.authCode || dir !== sessionDir() || !ownsConfirmation(dir, receipt, ticket)) {
+      throw new Error(inactive);
+    }
+    admittedTicket = hashValue(ticket);
+  }
   const finish = <T extends AgentScanStatus & { display?: 'text_sent'; qrText?: string }>(value: T): T => {
     if (!includeTimings) delete value.timings;
     return value;
   };
 
   if (action === 'show') {
-    throw new Error('Cannot reopen this QR. Check auth qr --status.');
+    throw new Error('Cannot reopen this QR in a browser. For a live, unscanned code use auth qr --show <sessionId> --ascii.');
   }
 
   // Offline status (agent-bootstrap) and --dry-run status must never acquire
@@ -455,11 +483,12 @@ export async function controlStatelessScan(
     return finish(current);
   }
 
+  let compromised = false;
   let unlock: (() => void) | undefined;
   const deadline = Date.now() + 1_500;
   while (!unlock) {
     try {
-      unlock = lockSession(dir, () => {}, true);
+      unlock = lockSession(dir, () => { compromised = true; }, true);
     } catch (error) {
       if (!(error instanceof LoginError && error.recovery?.reason === 'AUTH_SESSION_ACTIVE')) throw error;
       if (Date.now() >= deadline) {
@@ -488,7 +517,7 @@ export async function controlStatelessScan(
     const lockedStatus = normalizeCommittedReceipt(latest);
     if (id !== undefined && lockedStatus.sessionId !== id) throw new Error(inactive);
     if (!running.has(lockedStatus.state)) {
-      if (action === 'status') return finish(lockedStatus);
+      if (action === 'status' || here) return finish(lockedStatus);
       throw new Error(inactive);
     }
     const sessionId = lockedStatus.sessionId;
@@ -497,7 +526,7 @@ export async function controlStatelessScan(
       const expired = { ...lockedStatus, state: 'expired' as const, display: undefined, message: 'The QR login expired. Start a new login.' };
       clearStatelessOwner(sessionId);
       publishStateless(dir, expired);
-      if (action === 'status') return finish(expired);
+      if (action === 'status' || here) return finish(expired);
       throw new Error(inactive);
     }
 
@@ -509,6 +538,9 @@ export async function controlStatelessScan(
     }
 
     if (action === 'confirm') {
+      if (compromised || hashValue(record) !== admittedTicket || !ownsConfirmation(dir, latest, record)) {
+        throw new Error(inactive);
+      }
       if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) {
         throw new Error('Remove SWITCHBOT_TOKEN and SWITCHBOT_SECRET before confirming; they override the selected destination.');
       }
@@ -538,28 +570,49 @@ export async function controlStatelessScan(
       const controller = new AbortController();
       let saved: { revision: string };
       let backend: string;
+      let phase: 'awaiting_confirmation' | 'connecting' = 'awaiting_confirmation';
+      const stillOwned = () => {
+        const current = readLatestReceipt(dir);
+        const ticket = readSessionRecord(dir, sessionId);
+        return !compromised && current?.status.state === phase && ownsConfirmation(dir, current, record) &&
+          ticket && hashValue(ticket) === admittedTicket;
+      };
+      const assertCurrent = () => {
+        if (!stillOwned()) throw new ConfirmationLost(inactive);
+        if (!isDisplayUnchanged(record)) throw new CredentialScopeChangedError();
+        if (Date.now() >= record.expiresAt) throw new ConfirmationExpired();
+      };
       try {
         const target = await assertTargetMatches(record);
-        if (Date.now() >= record.expiresAt) {
-          removeSessionRecord(dir, sessionId);
-          const expired = buildStatus(record, 'expired');
-          publishStateless(dir, expired);
-          return finish(expired);
-        }
+        assertCurrent();
         // Scrub the single-use authorization code from disk before exchanging it so
         // an interrupted confirm can never replay or leave authCode on disk.
         record.authCode = undefined;
         writeSessionRecord(dir, record);
+        admittedTicket = hashValue(record);
         publishStateless(dir, buildStatus(record, 'connecting'));
+        phase = 'connecting';
         const credentials = await timed(timings, 'exchange', () => redeemScanChallenge(authCode, controller.signal));
+        assertCurrent();
         const check = await timed(timings, 'credentialVerify', () => verifyCredentials(credentials));
+        assertCurrent();
         if (!check.ok) {
           throw new LoginError(`Credential verification failed: ${check.reason}`, check.recovery ?? serviceRecovery('verify'));
         }
         saved = await withRequestContext({ profile: record.profile }, () =>
-          timed(timings, 'credentialSave', () => saveCredentialTarget(target, credentials)));
+          timed(timings, 'credentialSave', () => saveCredentialTarget(target, credentials, assertCurrent)));
         backend = target.store?.name ?? 'file';
       } catch (error) {
+        // Never overwrite another owner's result, or relabel an actual commit.
+        if (!(error instanceof CredentialSyncError || error instanceof CredentialMutationUncertainError)) {
+          if (error instanceof ConfirmationLost || !stillOwned()) throw new Error(inactive);
+          if (error instanceof ConfirmationExpired) {
+            removeSessionRecord(dir, sessionId);
+            const expired = buildStatus(record, 'expired');
+            publishStateless(dir, expired);
+            return finish(expired);
+          }
+        }
         try { removeSessionRecord(dir, sessionId); } catch { /* Best-effort session cleanup. */ }
         const recovery = loginRecovery(error);
         if (error instanceof CredentialSyncError) {
@@ -600,9 +653,9 @@ export async function controlStatelessScan(
     }
 
     const current = await refreshStateless(dir, lockedStatus, record);
-    if (action === 'status') return finish(current);
+    if (action === 'status' || (here && current.state !== 'waiting_scan')) return finish(current);
 
-    if (current.state !== 'waiting_scan' || !record.qrContent || Date.now() >= record.expiresAt) {
+    if (current.state !== 'waiting_scan' || !record.qrContent) {
       throw new Error('Only a live, unscanned QR can be shown.');
     }
     if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) {
@@ -612,19 +665,23 @@ export async function controlStatelessScan(
       await assertTargetMatches(record);
     } catch {
       removeSessionRecord(dir, sessionId);
-      publishStateless(dir, buildStatus(record, 'changed'));
-      throw new Error('Only a live, unscanned QR can be shown.');
-    }
-    if (Date.now() >= record.expiresAt) {
-      removeSessionRecord(dir, sessionId);
-      publishStateless(dir, buildStatus(record, 'expired'));
+      const result = buildStatus(record, 'changed');
+      publishStateless(dir, result);
+      if (here) return finish(result);
       throw new Error('Only a live, unscanned QR can be shown.');
     }
     const qrText = renderQrText(
       QRCode.create(record.qrContent, { errorCorrectionLevel: 'L' }).modules,
       'chat',
-      action === 'compact',
+      (here ? action.here : action) === 'compact',
     );
+    if (Date.now() >= record.expiresAt) {
+      removeSessionRecord(dir, sessionId);
+      const result = buildStatus(record, 'expired');
+      publishStateless(dir, result);
+      if (here) return finish(result);
+      throw new Error('Only a live, unscanned QR can be shown.');
+    }
     return finish({ ...current, qrText });
   } finally {
     unlock();

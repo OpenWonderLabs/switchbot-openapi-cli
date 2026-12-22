@@ -66,7 +66,7 @@ export const agentLoginFlow = {
   },
   get redisplay() {
     if (agentQrMode() === 'text') return textFallback();
-    return `${textFallback()} Only on explicit request, use ${credentialCommand()} auth qr --show <sessionId> --browser on the original private machine.`;
+    return `${textFallback()} Only if auth.redisplayModes includes browser and the user explicitly requests it, use ${credentialCommand()} auth qr --show <sessionId> --browser on the original private machine.`;
   },
   endTurnAfterPresentation: true,
   get status() {
@@ -93,7 +93,7 @@ export function agentInstructions(action: string, presentation?: 'text' | 'image
     case 'present_qr': {
       if (!presentation) return `${textFallback()} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
       const instruction = presentation === 'image' ? 'Follow data.hint to show the image at data.file_path.'
-        : presentation === 'text' ? `Use data.qrText with decoded newlines. ${agentLoginFlow.textPresentation} ${agentLoginFlow.redisplay}`
+        : presentation === 'text' ? `Use data.qrText with decoded newlines. ${agentLoginFlow.textPresentation} ${textFallback()}`
         : agentLoginFlow.presentation;
       return `${instruction} Include expiresAt, destination (not the path) and whether saving replaces credentials. Ask the user to scan and report back. End this turn without polling. ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
     }

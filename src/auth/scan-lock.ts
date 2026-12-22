@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { readConfigForUpdate } from '../credentials/files.js';
-import { credentialDestination, destinationRevision } from '../credentials/scope.js';
+import { configCacheDir, credentialDestination, destinationRevision } from '../credentials/scope.js';
 import { LoginError } from './login-recovery.js';
 import type { AgentScanStatus, DisplayState } from './agent-scan-login.js';
 import type { LocalScanStatus } from './scan-session.js';
@@ -14,6 +14,7 @@ type PrivateStatus = { owner: LoginOwner; state: LocalScanStatus['state']; messa
 export interface Receipt {
   status: (AgentScanStatus & { display?: DisplayState }) | PrivateStatus;
   revision?: string;
+  browserOnly?: boolean;
   workerPid?: number;
   workerPidNs?: string;
   stateless?: boolean;
@@ -128,6 +129,14 @@ export function isStatelessOwnerTargetUnchanged(owner: Pick<StatelessOwner, 'tar
 export function sessionDir(): string {
   const scope = credentialDestination();
   return directoryFor(scope.key, scope.file);
+}
+
+/** Other selectors sharing the same physical lock, for summary reads only. */
+export function aliasSessionDirs(): string[] {
+  const scope = credentialDestination();
+  const keys = new Set([scope.stateDir, configCacheDir(scope.file)]);
+  keys.delete(scope.key);
+  return [...keys].map(key => directoryFor(key, scope.file));
 }
 
 function directoryFor(destination: string, file: string): string {

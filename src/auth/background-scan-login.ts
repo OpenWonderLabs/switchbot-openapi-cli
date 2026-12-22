@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
 import { LoginError, loginRecovery, type LoginRecovery } from './login-recovery.js';
 import { qrLoginHint } from './login-launcher.js';
-import { currentPidNamespace, isWorkerDead, sessionDir, lockSession, publish, storageError, stale, type Receipt } from './scan-lock.js';
+import { aliasSessionDirs, currentPidNamespace, isWorkerDead, sessionDir, lockSession, publish, storageError, stale, type Receipt } from './scan-lock.js';
 import { credentialDestination, readCredentialScope } from '../credentials/scope.js';
 import { canonicalPath, readConfigForUpdate } from '../credentials/files.js';
 import { startAgentScan, type DisplayState, type AgentScanLogin, type AgentScanStart, type AgentScanStatus } from './agent-scan-login.js';
@@ -113,6 +113,7 @@ async function serve(options: ScanLoginOptions & { replacing: boolean }, { outpu
       publish(dir, {
         status,
         revision,
+        browserOnly: browser,
         ...(running.has(status.state) && { workerPid: process.pid, ...(workerPidNs && { workerPidNs }) }),
       });
     };
@@ -280,16 +281,16 @@ export async function startBackgroundScan(
       if (!(error instanceof LoginError && error.recovery?.reason === 'AUTH_DISPLAY_UNAVAILABLE')) throw error;
     }
     if (status && 'owner' in status) throw new Error(status.message);
+    // Use the raw active receipt so an expiry first observed here is reported
+    // before a subsequent invocation can request a fresh challenge.
+    if (record?.stateless && !('owner' in record.status) &&
+        ['waiting_scan', 'waiting_app', 'awaiting_confirmation'].includes(record.status.state)) {
+      return controlStatelessScan(sessionDir(), record, { here: delivery.compact ? 'compact' : 'ascii' }, record.status.sessionId);
+    }
     if (status?.state === 'waiting_scan') {
       const replay = await controlBackgroundScan(delivery.compact ? 'compact' : 'ascii', status.sessionId);
       if ('qrText' in replay) return replay;
       throw new Error(inactive);
-    }
-    if (status?.state === 'waiting_app' && record?.stateless) {
-      // Stateless sessions have no background poller; refresh once so --here
-      // reports phone approval or cancellation instead of a stale waiting_app receipt.
-      const refreshed = await controlBackgroundScan('status', status.sessionId);
-      if ('sessionId' in refreshed && !('qrText' in refreshed)) return refreshed;
     }
     if (status && !['expired', 'cancelled', 'failed', 'changed'].includes(status.state)) return status;
   }
@@ -375,26 +376,43 @@ function readReceipt(dir: string): Receipt['status'] | undefined {
   return record ? normalizeReceiptStatus(record) : undefined;
 }
 
-// The public view is intentionally constructed from an allowlist. A second
-// MCP connection must never receive another client's login handle or image.
+// Never return the original handle, link or image across selectors/transports.
+function publicSummary(status: Receipt['status'] | Pick<AgentScanStatus, 'state'>) {
+  return {
+    state: status.state, owner: 'owner' in status ? status.owner : 'cli' as const,
+    message: 'Return to the original login with the same --profile or --config to continue.',
+  };
+}
+
+function aliasScanStatus() {
+  for (const dir of aliasSessionDirs()) {
+    try {
+      const record = readReceiptRecord(dir);
+      if (record && !record.stateless && running.has(record.status.state)) return publicSummary(record.status);
+    } catch { /* Ignore stale workers belonging to other selectors. */ }
+  }
+  const stateless = activeStatelessStatus();
+  if (stateless) return publicSummary(stateless);
+}
+
 export function externalScanStatus() {
   try {
     const status = readReceipt(sessionDir());
-    if (status && running.has(status.state)) {
-      return {
-        state: status.state, owner: 'owner' in status ? status.owner : 'cli' as const,
-        message: 'Return to the original login to continue.',
-      };
+    if (status && running.has(status.state)) return publicSummary(status);
+  } catch { /* A dead worker must not hide a live login at another selector. */ }
+  return aliasScanStatus();
+}
+
+export function redisplayModes(sessionId: string): string[] {
+  try {
+    const record = readReceiptRecord(sessionDir());
+    if (record && !('owner' in record.status) && record.status.sessionId === sessionId &&
+        record.status.state === 'waiting_scan' && Date.parse(record.status.expiresAt) > Date.now()) {
+      if (record.stateless) return ['ascii'];
+      return record.browserOnly ? ['browser'] : ['ascii', 'browser'];
     }
-  } catch {
-    // A dead or unreadable CLI worker receipt must not break MCP status checks.
-  }
-  const stateless = activeStatelessStatus();
-  if (!stateless) return;
-  return {
-    state: stateless.state, owner: 'cli' as const,
-    message: 'Return to the original login to continue.',
-  };
+  } catch { /* Discovery is read-only and must not revive stale sessions. */ }
+  return [];
 }
 
 function cleanupDeadWorkerArtifacts(dir: string, sessionId: string): void {
@@ -431,6 +449,10 @@ export async function controlBackgroundScan(action: 'status' | 'confirm' | 'canc
     }
   }
   const initialRecord = readReceiptRecord(dir);
+  if (action === 'status' && id === undefined && (!initialRecord || !running.has(initialRecord.status.state))) {
+    const external = aliasScanStatus();
+    if (external) return external;
+  }
   if (initialRecord?.stateless) {
     return controlStatelessScan(dir, initialRecord, action, id, includeTimings, offlineOnly);
   }

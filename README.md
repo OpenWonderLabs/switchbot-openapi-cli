@@ -280,7 +280,7 @@ switchbot auth login --agent --json [--output <new-file.png> | --browser] [--tim
 switchbot auth qr --no-wait --json [--output <new-file.png>]
 switchbot auth qr --show <sessionId> --ascii        # standard text for the same live chat QR
 switchbot auth qr --here [--ascii]
-switchbot auth qr --show <sessionId> --browser
+switchbot auth qr --show <sessionId> --browser      # only if auth.redisplayModes includes browser
 switchbot auth qr --status [sessionId]
 switchbot auth qr --confirm <sessionId>
 switchbot auth qr --cancel <sessionId>

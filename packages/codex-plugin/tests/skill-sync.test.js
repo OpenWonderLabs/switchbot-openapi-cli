@@ -74,6 +74,7 @@ test('all private sign-in guides use the same QR fallback and task recovery rule
     assert.match(section, /--show <sessionId> --browser/, file);
     assert.match(section, /auth qr --here/, file);
     assert.match(section, /action=show/, file);
+    assert.match(section, /redisplayModes.*browser.*stateless text QR supports only .*--ascii/i, file);
     assert.match(section, /awaiting_confirmation.*explicit.*saving/i, file);
     assert.match(section, /connected.*revalidate.*original.*policy/i, file);
     assert.match(section, /never replay/i, file);

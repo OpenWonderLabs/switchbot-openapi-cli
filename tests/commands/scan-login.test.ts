@@ -100,7 +100,7 @@ const boundaries = `
     };
   }
   const spawn = cp.spawn;
-  const native = ['interrupt-write', 'hold-write', 'keychain', 'partial-native', 'unreadable-native', 'write-denied'].includes(mode);
+  const native = ['service-down', 'interrupt-write', 'hold-write', 'keychain', 'partial-native', 'unreadable-native', 'write-denied'].includes(mode);
   const fixture = (code, options, env = {}) => {
     const child = spawn(process.execPath, ['-e', code], {
       stdio: options?.stdio, detached: options?.detached,
@@ -135,7 +135,8 @@ const boundaries = `
     if ((command === 'which' && ['security', 'secret-tool'].includes(args[0])) || (command === 'where' && args[0] === 'powershell.exe')) {
       return fixture(native ? 'process.stdout.write("fixture-helper")' : 'process.exit(1)', options);
     }
-    if (command === 'secret-tool' && args[0] === 'search') return fixture('', options);
+    if (command === 'secret-tool') writeFileSync(process.env.HOME + '/secret-tool-call', '1');
+    if (command === 'secret-tool' && args[0] === 'search') return fixture(mode === 'service-down' ? 'process.exit(2)' : '', options);
     if (command === 'security' || command === 'secret-tool' || encoded.includes('[Win32.CredApi]')) {
       let action, account, value;
       if (mode === 'partial-native') fs.appendFileSync(process.env.HOME + '/native-access', '1');
@@ -669,6 +670,10 @@ describe('trusted agent QR login', () => {
       const data = privateStart(start);
       expect(data.presentation.kind).toBe('inline_text');
       expect(start.out).not.toMatch(/file_path|\.png|qrMarkdown|verificationUrl/);
+      // The image worker survived the preview failure and can still reopen a viewer.
+      const summary = await cli(['agent-bootstrap', '--sections', 'auth']);
+      expect(JSON.parse(summary.out).data.auth.redisplayModes).toEqual(['ascii', 'browser']);
+      expect((await qr('--show', data.sessionId, '--ascii')).code).toBe(0);
       expectCompactQr(data.qrText, payload);
       expect((await qr('--cancel', data.sessionId)).code).toBe(0);
     }, 10_000);
@@ -1116,6 +1121,21 @@ describe('trusted agent QR login', () => {
       expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
     }, 12_000);
 
+    qrTest.each([
+      ['scanned', 'waiting_app'], ['', 'awaiting_confirmation'], ['cancelled', 'cancelled'],
+    ])('reports the first phone update directly in --here (%s -> %s)', async ([mode, state]) => {
+      const start = await cli(['auth', 'login', '--agent', '--format', 'markdown'], mode, 8_000, windowsTerminal);
+      const id = start.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+      const here = await cli(['auth', 'qr', '--here'], mode, 8_000, windowsTerminal);
+      expect(here.code).toBe(0);
+      expect(here.out).toContain(state + ':');
+      expect(here.out + here.err).not.toMatch(/[█▀▄]|https?:|sessionId|fixture-/);
+      expect(readFileSync(join(home, 'mock-server-polls'), 'utf8')).toBe('1');
+      expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
+      expect(existsSync(config)).toBe(false);
+      if (state !== 'cancelled') expect((await qr('--cancel', id)).code).toBe(0);
+    });
+
     qrTest.each(['cancelled', 'approved'] as const)(
       'refreshes stateless waiting_app in auth qr --here when phone %s instead of repeating stale waiting_app', async outcome => {
         const start = await cli(['auth', 'login', '--agent', '--format', 'markdown'], 'scanned', 8_000, windowsTerminal);
@@ -1320,6 +1340,8 @@ describe('trusted agent QR login', () => {
     expect(html).toContain('data:image/png;base64,iVBOR');
     expect(html).toContain('https://sp.oauth.switchbot.net/login');
     expect(JSON.parse((await qr('--status', data.sessionId)).out).data.display).toBe('page_requested');
+    const summary = await cli(['agent-bootstrap', '--sections', 'auth']);
+    expect(JSON.parse(summary.out).data.auth.redisplayModes).toEqual(['browser']);
     const hidden = await cli(['auth', 'qr', '--here'], 'no-scan', 8_000, localCodex);
     expect(hidden.code).toBe(1);
     expect(hidden.out + hidden.err).not.toMatch(/[█▀▄]|qrText|https?:|fixture-/);
@@ -1482,7 +1504,7 @@ describe('trusted agent QR login', () => {
     };
     const initial = await bootstrap();
     expect(initial.quickReference.auth).toContain('auth login --agent --json');
-    expect(initial.auth).toMatchObject({ supportsRedisplay: true, requiresSaveConsent: true });
+    expect(initial.auth).toMatchObject({ supportsRedisplay: false, redisplayModes: [], requiresSaveConsent: true });
     expect(initial.auth).toMatchObject({
       credentialState: 'missing', verification: 'not_checked', qrSessionState: 'idle',
       preferredMethod: 'qr', nextAction: 'start_private_qr', requiresPrivateChat: true,
@@ -2157,6 +2179,84 @@ describe('trusted agent QR login', () => {
     expect(JSON.stringify([failure, result])).not.toMatch(/fixture-|qrPng|verificationUrl/);
   }, 9000);
 
+  if (process.platform === 'linux') qrTest.each(['missing', 'service-down', 'keychain'])(
+    'distinguishes Linux helper discovery from service availability (%s)', async mode => {
+      const result = await cli(['--profile', 'work', 'agent-bootstrap', '--sections', 'credentialsBackend'], mode);
+      const backend = JSON.parse(result.out).data.credentialsBackend;
+      expect(backend).toMatchObject(mode === 'missing' ? { name: 'file', writable: true }
+        : { name: 'secret-service', writable: false, verification: 'not_checked' });
+      expect(existsSync(join(home, 'secret-tool-call'))).toBe(false);
+      const describe = await cli(['--profile', 'work', 'auth', 'keychain', 'describe', '--json'], mode);
+      expect(describe.code).toBe(0);
+      expect(describe.out).toContain(mode === 'keychain' ? 'secret-service' : 'file');
+      expect(existsSync(join(home, 'secret-tool-call'))).toBe(mode !== 'missing');
+      const run = (...args: string[]) => cli(['--profile', 'work', 'auth', 'qr', '--json', ...args], mode, 8_000, windowsTerminal);
+      const { sessionId } = privateStart(await run('--no-wait'));
+      expect(JSON.parse((await run('--status', sessionId)).out).data.state).toBe('awaiting_confirmation');
+      const saved = JSON.parse((await run('--confirm', sessionId)).out).data;
+      expect(saved).toMatchObject({ state: 'connected', backend: mode === 'keychain' ? 'secret-service' : 'file' });
+      expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(mode !== 'keychain');
+    }, 15_000);
+
+  qrTest.each(['profile', 'config'])('returns to the original %s for the same physical target', async kind => {
+    const profile = ['--profile', 'work'];
+    const file = ['--config', join(home, '.switchbot', 'profiles', 'work.json')];
+    const [origin, alias] = kind === 'profile' ? [profile, file] : [file, profile];
+    const start = privateStart(await cli([...origin, 'auth', 'qr', '--no-wait', '--json'], 'linked', 8_000, windowsTerminal));
+    const status = await qr(...alias, '--status');
+    expect(JSON.parse(status.out).data).toMatchObject({ state: 'waiting_scan', owner: 'cli', nextAction: 'return_to_owner' });
+    const summary = await cli([...alias, 'agent-bootstrap', '--sections', 'auth']);
+    expect(JSON.parse(summary.out).data.auth).toMatchObject({ qrSessionState: 'waiting_scan', nextAction: 'return_to_owner' });
+    expect(status.out + summary.out).not.toMatch(/sessionId|qrPng|qrText|verificationUrl|fixture-/);
+    expect((await qr(...alias, '--cancel', start.sessionId)).code).toBe(1);
+    expect(JSON.parse((await qr('--profile', 'other', '--status')).out).data.state).toBe('idle');
+    expect((await qr(...origin, '--cancel', start.sessionId)).code).toBe(0);
+    const next = await background('linked', ...alias);
+    expect(JSON.parse((await qr(...origin, '--status')).out).data.nextAction).toBe('return_to_owner');
+    expect((await qr(...alias, '--cancel', next.sessionId)).code).toBe(0);
+  }, 15_000);
+
+  qrTest.each(['cancelled', 'expired', 'connected'])('prefers active external login over local %s without an ID', async state => {
+    const owner = await localClient(['--agent-qr'], state === 'expired' ? 'expired' : 'linked');
+    const other = await localClient(['--agent-qr'], 'linked');
+    const first = await loginAction(owner, 'start');
+    const id = first.structuredContent!.sessionId as string;
+    if (state === 'cancelled') await loginAction(owner, 'cancel', id);
+    if (state === 'connected') {
+      await fetch(oauthCallback(first.structuredContent!.verificationUrl as string));
+      await loginAction(owner, 'confirm', id);
+    }
+    await vi.waitFor(async () => {
+      expect((await loginAction(owner, 'status', id)).structuredContent?.state).toBe(state);
+    }, { timeout: 4_000 });
+    const active = await background('linked');
+    for (const client of [owner, other]) {
+      const response = await loginAction(client, 'status');
+      expect(response.structuredContent).toMatchObject({ state: 'waiting_scan', owner: 'cli', nextAction: 'return_to_owner' });
+      expect(JSON.stringify(response)).not.toMatch(/sessionId|qrPng|qrText|verificationUrl|iVBOR/);
+    }
+    expect((await loginAction(owner, 'status', id)).structuredContent?.state).toBe(state);
+    expect((await qr('--cancel', active.sessionId)).code).toBe(0);
+  }, 15_000);
+
+  qrTest('advertises redisplay modes for the active CLI session', async () => {
+    const bootstrap = async () => JSON.parse((await cli(['agent-bootstrap', '--sections', 'auth,quickReference'])).out).data;
+    const text = privateStart(await cli(['auth', 'qr', '--no-wait', '--json'], 'linked', 8_000, windowsTerminal));
+    const summary = await bootstrap();
+    expect(summary.auth).toMatchObject({ supportsRedisplay: true, redisplayModes: ['ascii'] });
+    expect(summary.quickReference.auth.join(' ')).not.toContain('--show <sessionId> --browser');
+    const denied = await qr('--show', text.sessionId, '--browser');
+    expect(denied.code).toBe(1);
+    expect(denied.out).toContain('--ascii');
+    expect(JSON.parse((await qr('--show', text.sessionId, '--ascii')).out).data.qrText).toBe(text.qrText);
+    await qr('--cancel', text.sessionId);
+    const image = await background('linked');
+    expect((await bootstrap()).auth.redisplayModes).toEqual(['ascii', 'browser']);
+    expect((await qr('--show', image.sessionId, '--ascii')).code).toBe(0);
+    expect((await qr('--show', image.sessionId, '--browser')).code).toBe(0);
+    await qr('--cancel', image.sessionId);
+  }, 15_000);
+
   qrTest('replays an inline MCP QR only for its owner until approval', async () => {
     const client = await localClient(['--agent-qr'], 'linked');
     const first = await loginAction(client, 'start');
@@ -2166,7 +2266,15 @@ describe('trusted agent QR login', () => {
     });
     expect((await loginAction(client, 'show')).isError).toBe(true);
     expect((await loginAction(client, 'show', '12345678-1234-4123-8123-123456789abc')).isError).toBe(true);
+    expect(first.content.map(block => block.type)).toEqual(['image', 'text']);
+    for (const action of ['status', 'start'] as const) {
+      const waiting = await loginAction(client, action);
+      expect(waiting.structuredContent?.nextAction).toBe('wait_for_scan');
+      expect(waiting.content.map(block => block.type)).toEqual(['text']);
+    }
     const replay = await loginAction(client, 'show', id);
+    expect(replay.structuredContent?.nextAction).toBe('present_qr');
+    expect(replay.content.map(block => block.type)).toEqual(['image', 'text']);
     expect(replay.content[0]).toEqual(first.content[0]);
     expect(replay.structuredContent!.verificationUrl).toBe(first.structuredContent!.verificationUrl);
     expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');

@@ -125,7 +125,7 @@ describe('selectCredentialStore', () => {
       expect(store.describe()).toMatchObject({ tag: backend, writable: true });
       expect(spawnMock.mock.calls.map(([cmd, parameters]) => [cmd, parameters])).toEqual([
         [command, args],
-        ...(platform === 'linux' ? [['secret-tool', ['search', 'service', CREDENTIAL_SERVICE]]] : []),
+        ...(platform === 'linux' ? [['secret-tool', ['search', 'service', expect.stringMatching(/^switchbot-probe-[a-f0-9-]{36}$/)]]] : []),
       ]);
     });
 

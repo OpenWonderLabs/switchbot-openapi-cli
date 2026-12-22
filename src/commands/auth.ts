@@ -398,7 +398,7 @@ After the user signs in, check --status and ask before --confirm. Use the same d
       ? 'Save QR as a PNG file (for image-capable clients only — do NOT use in WSL/Windows/text terminals; use auth login --agent --format markdown instead)'
       : 'Save the QR to a new private PNG instead of returning image data; implies --no-wait')
     .option('--timings', 'Include local phase durations for a background QR session started with --timings (JSON)')
-    .option('--show <sessionId>', 'Show the same unscanned QR with --browser, or --ascii for a chat QR')
+    .option('--show <sessionId>', 'Show the same unscanned chat QR with --ascii. Use --browser only for a browser-capable background session')
     .option('--status [sessionId]', 'Check a background QR login without displaying the image or URL')
     .option('--confirm <sessionId>', 'Authorize saving after the user confirms their own sign-in')
     .option('--cancel <sessionId>', 'Cancel a pending background QR login')

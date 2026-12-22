@@ -434,9 +434,10 @@ function localMcpLogin(enabled: boolean | undefined, profile: ToolProfile, agent
       }
       const status = current?.status();
       if (action !== 'start') {
-        if (status) return status;
+        if (status && (sessionId !== undefined ||
+            ['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting'].includes(status.state))) return status;
         const external = agentQr && externalScanStatus();
-        return external || { state: 'idle', message: 'Start SwitchBot QR login first.' };
+        return external || status || { state: 'idle', message: 'Start SwitchBot QR login first.' };
       }
       if (status && !['connected', 'changed', 'expired', 'cancelled', 'failed'].includes(status.state)) return status;
       current = undefined;
@@ -602,7 +603,8 @@ Tool profile: ${profileName} (${allowedTools.size} tools loaded).${profileName !
         };
       }
       const recovery = 'recovery' in result ? result.recovery : undefined;
-      const next = 'owner' in result ? 'return_to_owner' : recovery?.action ?? nextAction[result.state];
+      const next = 'owner' in result ? 'return_to_owner'
+        : result.state === 'waiting_scan' ? 'wait_for_scan' : recovery?.action ?? nextAction[result.state];
       const guidance = localLogin.agentQr ? { nextAction: next } : {};
       return { content: [{ type: 'text', text: result.message }], structuredContent: { ...result, ...guidance } };
     } catch (error) {
