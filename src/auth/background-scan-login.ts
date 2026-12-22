@@ -12,7 +12,7 @@ import { canonicalPath, readConfigForUpdate } from '../credentials/files.js';
 import { startAgentScan, type DisplayState, type AgentScanLogin, type AgentScanStart, type AgentScanStatus } from './agent-scan-login.js';
 import type { LoginTimings } from './login-timings.js';
 import type { ScanLoginOptions } from './scan-session.js';
-import { controlStatelessScan, startStatelessTextScan } from './stateless-scan-login.js';
+import { activeStatelessStatus, controlStatelessScan, startStatelessTextScan } from './stateless-scan-login.js';
 import { getActiveProfile } from '../lib/request-context.js';
 
 // One short-lived worker per account. Grants, polling tokens and OAuth state stay
@@ -28,10 +28,39 @@ const replyTokenPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{
 const removeOptions = { force: true, maxRetries: 5, retryDelay: 50 } as const;
 
 function writePrivateAtomic(file: string, content: string) {
-  const tmp = path.join(path.dirname(file), randomUUID());
+  const tmp = path.join(path.dirname(file), `.tmp-${randomUUID()}`);
   try {
     fs.writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 });
     fs.renameSync(tmp, file);
+  } catch (error) {
+    fs.rmSync(tmp, removeOptions);
+    throw error;
+  }
+}
+
+/** Atomically publish a control request so fs.watch never reads a half-written file. */
+function publishControlRequest(request: string, token: string, allowExisting: boolean) {
+  const tmp = path.join(path.dirname(request), `.req-${randomUUID()}`);
+  try {
+    fs.writeFileSync(tmp, token, { flag: 'wx', mode: 0o600 });
+    if (allowExisting) {
+      fs.renameSync(tmp, request);
+      return;
+    }
+    try {
+      fs.linkSync(tmp, request);
+      fs.rmSync(tmp, removeOptions);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') throw error;
+      // Fallback for filesystems without hard links.
+      if (fs.existsSync(request)) {
+        const exists = new Error('EEXIST') as NodeJS.ErrnoException;
+        exists.code = 'EEXIST';
+        throw exists;
+      }
+      fs.renameSync(tmp, request);
+    }
   } catch (error) {
     fs.rmSync(tmp, removeOptions);
     throw error;
@@ -241,7 +270,13 @@ export async function startBackgroundScan(
   // Only an explicit in-place display request can reuse an existing login.
   // Pin its ID before redisplay so a concurrent replacement cannot leak through.
   if (delivery.here) {
-    const status = readReceipt(sessionDir());
+    let status: Receipt['status'] | undefined;
+    try {
+      status = readReceipt(sessionDir());
+    } catch (error) {
+      // A dead background worker must not block --here from starting a fresh text QR.
+      if (!(error instanceof LoginError && error.recovery?.reason === 'AUTH_DISPLAY_UNAVAILABLE')) throw error;
+    }
     if (status && 'owner' in status) throw new Error(status.message);
     if (status?.state === 'waiting_scan') {
       const replay = await controlBackgroundScan(delivery.compact ? 'compact' : 'ascii', status.sessionId);
@@ -293,7 +328,7 @@ function readReceiptRecord(dir: string): Receipt | undefined {
     record = JSON.parse(fs.readFileSync(path.join(dir, 'status.json'), 'utf8'));
     if (!record.status || (!('owner' in record.status) && !record.status.sessionId)) throw new Error();
     if (running.has(record.status.state) && !record.stateless) {
-      if (isWorkerDead(record)) {
+      if (isWorkerDead(record, dir)) {
         throw new LoginError(
           `The QR session process ended unexpectedly before sign-in finished. Check the account before trying again, or ${qrLoginHint('terminal')}`,
           { reason: 'AUTH_DISPLAY_UNAVAILABLE', action: 'use_private_terminal' },
@@ -335,12 +370,35 @@ function readReceipt(dir: string): Receipt['status'] | undefined {
 // The public view is intentionally constructed from an allowlist. A second
 // MCP connection must never receive another client's login handle or image.
 export function externalScanStatus() {
-  const status = readReceipt(sessionDir());
-  if (!status || !running.has(status.state)) return;
+  try {
+    const status = readReceipt(sessionDir());
+    if (status && running.has(status.state)) {
+      return {
+        state: status.state, owner: 'owner' in status ? status.owner : 'cli' as const,
+        message: 'Return to the original login to continue.',
+      };
+    }
+  } catch {
+    // A dead or unreadable CLI worker receipt must not break MCP status checks.
+  }
+  const stateless = activeStatelessStatus();
+  if (!stateless) return;
   return {
-    state: status.state, owner: 'owner' in status ? status.owner : 'cli' as const,
+    state: stateless.state, owner: 'cli' as const,
     message: 'Return to the original login to continue.',
   };
+}
+
+function cleanupDeadWorkerArtifacts(dir: string, sessionId: string): void {
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry.startsWith(`${sessionId}.`) || /^[a-f0-9-]{36}\.png$/i.test(entry)) {
+        fs.rmSync(path.join(dir, entry), removeOptions);
+      }
+    }
+  } catch {
+    // Best-effort cleanup of orphaned private preview/control files.
+  }
 }
 
 export async function controlBackgroundScan(action: 'status' | 'confirm' | 'cancel' | 'show' | TextStyle, id?: string, includeTimings = false, offlineOnly = false) {
@@ -348,9 +406,10 @@ export async function controlBackgroundScan(action: 'status' | 'confirm' | 'canc
   if (action === 'cancel' && id) {
     try {
       const raw = JSON.parse(fs.readFileSync(path.join(dir, 'status.json'), 'utf8')) as Receipt;
-      if (raw?.status && !('owner' in raw.status) && raw.status.sessionId === id && isWorkerDead(raw)) {
+      if (raw?.status && !('owner' in raw.status) && raw.status.sessionId === id && isWorkerDead(raw, dir)) {
         const unlock = lockSession(dir, () => {}, true);
         try {
+          cleanupDeadWorkerArtifacts(dir, id);
           const cancelled = { ...raw.status, state: 'cancelled' as const, display: undefined, message: 'SwitchBot login was cancelled.' };
           publish(dir, { status: cancelled });
           if (!includeTimings) delete cancelled.timings;
@@ -395,7 +454,7 @@ export async function controlBackgroundScan(action: 'status' | 'confirm' | 'canc
   const replyPath = text ? path.join(dir, `${id}.${randomUUID()}.reply`) : undefined;
   const token = replyPath ? path.basename(replyPath).slice(id.length + 1, -'.reply'.length) : '';
   try {
-    fs.writeFileSync(request, token, { flag: 'wx', mode: 0o600 });
+    publishControlRequest(request, token, !text);
   } catch (error) {
     if (text || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(storageError);
   }

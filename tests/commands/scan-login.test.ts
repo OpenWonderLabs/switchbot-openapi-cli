@@ -58,6 +58,18 @@ const boundaries = `
       return rename(from, to);
     };
   }
+  if (mode === 'status-ebusy-once' || mode === 'status-ebusy-always') {
+    const rename = fs.renameSync;
+    let remaining = mode === 'status-ebusy-once' ? 1 : Number.POSITIVE_INFINITY;
+    fs.renameSync = (from, to) => {
+      if (String(to).endsWith('status.json') && fs.existsSync(process.env.HOME + '/config.json') && remaining > 0) {
+        remaining--;
+        const err = Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        throw err;
+      }
+      return rename(from, to);
+    };
+  }
   let polls = 0;
   let callbackUrl;
   // Do not claim the registered callback port in the developer's environment.
@@ -983,6 +995,101 @@ describe('trusted agent QR login', () => {
       expectChatQr(recovered.out.match(/^```text\n([^`]+)\n```$/m)![1]);
       const newId = recovered.out.match(/sessionId=([a-f0-9-]{36})/)![1];
       expect((await qr('--cancel', newId)).code).toBe(0);
+
+      // auth qr --here also recovers cleanly after a killed worker instead of throwing.
+      const png3 = join(home, 'worker-killed-3.png');
+      await background('linked', '--output', png3);
+      const live3 = fixtureProcesses();
+      expect(live3.length).toBeGreaterThan(0);
+      for (const pid of live3) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* Already exited. */ }
+      }
+      await vi.waitFor(() => {
+        for (const pid of live3) {
+          expect(() => process.kill(pid, 0)).toThrow();
+        }
+      }, { timeout: 2_000 });
+      const hereRecovered = await cli(['auth', 'qr', '--here'], 'linked', 8_000, windowsTerminal);
+      expectChatQr(directQr(hereRecovered));
+      const hereId = JSON.parse((await qr('--status')).out).data.sessionId;
+      expect((await qr('--cancel', hereId)).code).toBe(0);
+    }, 20_000);
+
+    qrTest('serializes stateless text QR across --config and --profile spellings and retires when credentials change', async () => {
+      const defaultFile = join(home, '.switchbot', 'config.json');
+      const start = await cli(['--config', defaultFile, 'auth', 'login', '--agent', '--format', 'markdown'], 'linked', 8_000, windowsTerminal);
+      expect(start.code).toBe(0);
+      const id = start.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+
+      // A colliding --profile default start must be rejected instead of silently retiring the active --config session.
+      const conflict = await cli(['--profile', 'default', 'auth', 'login', '--agent', '--format', 'markdown'], 'linked', 8_000, windowsTerminal);
+      expect(conflict.code).toBe(1);
+      expect(conflict.out + conflict.err).toMatch(/already active/i);
+      expect(JSON.parse((await cli(['--config', defaultFile, 'auth', 'qr', '--status', id, '--json'])).out).data.state).toBe('waiting_scan');
+
+      // Modifying the shared credential file externally retires the stateless session for both stateless and worker logins.
+      mkdirSync(join(home, '.switchbot'), { recursive: true });
+      writeFileSync(defaultFile, JSON.stringify({ token: 'external-token', secret: 'external-secret' }));
+      const png = join(home, 'after-external-change.png');
+      const next = await cli(['--profile', 'default', 'auth', 'login', '--agent', '--json', '--output', png], 'linked', 8_000, localCodex);
+      expect(next.code).toBe(0);
+      const nextId = JSON.parse(next.out).data.sessionId;
+      expect((await cli(['--profile', 'default', 'auth', 'qr', '--cancel', nextId, '--json'])).code).toBe(0);
+    }, 15_000);
+
+    qrTest.each(['status-ebusy-once', 'status-ebusy-always'] as const)(
+      'preserves connected outcome when status.json rename fails after saving credentials (%s)', async faultMode => {
+        const start = await cli(['auth', 'login', '--agent', '--format', 'markdown'], 'scanned', 8_000, windowsTerminal);
+        expect(start.code).toBe(0);
+        const id = start.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+        await waitForState(id, 'awaiting_confirmation');
+
+        const done = await cli(['auth', 'qr', '--confirm', id, '--json'], faultMode, 8_000, windowsTerminal);
+        expect(done.code).toBe(0);
+        expect(JSON.parse(done.out).data).toMatchObject({ state: 'connected', target: 'config', backend: 'file' });
+        expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+
+        const status = JSON.parse((await qr('--status')).out).data;
+        expect(status.state).not.toBe('failed');
+        if (faultMode === 'status-ebusy-once') expect(status.state).toBe('connected');
+      }, 15_000);
+
+    qrTest('keeps offline/dry-run status read-only and prevents concurrent --status from overwriting connected', async () => {
+      // 1. Offline/dry-run status must never delete .session or mutate status.json.
+      const start = await cli(['auth', 'login', '--agent', '--format', 'markdown'], 'linked', 8_000, windowsTerminal);
+      expect(start.code).toBe(0);
+      const id = start.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+      const sessionsRoot = join(home, '.switchbot', 'qr-sessions');
+      const findSessionFiles = () => readdirSync(sessionsRoot)
+        .filter(e => !e.endsWith('.lock'))
+        .flatMap(d => readdirSync(join(sessionsRoot, d)).filter(f => f.endsWith('.session')));
+      expect(findSessionFiles()).toEqual([`${id}.session`]);
+
+      writeFileSync(config, JSON.stringify({ token: 'temp', secret: 'temp' }));
+      const dryBootstrap = await cli(['--dry-run', 'agent-bootstrap', '--sections', 'identity'], 'no-scan', 8_000, windowsTerminal);
+      expect(dryBootstrap.code).toBe(0);
+      expect(findSessionFiles()).toEqual([`${id}.session`]);
+      const offlineBootstrap = await cli(['agent-bootstrap', '--sections', 'auth'], 'no-scan', 8_000, windowsTerminal);
+      expect(offlineBootstrap.code).toBe(0);
+      expect(JSON.parse(offlineBootstrap.out).data.auth.qrSessionState).toBe('changed');
+      expect(findSessionFiles()).toEqual([`${id}.session`]);
+      rmSync(config, { force: true });
+      expect((await qr('--cancel', id)).code).toBe(0);
+
+      // 2. Concurrent --status and --confirm must never overwrite connected with expired.
+      const start2 = await cli(['auth', 'login', '--agent', '--format', 'markdown'], 'scanned', 8_000, windowsTerminal);
+      expect(start2.code).toBe(0);
+      const id2 = start2.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+      await waitForState(id2, 'awaiting_confirmation');
+      const [statusRes, confirmRes] = await Promise.all([
+        qr('--status', id2),
+        qr('--confirm', id2),
+      ]);
+      expect(confirmRes.code).toBe(0);
+      expect(JSON.parse(confirmRes.out).data.state).toBe('connected');
+      expect(statusRes.code).toBe(0);
+      expect(['awaiting_confirmation', 'connecting', 'connected']).toContain(JSON.parse(statusRes.out).data.state);
+      expect(JSON.parse((await qr('--status', id2)).out).data.state).toBe('connected');
     }, 15_000);
   });
 
@@ -1100,7 +1207,7 @@ describe('trusted agent QR login', () => {
     expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('old');
   });
   qrTest('keeps Codex JSON sign-in scannable without browser access and waits for explicit save consent', async () => {
-    const data = localPreview(await cli(['auth', 'login', '--agent', '--json'], 'no-loopback', 8_000, localCodex));
+    const data = localPreview(await cli(['auth', 'login', '--agent', '--json'], 'no-loopback', 8_000, codexPngTerminal));
     const approval = await waitForState(data.sessionId, 'awaiting_confirmation');
     expect(approval.nextAction).toBe('request_save_consent');
     expect(existsSync(config)).toBe(false);
@@ -1204,7 +1311,7 @@ describe('trusted agent QR login', () => {
 
   qrTest('starts agent login silently and returns a private PNG before approval', async () => {
     const png = join(home, 'agent.png');
-    const start = await cli(['auth', 'login', '--agent', '--json', '--output', png], 'linked', 8_000, localCodex);
+    const start = await cli(['auth', 'login', '--agent', '--json', '--output', png], 'linked', 8_000, codexPngTerminal);
     expect(start.code).toBe(0);
     expect(start.err).toBe('');
     const { data } = JSON.parse(start.out);
@@ -1400,6 +1507,19 @@ describe('trusted agent QR login', () => {
     expect((await qr('--confirm', sessionId)).code).toBe(1);
     expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('rotated');
   }, 10_000);
+
+  qrTest('revokes an MCP agent QR session when credentials change externally', async () => {
+    const client = await localClient(['--agent-qr'], 'linked');
+    const started = await loginAction(client, 'start');
+    const id = started.structuredContent!.sessionId as string;
+    expect(started.structuredContent).toMatchObject({ state: 'waiting_scan' });
+
+    writeFileSync(config, JSON.stringify({ token: 'replaced', secret: 'secret' }));
+    await vi.waitFor(async () => {
+      expect((await loginAction(client, 'status', id)).structuredContent).toMatchObject({ state: 'changed' });
+    }, { timeout: 2_500 });
+    expect((await loginAction(client, 'show', id)).isError).toBe(true);
+  }, 12_000);
 
   qrTest('rejects unavailable redisplay without cancelling', async () => {
     // Keep the challenge unscanned across both commands, independent of CLI startup time.

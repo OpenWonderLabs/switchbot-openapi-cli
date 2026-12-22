@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
-import { credentialDestination } from '../credentials/scope.js';
+import { readConfigForUpdate } from '../credentials/files.js';
+import { credentialDestination, destinationRevision } from '../credentials/scope.js';
 import { LoginError } from './login-recovery.js';
 import type { AgentScanStatus, DisplayState } from './agent-scan-login.js';
 import type { LocalScanStatus } from './scan-session.js';
@@ -17,6 +18,13 @@ export interface Receipt {
   workerPidNs?: string;
   stateless?: boolean;
 }
+
+export const storageError = 'Cannot access private QR session data. Check your home directory permissions.';
+export const stale = 30_000;
+export const lockHeartbeatMs = 1_500;
+export const crossNsStaleMs = 4_000;
+const storageUnavailable = () => new LoginError(storageError, { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' });
+const activeStates = new Set(['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting']);
 
 export function currentPidNamespace(): string | undefined {
   if (process.platform !== 'linux') return undefined;
@@ -32,23 +40,40 @@ export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
+  } catch (error) {
+    // Only ESRCH proves the process exited. EPERM (or any other errno) means
+    // we cannot prove death, so preserve the lock rather than stealing it.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+function isCrossNamespaceLockStale(lockDir?: string, now = Date.now()): boolean {
+  if (!lockDir) return false;
+  try {
+    const stat = fs.lstatSync(`${lockDir}.lock`, { throwIfNoEntry: false });
+    if (!stat || !stat.isDirectory()) return true;
+    return now - stat.mtimeMs > crossNsStaleMs;
   } catch {
     return false;
   }
 }
 
-export function isWorkerDead(record: Receipt): boolean {
+export function isWorkerDead(record: Receipt, lockDir?: string, now = Date.now()): boolean {
   if (record.stateless || !activeStates.has(record.status.state) || record.workerPid === undefined) return false;
   const currentNs = currentPidNamespace();
-  if (record.workerPidNs && currentNs && record.workerPidNs !== currentNs) return true;
+  if (record.workerPidNs && currentNs && record.workerPidNs !== currentNs) {
+    // Another PID namespace (e.g. host terminal vs bwrap sandbox): never kill a
+    // live lock holder; only treat it as dead after missed lock heartbeats.
+    return isCrossNamespaceLockStale(lockDir, now);
+  }
   return !isProcessAlive(record.workerPid);
 }
 
-function hasDeadRecordedWorker(dirs: string[]): boolean {
-  for (const dir of dirs) {
+function hasDeadRecordedWorker(statusDirs: string[], lockDir: string): boolean {
+  for (const dir of statusDirs) {
     try {
       const record = JSON.parse(fs.readFileSync(path.join(dir, 'status.json'), 'utf8')) as Receipt;
-      if (record?.status && isWorkerDead(record)) return true;
+      if (record?.status && isWorkerDead(record, lockDir)) return true;
     } catch {
       // Missing or unreadable receipt cannot prove the lock holder is dead.
     }
@@ -56,16 +81,49 @@ function hasDeadRecordedWorker(dirs: string[]): boolean {
   return false;
 }
 
+function removeStaleLockDir(lockDir: string): void {
+  const lockPath = `${lockDir}.lock`;
+  const stat = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+  if (stat?.isDirectory()) fs.rmSync(lockPath, { recursive: true, force: true });
+}
+
 export interface StatelessOwner {
   dir: string;
   sessionId: string;
   expiresAt: number;
+  target?: 'config' | 'profile';
+  scopeKey?: string;
+  scopeCacheDir?: string;
+  scopeStateDir?: string;
+  scopeFile?: string;
+  scopeRevision?: string;
+  fileHash?: string;
 }
 
-export const storageError = 'Cannot access private QR session data. Check your home directory permissions.';
-export const stale = 30_000;
-const storageUnavailable = () => new LoginError(storageError, { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' });
-const activeStates = new Set(['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting']);
+export function hashFileSnapshot(file: string): string {
+  const exists = !!fs.lstatSync(file, { throwIfNoEntry: false });
+  const content = readConfigForUpdate(file);
+  return createHash('sha256').update(JSON.stringify([exists, content])).digest('hex');
+}
+
+export function isStatelessOwnerTargetUnchanged(owner: Pick<StatelessOwner, 'target' | 'scopeKey' | 'scopeCacheDir' | 'scopeStateDir' | 'scopeFile' | 'scopeRevision' | 'fileHash'>): boolean {
+  if (!owner.scopeCacheDir || !owner.scopeStateDir || !owner.scopeFile || owner.scopeRevision === undefined) return true;
+  try {
+    const revision = destinationRevision({
+      key: owner.scopeKey ?? owner.scopeCacheDir,
+      cacheDir: owner.scopeCacheDir,
+      stateDir: owner.scopeStateDir,
+      file: owner.scopeFile,
+      sourceFile: owner.scopeFile,
+      explicit: owner.target === 'config',
+    });
+    if (revision !== owner.scopeRevision) return false;
+    if (owner.fileHash !== undefined && hashFileSnapshot(owner.scopeFile) !== owner.fileHash) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function sessionDir(): string {
   const scope = credentialDestination();
@@ -77,29 +135,48 @@ function directoryFor(destination: string, file: string): string {
   return path.join(os.homedir(), '.switchbot', 'qr-sessions', key);
 }
 
+const retryableFsCodes = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  Atomics.wait(sleepBuffer, 0, 0, ms);
+}
+
 export function publish(dir: string, record: Receipt) {
   const tmp = path.join(dir, randomUUID());
+  const target = path.join(dir, 'status.json');
   try {
     fs.writeFileSync(tmp, JSON.stringify(record), { flag: 'wx', mode: 0o600 });
-    fs.renameSync(tmp, path.join(dir, 'status.json'));
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, target);
+        return;
+      } catch (error) {
+        if (attempt < 4 && retryableFsCodes.has((error as NodeJS.ErrnoException).code ?? '')) {
+          sleepSync(25 * (attempt + 1));
+          continue;
+        }
+        throw error;
+      }
+    }
   } catch {
     fs.rmSync(tmp, { force: true });
     throw storageUnavailable();
   }
 }
 
-function ownerFileFor(dir: string): string {
+function ownerFile(): string {
   const scope = credentialDestination();
   const shared = directoryFor(scope.stateDir, scope.file);
   return path.join(shared, 'stateless-owner.json');
 }
 
-export function recordStatelessOwner(dir: string, sessionId: string, expiresAt: number): void {
-  const file = ownerFileFor(dir);
+export function recordStatelessOwner(owner: StatelessOwner): void {
+  const file = ownerFile();
   const tmp = path.join(path.dirname(file), randomUUID());
   try {
     fs.mkdirSync(path.dirname(file), { mode: 0o700, recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify({ dir, sessionId, expiresAt }), { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(owner), { flag: 'wx', mode: 0o600 });
     fs.renameSync(tmp, file);
   } catch {
     fs.rmSync(tmp, { force: true });
@@ -107,9 +184,11 @@ export function recordStatelessOwner(dir: string, sessionId: string, expiresAt: 
   }
 }
 
-export function activeStatelessOwner(dir: string): StatelessOwner | undefined {
-  const file = ownerFileFor(dir);
+export function activeStatelessOwner(): StatelessOwner | undefined {
+  const file = ownerFile();
   try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077))) return undefined;
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<StatelessOwner>;
     if (typeof parsed?.dir === 'string' && typeof parsed.sessionId === 'string' && typeof parsed.expiresAt === 'number') {
       return parsed as StatelessOwner;
@@ -119,10 +198,10 @@ export function activeStatelessOwner(dir: string): StatelessOwner | undefined {
   }
 }
 
-export function clearStatelessOwner(dir: string, sessionId?: string): void {
-  const file = ownerFileFor(dir);
+export function clearStatelessOwner(sessionId?: string): void {
+  const file = ownerFile();
   if (sessionId) {
-    const current = activeStatelessOwner(dir);
+    const current = activeStatelessOwner();
     if (current && current.sessionId !== sessionId) return;
   }
   fs.rmSync(file, { force: true });
@@ -139,14 +218,15 @@ export function lockSession(dir: string, compromised: () => void, allowStateless
   const release = lockDirectory(shared, compromised, statusDirs);
   try {
     if (!allowStateless) {
-      const owner = activeStatelessOwner(dir);
+      const owner = activeStatelessOwner();
       if (owner) {
         const sessionFile = path.join(owner.dir, `${owner.sessionId}.session`);
-        if (Date.now() < owner.expiresAt && fs.existsSync(sessionFile)) {
+        if (Date.now() < owner.expiresAt && fs.existsSync(sessionFile) && isStatelessOwnerTargetUnchanged(owner)) {
           throw new LoginError('A QR login is already active for this destination. Check auth qr --status and return to the original login.',
             { reason: 'AUTH_SESSION_ACTIVE', action: 'check_session' });
         }
-        clearStatelessOwner(dir, owner.sessionId);
+        fs.rmSync(sessionFile, { force: true });
+        clearStatelessOwner(owner.sessionId);
       }
     }
     if (shared === dir) return release;
@@ -163,12 +243,13 @@ function lockDirectory(dir: string, compromised: () => void, statusDirs: string[
     fs.mkdirSync(dir, { mode: 0o700, recursive: true });
     const stat = fs.lstatSync(dir);
     if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077))) throw new Error();
+    const lockOptions = { stale, update: lockHeartbeatMs, onCompromised: compromised };
     try {
-      return lockfile.lockSync(dir, { stale, onCompromised: compromised });
+      return lockfile.lockSync(dir, lockOptions);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ELOCKED' && hasDeadRecordedWorker(statusDirs)) {
-        fs.rmSync(`${dir}.lock`, { recursive: true, force: true });
-        return lockfile.lockSync(dir, { stale, onCompromised: compromised });
+      if ((error as NodeJS.ErrnoException).code === 'ELOCKED' && hasDeadRecordedWorker(statusDirs, dir)) {
+        removeStaleLockDir(dir);
+        return lockfile.lockSync(dir, lockOptions);
       }
       throw error;
     }

@@ -30,8 +30,9 @@ export function detectedAgent(): DetectedAgent | undefined {
  * unless the local client advertises graphics or a desktop display. */
 export function preferTextQr(): boolean {
   const env = process.env;
-  if (env.SWITCHBOT_QR_MODE === 'text') return true;
-  if (env.SWITCHBOT_QR_MODE === 'image' || hasKittyGraphics()) return false;
+  const mode = env.SWITCHBOT_QR_MODE?.trim().toLowerCase();
+  if (mode === 'text') return true;
+  if (mode === 'image' || hasKittyGraphics()) return false;
   if (process.platform === 'win32') return true;
   return !env.TERM || env.TERM === 'dumb' || !(env.DISPLAY || env.WAYLAND_DISPLAY) ||
     !!(env.WT_SESSION || env.WSL_DISTRO_NAME || env.WSL_INTEROP ||

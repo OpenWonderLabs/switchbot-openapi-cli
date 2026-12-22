@@ -22,5 +22,5 @@ afterAll(() => {
     if (original[name] === undefined) delete process.env[name];
     else process.env[name] = original[name];
   }
-  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });

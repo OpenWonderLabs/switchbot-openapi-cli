@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import QRCode from 'qrcode';
 import { tryLoadConfig } from '../config.js';
 import { CredentialMutationUncertainError, CredentialSyncError } from '../credentials/change.js';
 import { readConfigForUpdate } from '../credentials/files.js';
 import type { CredentialFields } from '../credentials/keychain.js';
-import { CredentialScopeChangedError, credentialDestination, readCredentialScope } from '../credentials/scope.js';
+import { CredentialScopeChangedError, readCredentialScope } from '../credentials/scope.js';
 import { captureCredentialTarget, saveCredentialTarget, type CredentialTarget } from '../credentials/target.js';
 import { withRequestContext } from '../lib/request-context.js';
 import { isDryRun } from '../utils/flags.js';
@@ -15,7 +16,7 @@ import { LoginError, loginRecovery, serviceRecovery, type LoginRecovery } from '
 import { timed, type LoginTimings } from './login-timings.js';
 import { detectedAgent, renderQrText, useCompactQr } from './qr-text.js';
 import { createScanChallenge, pollScanChallenge, redeemScanChallenge } from './scan-exchange.js';
-import { activeStatelessOwner, clearStatelessOwner, lockSession, publish, recordStatelessOwner, sessionDir, storageError, type Receipt } from './scan-lock.js';
+import { activeStatelessOwner, clearStatelessOwner, isStatelessOwnerTargetUnchanged, lockSession, publish, recordStatelessOwner, sessionDir, storageError, type Receipt } from './scan-lock.js';
 import { verifyCredentials } from './verify.js';
 
 type TextStyle = 'ascii' | 'compact';
@@ -37,10 +38,11 @@ interface StatelessSessionRecord {
   replacing: boolean;
   credentialNotice?: string;
   scopeKey: string;
+  scopeCacheDir: string;
+  scopeStateDir: string;
   scopeFile: string;
   scopeRevision: string;
   storeName?: string;
-  fileExists?: boolean;
   fileHash?: string;
   fieldsHash: string;
   timings?: LoginTimings;
@@ -58,12 +60,6 @@ function hashFields(fields: CredentialFields): string {
 function fileSnapshotHash(target: CredentialTarget): string | undefined {
   if (!target.file) return undefined;
   return hashValue([!!target.fileExists, target.file]);
-}
-
-function currentFileSnapshotHash(file: string): string {
-  const exists = !!fs.lstatSync(file, { throwIfNoEntry: false });
-  const content = readConfigForUpdate(file);
-  return hashValue([exists, content]);
 }
 
 function sessionFilePath(dir: string, sessionId: string): string {
@@ -86,9 +82,15 @@ function readSessionRecord(dir: string, sessionId: string): StatelessSessionReco
   const file = sessionFilePath(dir, sessionId);
   try {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile()) return undefined;
+    if (!stat?.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077))) return undefined;
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<StatelessSessionRecord>;
-    if (!parsed || parsed.sessionId !== sessionId || typeof parsed.qrToken !== 'string' || typeof parsed.expiresAt !== 'number') {
+    if (!parsed || parsed.sessionId !== sessionId ||
+        typeof parsed.qrToken !== 'string' || typeof parsed.qrContent !== 'string' ||
+        typeof parsed.expiresAt !== 'number' || typeof parsed.pollMs !== 'number' ||
+        (parsed.target !== 'config' && parsed.target !== 'profile') ||
+        typeof parsed.profile !== 'string' || typeof parsed.replacing !== 'boolean' ||
+        typeof parsed.scopeKey !== 'string' || typeof parsed.scopeFile !== 'string' ||
+        typeof parsed.scopeRevision !== 'string' || typeof parsed.fieldsHash !== 'string') {
       return undefined;
     }
     return parsed as StatelessSessionRecord;
@@ -99,7 +101,7 @@ function readSessionRecord(dir: string, sessionId: string): StatelessSessionReco
 
 function removeSessionRecord(dir: string, sessionId: string): void {
   fs.rmSync(sessionFilePath(dir, sessionId), removeOptions);
-  clearStatelessOwner(dir, sessionId);
+  clearStatelessOwner(sessionId);
 }
 
 function buildStatus(
@@ -168,18 +170,7 @@ function buildStatus(
 }
 
 function isDisplayUnchanged(record: StatelessSessionRecord): boolean {
-  try {
-    const current = readCredentialScope(record.profile);
-    if (current.key !== record.scopeKey || current.file !== record.scopeFile || current.revision !== record.scopeRevision) {
-      return false;
-    }
-    if (record.fileHash !== undefined && currentFileSnapshotHash(record.scopeFile) !== record.fileHash) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  return isStatelessOwnerTargetUnchanged(record);
 }
 
 async function assertTargetMatches(record: StatelessSessionRecord): Promise<CredentialTarget> {
@@ -205,8 +196,8 @@ function publishStateless(dir: string, status: AgentScanStatus & { display?: 'te
   publish(dir, { status, revision, ...(active && { stateless: true }) });
 }
 
-function retireIfStale(dir: string): void {
-  const owner = activeStatelessOwner(dir);
+function retireIfStale(): void {
+  const owner = activeStatelessOwner();
   if (!owner) return;
   const targetDir = owner.dir;
   const record = readSessionRecord(targetDir, owner.sessionId);
@@ -215,7 +206,7 @@ function retireIfStale(dir: string): void {
       removeSessionRecord(targetDir, record.sessionId);
       publishStateless(targetDir, buildStatus(record, 'expired'));
     } else {
-      clearStatelessOwner(targetDir, owner.sessionId);
+      clearStatelessOwner(owner.sessionId);
     }
     return;
   }
@@ -243,7 +234,7 @@ export async function startStatelessTextScan(
   const dir = sessionDir();
   const unlock = lockSession(dir, () => {}, true);
   try {
-    retireIfStale(dir);
+    retireIfStale();
     const timings = options.timings;
     if (timings) timings.workerStartMs = Math.round(performance.now());
     const target = await timed(timings, 'credentialCheck', () => captureCredentialTarget(profile));
@@ -263,6 +254,7 @@ export async function startStatelessTextScan(
       renderQrText(QRCode.create(challenge.qrContent, { errorCorrectionLevel: 'L' }).modules, 'chat', compact));
 
     const sessionId = randomUUID();
+    const fileHash = fileSnapshotHash(target);
     const record: StatelessSessionRecord = {
       sessionId,
       qrToken: challenge.qrToken,
@@ -274,18 +266,35 @@ export async function startStatelessTextScan(
       replacing,
       credentialNotice,
       scopeKey: scope.key,
+      scopeCacheDir: scope.cacheDir,
+      scopeStateDir: scope.stateDir,
       scopeFile: scope.file,
       scopeRevision: scope.revision,
       storeName: target.store?.name,
-      fileExists: target.fileExists,
-      fileHash: fileSnapshotHash(target),
+      fileHash,
       fieldsHash: hashFields(fields),
       timings,
     };
-    writeSessionRecord(dir, record);
-    recordStatelessOwner(dir, sessionId, record.expiresAt);
     const receiptStatus = buildStatus(record, 'waiting_scan', { display: 'text_sent' });
-    publishStateless(dir, receiptStatus);
+    try {
+      writeSessionRecord(dir, record);
+      recordStatelessOwner({
+        dir,
+        sessionId,
+        expiresAt: record.expiresAt,
+        target: record.target,
+        scopeKey: record.scopeKey,
+        scopeCacheDir: record.scopeCacheDir,
+        scopeStateDir: record.scopeStateDir,
+        scopeFile: record.scopeFile,
+        scopeRevision: record.scopeRevision,
+        fileHash,
+      });
+      publishStateless(dir, receiptStatus);
+    } catch (error) {
+      removeSessionRecord(dir, sessionId);
+      throw error;
+    }
     return { ...buildStatus(record, 'waiting_scan'), qrText };
   } finally {
     unlock();
@@ -309,6 +318,15 @@ async function refreshStateless(
     const changed = buildStatus(record, 'changed');
     publishStateless(dir, changed);
     return changed;
+  }
+  if (currentStatus.state === 'connecting') {
+    removeSessionRecord(dir, record.sessionId);
+    const failed = buildStatus(record, 'failed', {
+      message: 'The QR login was interrupted while finishing sign-in. Check the account before starting a new login.',
+      recovery: { reason: 'AUTH_STORAGE_UNAVAILABLE', action: 'check_credentials' },
+    });
+    publishStateless(dir, failed);
+    return failed;
   }
   if (currentStatus.state === 'awaiting_confirmation') {
     return currentStatus;
@@ -359,6 +377,33 @@ async function refreshStateless(
   }
 }
 
+function normalizeCommittedReceipt(receipt: Receipt): AgentScanStatus & { display?: 'text_sent' } {
+  const status = receipt.status as AgentScanStatus & { display?: 'text_sent' };
+  if (status.state !== 'connected') return { ...status };
+  try {
+    const scope = readCredentialScope();
+    if (receipt.revision && scope.revision === receipt.revision && !(process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET)) {
+      if (status.backend !== 'file') return { ...status };
+      const { token, secret } = readConfigForUpdate(scope.file);
+      if (token?.trim() && secret?.trim()) return { ...status };
+    }
+  } catch {
+    // Unreadable scope falls through to changed.
+  }
+  return { ...status, state: 'changed', backend: undefined, message: 'Credentials changed after this login. Check the current account before continuing.' };
+}
+
+function readLatestReceipt(dir: string): Receipt | undefined {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, 'status.json'), 'utf8')) as Receipt;
+    if (parsed?.status && !('owner' in parsed.status) && typeof parsed.status.sessionId === 'string') {
+      return parsed;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export async function controlStatelessScan(
   dir: string,
   receipt: Receipt,
@@ -370,7 +415,6 @@ export async function controlStatelessScan(
   if ('owner' in receipt.status) throw new Error(inactive);
   const initial = receipt.status as AgentScanStatus & { display?: 'text_sent' };
   if (id !== undefined && initial.sessionId !== id) throw new Error(inactive);
-  const sessionId = initial.sessionId;
   const finish = <T extends AgentScanStatus & { display?: 'text_sent'; qrText?: string }>(value: T): T => {
     if (!includeTimings) delete value.timings;
     return value;
@@ -379,17 +423,70 @@ export async function controlStatelessScan(
   if (action === 'show') {
     throw new Error('Cannot reopen this QR. Check auth qr --status.');
   }
-  const unlock = lockSession(dir, () => {}, true);
+
+  // Offline status (agent-bootstrap) and --dry-run status must never acquire
+  // write locks, delete .session files, or mutate status.json.
+  if (action === 'status' && (offlineOnly || isDryRun())) {
+    const latest = readLatestReceipt(dir) ?? receipt;
+    const current = normalizeCommittedReceipt(latest);
+    if (id !== undefined && current.sessionId !== id) throw new Error(inactive);
+    if (!running.has(current.state)) return finish(current);
+    const record = readSessionRecord(dir, current.sessionId);
+    if (!record || Date.now() >= record.expiresAt) {
+      return finish(record
+        ? buildStatus(record, 'expired')
+        : { ...current, state: 'expired', display: undefined, message: 'The QR login expired. Start a new login.' });
+    }
+    if (!isDisplayUnchanged(record)) {
+      return finish(buildStatus(record, 'changed'));
+    }
+    return finish(current);
+  }
+
+  let unlock: (() => void) | undefined;
+  if (action === 'status') {
+    const deadline = Date.now() + 600;
+    while (!unlock) {
+      try {
+        unlock = lockSession(dir, () => {}, true);
+      } catch (error) {
+        if (!(error instanceof LoginError && error.recovery?.reason === 'AUTH_SESSION_ACTIVE')) throw error;
+        if (Date.now() >= deadline) {
+          const latest = readLatestReceipt(dir) ?? receipt;
+          const snapshot = normalizeCommittedReceipt(latest);
+          if (id !== undefined && snapshot.sessionId !== id) throw new Error(inactive);
+          return finish(snapshot);
+        }
+        await delay(25);
+      }
+    }
+  } else {
+    unlock = lockSession(dir, () => {}, true);
+  }
   try {
+    // Re-read status.json inside the lock so a concurrent --confirm or --cancel
+    // that already finalized the session is never overwritten with expired.
+    const latest = readLatestReceipt(dir);
+    if (!latest) {
+      if (action === 'status') {
+        const expired = { ...initial, state: 'expired' as const, display: undefined, message: 'The QR login expired. Start a new login.' };
+        return finish(expired);
+      }
+      throw new Error(inactive);
+    }
+    const lockedStatus = normalizeCommittedReceipt(latest);
+    if (id !== undefined && lockedStatus.sessionId !== id) throw new Error(inactive);
+    if (!running.has(lockedStatus.state)) {
+      if (action === 'status') return finish(lockedStatus);
+      throw new Error(inactive);
+    }
+    const sessionId = lockedStatus.sessionId;
     const record = readSessionRecord(dir, sessionId);
     if (!record) {
-      if (action === 'status' && !running.has(initial.state)) return finish({ ...initial });
-      if (running.has(initial.state)) {
-        const expired = { ...initial, state: 'expired' as const, display: undefined, message: 'The QR login expired. Start a new login.' };
-        clearStatelessOwner(dir, sessionId);
-        publishStateless(dir, expired);
-        if (action === 'status') return finish(expired);
-      }
+      const expired = { ...lockedStatus, state: 'expired' as const, display: undefined, message: 'The QR login expired. Start a new login.' };
+      clearStatelessOwner(sessionId);
+      publishStateless(dir, expired);
+      if (action === 'status') return finish(expired);
       throw new Error(inactive);
     }
 
@@ -400,23 +497,7 @@ export async function controlStatelessScan(
       return finish(cancelled);
     }
 
-    if (offlineOnly && action === 'status') {
-      if (Date.now() >= record.expiresAt) {
-        removeSessionRecord(dir, sessionId);
-        const expired = buildStatus(record, 'expired');
-        publishStateless(dir, expired);
-        return finish(expired);
-      }
-      if (!isDisplayUnchanged(record)) {
-        removeSessionRecord(dir, sessionId);
-        const changed = buildStatus(record, 'changed');
-        publishStateless(dir, changed);
-        return finish(changed);
-      }
-      return finish({ ...initial });
-    }
-
-    const current = await refreshStateless(dir, initial, record);
+    const current = await refreshStateless(dir, lockedStatus, record);
     if (action === 'status') return finish(current);
 
     if (action === 'ascii' || action === 'compact') {
@@ -459,51 +540,82 @@ export async function controlStatelessScan(
     if (timings && record.approvedAt !== undefined) {
       timings.confirmationWaitMs = Math.round(Date.now() - record.approvedAt);
     }
+    const authCode = record.authCode;
     const controller = new AbortController();
+    let saved: { revision: string };
+    let backend: string;
     try {
       const target = await assertTargetMatches(record);
-      const credentials = await timed(timings, 'exchange', () => redeemScanChallenge(record.authCode!, controller.signal));
+      // Scrub the single-use authorization code from disk before exchanging it so
+      // an interrupted confirm can never replay or leave authCode on disk.
+      record.authCode = undefined;
+      writeSessionRecord(dir, record);
+      publishStateless(dir, buildStatus(record, 'connecting'));
+      const credentials = await timed(timings, 'exchange', () => redeemScanChallenge(authCode, controller.signal));
       const check = await timed(timings, 'credentialVerify', () => verifyCredentials(credentials));
       if (!check.ok) {
         throw new LoginError(`Credential verification failed: ${check.reason}`, check.recovery ?? serviceRecovery('verify'));
       }
-      const saved = await withRequestContext({ profile: record.profile }, () =>
+      saved = await withRequestContext({ profile: record.profile }, () =>
         timed(timings, 'credentialSave', () => saveCredentialTarget(target, credentials)));
-      const backend = target.store?.name ?? 'file';
-      removeSessionRecord(dir, sessionId);
-      const connected = buildStatus(record, 'connected', { backend });
-      publishStateless(dir, connected, saved.revision);
-      return finish(connected);
+      backend = target.store?.name ?? 'file';
     } catch (error) {
-      removeSessionRecord(dir, sessionId);
+      try { removeSessionRecord(dir, sessionId); } catch { /* Best-effort session cleanup. */ }
       const recovery = loginRecovery(error);
       if (error instanceof CredentialSyncError) {
         const unsynced = buildStatus(record, 'saved_unsynced', { message: error.message, recovery });
-        publishStateless(dir, unsynced);
+        try { publishStateless(dir, unsynced); } catch { /* Preserve the actual commit outcome. */ }
         return finish(unsynced);
       }
       if (error instanceof CredentialMutationUncertainError) {
         const uncertain = buildStatus(record, 'verification_required', { message: error.message, recovery });
-        publishStateless(dir, uncertain);
+        try { publishStateless(dir, uncertain); } catch { /* Preserve the actual commit outcome. */ }
         return finish(uncertain);
       }
       const failed = buildStatus(record, 'failed', {
         message: error instanceof Error && error instanceof CredentialScopeChangedError ? error.message : undefined,
         recovery,
       });
-      publishStateless(dir, failed);
+      try { publishStateless(dir, failed); } catch { /* Keep the original failure state. */ }
       return finish(failed);
     }
+
+    // Credentials are already durably saved. Never convert a post-commit
+    // session cleanup or receipt publish error into a failed login.
+    const connected = buildStatus(record, 'connected', { backend });
+    try {
+      removeSessionRecord(dir, sessionId);
+    } catch {
+      connected.message += ' Local QR session cleanup could not complete.';
+    }
+    try {
+      publishStateless(dir, connected, saved.revision);
+    } catch {
+      // Remove stale "connecting" receipt if possible so later status checks
+      // do not misreport a committed login as interrupted/failed.
+      try { fs.rmSync(path.join(dir, 'status.json'), removeOptions); } catch { /* Ignore cleanup error. */ }
+      connected.message += ' Local QR status receipt could not be updated.';
+    }
+    return finish(connected);
   } finally {
     unlock();
   }
 }
 
-export function hasActiveStatelessSession(): boolean {
-  const scope = credentialDestination();
-  const dir = sessionDir();
-  const owner = activeStatelessOwner(dir);
-  if (!owner) return false;
+/** Read-only check for cross-spelling/external callers (e.g., MCP auth_login status). */
+export function activeStatelessStatus(): { state: AgentScanStatus['state'] } | undefined {
+  const owner = activeStatelessOwner();
+  if (!owner || Date.now() >= owner.expiresAt) return undefined;
   const record = readSessionRecord(owner.dir, owner.sessionId);
-  return !!record && Date.now() < record.expiresAt && scope.file === record.scopeFile && isDisplayUnchanged(record);
+  if (!record || Date.now() >= record.expiresAt || !isDisplayUnchanged(record)) return undefined;
+  try {
+    const receipt = JSON.parse(fs.readFileSync(path.join(owner.dir, 'status.json'), 'utf8')) as Receipt;
+    if (receipt?.stateless && receipt.status && !('owner' in receipt.status) &&
+        receipt.status.sessionId === owner.sessionId && running.has(receipt.status.state)) {
+      return { state: receipt.status.state };
+    }
+  } catch {
+    // Fall back to waiting_scan when the live .session exists without a readable receipt.
+  }
+  return { state: 'waiting_scan' };
 }

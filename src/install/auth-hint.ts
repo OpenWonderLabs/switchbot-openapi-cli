@@ -65,6 +65,7 @@ export const agentLoginFlow = {
       : 'Do not add --output for chat. Keep the full QR in the tool transcript. Copy only the QR code block verbatim into your private reply. Never convert it to an image, use a link or open another window.';
   },
   get redisplay() {
+    if (agentQrMode() === 'text') return textFallback();
     return `${textFallback()} Only on explicit request, use ${credentialCommand()} auth qr --show <sessionId> --browser on the original private machine.`;
   },
   endTurnAfterPresentation: true,

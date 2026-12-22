@@ -1,6 +1,10 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectedAgent, preferTextQr, useCompactQr } from '../../src/auth/qr-text.js';
-import { agentLoginFlow, agentQrMode, cliSignInHint, mcpSignInHint } from '../../src/install/auth-hint.js';
+import { crossNsStaleMs, currentPidNamespace, isProcessAlive, isWorkerDead, type Receipt } from '../../src/auth/scan-lock.js';
+import { agentInstructions, agentLoginFlow, agentQrMode, cliSignInHint, mcpSignInHint } from '../../src/install/auth-hint.js';
 
 const RESET_VARS = [
   'CODEX_THREAD_ID', 'CODEX_CI', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT',
@@ -73,7 +77,7 @@ describe('qr-text and agent mode detection', () => {
     vi.stubEnv('DISPLAY', ':0');
     expect(preferTextQr()).toBe(false);
 
-    vi.stubEnv('SWITCHBOT_QR_MODE', 'text');
+    vi.stubEnv('SWITCHBOT_QR_MODE', '  TEXT ');
     expect(preferTextQr()).toBe(true);
 
     vi.stubEnv('SWITCHBOT_QR_MODE', '');
@@ -84,7 +88,7 @@ describe('qr-text and agent mode detection', () => {
     vi.stubEnv('WT_SESSION', 'wt-guid');
     expect(preferTextQr()).toBe(true);
 
-    vi.stubEnv('SWITCHBOT_QR_MODE', 'image');
+    vi.stubEnv('SWITCHBOT_QR_MODE', ' Image ');
     expect(preferTextQr()).toBe(false);
 
     vi.stubEnv('SWITCHBOT_QR_MODE', '');
@@ -127,6 +131,65 @@ describe('qr-text and agent mode detection', () => {
       expect(agentLoginFlow.start).toEqual(['auth', 'login', '--agent', '--format', 'markdown']);
       expect(cliSignInHint('AUTH_REQUIRED')).toMatch(/non-destructive.*auth login --agent --format markdown|auth login --agent --format markdown.*non-destructive/);
       expect(mcpSignInHint()).toContain('auth login --agent --format markdown');
+      expect(agentLoginFlow.redisplay).toContain('--show <sessionId> --ascii');
+      expect(agentLoginFlow.redisplay).not.toContain('--show <sessionId> --browser');
+      expect(agentInstructions('present_qr', 'text')).not.toContain('--show <sessionId> --browser');
+    }
+  });
+
+  it('treats EPERM as alive (unknown) and only ESRCH as dead when checking worker PIDs', () => {
+    const killSpy = vi.spyOn(process, 'kill');
+    try {
+      const eperm = Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      killSpy.mockImplementationOnce(() => { throw eperm; });
+      expect(isProcessAlive(424242)).toBe(true);
+
+      const esrch = Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      killSpy.mockImplementationOnce(() => { throw esrch; });
+      expect(isProcessAlive(424242)).toBe(false);
+
+      const record: Receipt = {
+        status: { owner: 'mcp', state: 'waiting_scan', message: 'Return to the original login to continue.' },
+        workerPid: 424242,
+        workerPidNs: currentPidNamespace(),
+      };
+      killSpy.mockImplementationOnce(() => { throw eperm; });
+      expect(isWorkerDead(record)).toBe(false);
+
+      killSpy.mockImplementationOnce(() => { throw esrch; });
+      expect(isWorkerDead(record)).toBe(true);
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
+
+  it('does not treat a live lock holder in another PID namespace as dead until lock heartbeats expire', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'switchbot-lock-ns-'));
+    try {
+      const lockTarget = path.join(tmp, 'session');
+      const lockDir = `${lockTarget}.lock`;
+      fs.mkdirSync(lockDir, { mode: 0o700 });
+      const now = Date.now();
+      const record: Receipt = {
+        status: { owner: 'terminal', state: 'waiting_scan', message: 'Return to the original login to continue.' },
+        workerPid: 999_999_999,
+        workerPidNs: currentPidNamespace() ? `${currentPidNamespace()}-other` : undefined,
+      };
+      if (process.platform === 'linux' && currentPidNamespace()) {
+        // Fresh lock mtime in another PID namespace -> still alive (do not steal lock).
+        expect(isWorkerDead(record, lockTarget, now)).toBe(false);
+        // Stale lock mtime past crossNsStaleMs -> dead.
+        expect(isWorkerDead(record, lockTarget, now + crossNsStaleMs + 1_000)).toBe(true);
+        // Missing lock directory -> dead.
+        fs.rmSync(lockDir, { recursive: true, force: true });
+        expect(isWorkerDead(record, lockTarget, now)).toBe(true);
+      } else {
+        expect(isWorkerDead(record, lockTarget, now)).toBe(true);
+      }
+      // Stateless receipts are never reported as dead workers.
+      expect(isWorkerDead({ ...record, stateless: true }, lockTarget, now + crossNsStaleMs + 10_000)).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
