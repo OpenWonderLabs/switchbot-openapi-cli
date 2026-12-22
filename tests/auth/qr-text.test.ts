@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import QRCode from 'qrcode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { detectedAgent, preferTextQr, useCompactQr } from '../../src/auth/qr-text.js';
+import { detectedAgent, preferTextQr, renderQrText, useCompactQr } from '../../src/auth/qr-text.js';
 import { crossNsStaleMs, currentPidNamespace, isProcessAlive, isWorkerDead, type Receipt } from '../../src/auth/scan-lock.js';
 import { agentInstructions, agentLoginFlow, agentQrMode, cliSignInHint, mcpSignInHint } from '../../src/install/auth-hint.js';
 
@@ -191,5 +192,19 @@ describe('qr-text and agent mode detection', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('renders chat and terminal QR codes in both standard half-block and compact octant formats', () => {
+    const { modules } = QRCode.create('https://example.test/scan/unit', { errorCorrectionLevel: 'L' });
+    const chatHalf = renderQrText(modules, 'chat', false);
+    const chatCompact = renderQrText(modules, 'chat', true);
+    const termHalf = renderQrText(modules, 'terminal', false);
+    const termCompact = renderQrText(modules, 'terminal', true);
+
+    expect(chatHalf.split('\n').every(line => /^[█▀▄ ]+$/.test(line))).toBe(true);
+    expect(chatCompact.split('\n').length).toBeLessThan(chatHalf.split('\n').length);
+    expect(termHalf).toContain('\x1b[30;47m');
+    expect(termHalf).toContain('\x1b[0m');
+    expect(termCompact).toContain('\x1b[30;47m');
   });
 });

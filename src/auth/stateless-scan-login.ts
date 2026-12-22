@@ -444,24 +444,23 @@ export async function controlStatelessScan(
   }
 
   let unlock: (() => void) | undefined;
-  if (action === 'status') {
-    const deadline = Date.now() + 600;
-    while (!unlock) {
-      try {
-        unlock = lockSession(dir, () => {}, true);
-      } catch (error) {
-        if (!(error instanceof LoginError && error.recovery?.reason === 'AUTH_SESSION_ACTIVE')) throw error;
-        if (Date.now() >= deadline) {
+  const deadline = Date.now() + 1_500;
+  while (!unlock) {
+    try {
+      unlock = lockSession(dir, () => {}, true);
+    } catch (error) {
+      if (!(error instanceof LoginError && error.recovery?.reason === 'AUTH_SESSION_ACTIVE')) throw error;
+      if (Date.now() >= deadline) {
+        if (action === 'status') {
           const latest = readLatestReceipt(dir) ?? receipt;
           const snapshot = normalizeCommittedReceipt(latest);
           if (id !== undefined && snapshot.sessionId !== id) throw new Error(inactive);
           return finish(snapshot);
         }
-        await delay(25);
+        throw error;
       }
+      await delay(25);
     }
-  } else {
-    unlock = lockSession(dir, () => {}, true);
   }
   try {
     // Re-read status.json inside the lock so a concurrent --confirm or --cancel
