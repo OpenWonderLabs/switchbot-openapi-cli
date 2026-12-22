@@ -1091,6 +1091,88 @@ describe('trusted agent QR login', () => {
       expect(['awaiting_confirmation', 'connecting', 'connected']).toContain(JSON.parse(statusRes.out).data.state);
       expect(JSON.parse((await qr('--status', id2)).out).data.state).toBe('connected');
     }, 15_000);
+
+    qrTest('rejects premature --confirm during waiting_scan and waiting_app on stateless text QR until --status observes approval', async () => {
+      const existing = JSON.stringify({ token: 'keep-old', secret: 'keep-secret' });
+      writeFileSync(config, existing);
+
+      // Default mock mode '' returns status=3 (approved) immediately on the first poll,
+      // proving premature --confirm neither polls nor saves credentials.
+      const start = await cli(['auth', 'qr', '--no-wait', '--json'], '', 8_000, windowsTerminal);
+      const { sessionId: id } = privateStart(start);
+
+      const early = await qr('--confirm', id);
+      expect(early.code).toBe(1);
+      expect(early.out).toMatch(/No sign-in is awaiting confirmation/i);
+      expect(readFileSync(config, 'utf8')).toBe(existing);
+
+      const pending = await waitForState(id, 'awaiting_confirmation');
+      expect(pending.nextAction).toBe('request_save_consent');
+      expect(readFileSync(config, 'utf8')).toBe(existing);
+
+      const done = await qr('--confirm', id);
+      expect(done.code).toBe(0);
+      expect(JSON.parse(done.out).data.state).toBe('connected');
+      expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+    }, 12_000);
+
+    qrTest.each(['cancelled', 'approved'] as const)(
+      'refreshes stateless waiting_app in auth qr --here when phone %s instead of repeating stale waiting_app', async outcome => {
+        const start = await cli(['auth', 'login', '--agent', '--format', 'markdown'], 'scanned', 8_000, windowsTerminal);
+        expect(start.code).toBe(0);
+        const id = start.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+        const appStatus = JSON.parse((await qr('--status', id)).out).data;
+        expect(appStatus.state).toBe('waiting_app');
+
+        const nextMode = outcome === 'cancelled' ? 'cancelled' : 'scanned';
+        const here = await cli(['auth', 'qr', '--here'], nextMode, 8_000, windowsTerminal);
+        expect(here.code).toBe(0);
+        expect(here.out).not.toMatch(/[█▀▄]/);
+        expect(existsSync(config)).toBe(false);
+        if (outcome === 'cancelled') {
+          expect(here.out).toContain('cancelled:');
+        } else {
+          expect(here.out).toContain('awaiting_confirmation:');
+          expect((await qr('--cancel', id)).code).toBe(0);
+        }
+      }, 12_000);
+
+    qrTest('reports expected presentation.kind for legacy auth qr --no-wait --json across plain shell, Claude, Gemini, and Codex', async () => {
+      // 1. Ordinary shell (no agent env): inline_png with base64 qrPng.
+      const plain = await cli(['auth', 'qr', '--no-wait', '--json'], 'linked');
+      expect(plain.code).toBe(0);
+      const plainData = JSON.parse(plain.out).data;
+      expect(plainData.presentation.kind).toBe('inline_png');
+      expect(plainData.qrPng).toMatch(/^iVBOR/);
+      expect((await qr('--cancel', plainData.sessionId)).code).toBe(0);
+
+      // 2. Claude Code, Gemini CLI, and Windows/WSL Codex: inline_text with qrText.
+      for (const env of [
+        { CLAUDECODE: '1' },
+        { GEMINI_CLI: '1' },
+        windowsTerminal,
+      ]) {
+        const res = await cli(['auth', 'qr', '--no-wait', '--json'], 'linked', 8_000, env);
+        const data = privateStart(res);
+        expect(data.presentation.kind).toBe('inline_text');
+        expect(data.qrPng).toBeUndefined();
+        expectChatQr(data.qrText);
+        expect((await qr('--cancel', data.sessionId)).code).toBe(0);
+      }
+
+      // 3. Explicit --output <file.png> inside Claude Code still writes private_png.
+      const png = join(home, 'claude-explicit.png');
+      const explicit = await cli(['auth', 'qr', '--no-wait', '--json', '--output', png], 'linked', 8_000, { CLAUDECODE: '1' });
+      expect(explicit.code).toBe(0);
+      const explicitData = JSON.parse(explicit.out).data;
+      expect(explicitData.presentation.kind).toBe('private_png');
+      expect(existsSync(png)).toBe(true);
+      expect((await qr('--cancel', explicitData.sessionId)).code).toBe(0);
+
+      // 4. Graphics-capable Codex: local_png with file_path.
+      const gfx = localPreview(await cli(['auth', 'qr', '--no-wait', '--json'], 'linked', 8_000, imageTerminal));
+      expect((await qr('--cancel', gfx.sessionId)).code).toBe(0);
+    }, 20_000);
   });
 
   describe.skipIf(process.platform !== 'linux')('Codex current terminal', () => {

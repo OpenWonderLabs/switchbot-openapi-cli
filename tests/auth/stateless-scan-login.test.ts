@@ -233,6 +233,95 @@ describe('stateless text QR login (in-process)', () => {
     }
   });
 
+  it('rejects premature confirm in waiting_scan and waiting_app even when remote approval is ready', async () => {
+    const existing = JSON.stringify({ token: 'keep-token', secret: 'keep-secret' });
+    fs.writeFileSync(configFile, existing);
+
+    const start = await startStatelessTextScan('default');
+    const dir = sessionDir();
+    // Remote server already has approval ready (even with a delayed response).
+    exchangeMocks.pollScanChallenge.mockImplementation(async () => ({
+      state: 'awaiting_confirmation' as const,
+      authCode: 'delayed-auth-code',
+    }));
+
+    // 1. Premature confirm while waiting_scan must fail without polling or writing.
+    await expect(controlStatelessScan(dir, readReceipt(dir), 'confirm', start.sessionId))
+      .rejects.toThrow(/No sign-in is awaiting confirmation/);
+    expect(exchangeMocks.pollScanChallenge).not.toHaveBeenCalled();
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(existing);
+
+    // 2. Move to waiting_app; premature confirm must still fail without polling or writing.
+    exchangeMocks.pollScanChallenge.mockResolvedValueOnce({ state: 'waiting_app', pollMs: 1_000 });
+    const appState = await controlStatelessScan(dir, readReceipt(dir), 'status', start.sessionId);
+    expect(appState.state).toBe('waiting_app');
+    exchangeMocks.pollScanChallenge.mockClear();
+    await expect(controlStatelessScan(dir, readReceipt(dir), 'confirm', start.sessionId))
+      .rejects.toThrow(/No sign-in is awaiting confirmation/);
+    expect(exchangeMocks.pollScanChallenge).not.toHaveBeenCalled();
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(existing);
+
+    // 3. Explicit --status observes awaiting_confirmation, then second --confirm succeeds.
+    const pending = await controlStatelessScan(dir, readReceipt(dir), 'status', start.sessionId);
+    expect(pending.state).toBe('awaiting_confirmation');
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(existing);
+
+    const done = await controlStatelessScan(dir, readReceipt(dir), 'confirm', start.sessionId);
+    expect(done.state).toBe('connected');
+    expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).token).toBe('saved-token');
+  });
+
+  it('enforces post-await expiry deadlines on slow challenge creation, slow poll, and slow redisplay', async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      // 1. Slow createScanChallenge crossing expiresAt must not publish or return qrText.
+      exchangeMocks.createScanChallenge.mockImplementationOnce(async () => {
+        const expiresAt = now + 1_000;
+        now += 1_300;
+        return { qrContent: 'https://example.test/scan/slow', qrToken: 'slow-tok', expiresAt, pollMs: 1_000 };
+      });
+      await expect(startStatelessTextScan('default')).rejects.toThrow(/expired/i);
+      expect(activeStatelessOwner()).toBeUndefined();
+
+      // 2. Slow pollScanChallenge crossing expiresAt must return expired, never awaiting_confirmation.
+      exchangeMocks.createScanChallenge.mockImplementationOnce(async () => ({
+        qrContent: 'https://example.test/scan/slow-poll',
+        qrToken: 'slow-poll-tok',
+        expiresAt: now + 1_000,
+        pollMs: 1_000,
+      }));
+      const start2 = await startStatelessTextScan('default');
+      const dir = sessionDir();
+      exchangeMocks.pollScanChallenge.mockImplementationOnce(async () => {
+        now += 1_300;
+        return { state: 'awaiting_confirmation' as const, authCode: 'late-code' };
+      });
+      const polled = await controlStatelessScan(dir, readReceipt(dir), 'status', start2.sessionId);
+      expect(polled.state).toBe('expired');
+      expect(fs.existsSync(path.join(dir, `${start2.sessionId}.session`))).toBe(false);
+
+      // 3. Redisplay crossing expiresAt during async check must reject and clean up.
+      exchangeMocks.createScanChallenge.mockImplementationOnce(async () => ({
+        qrContent: 'https://example.test/scan/slow-show',
+        qrToken: 'slow-show-tok',
+        expiresAt: now + 1_000,
+        pollMs: 1_000,
+      }));
+      const start3 = await startStatelessTextScan('default');
+      exchangeMocks.pollScanChallenge.mockImplementationOnce(async () => {
+        now += 1_100;
+        return { state: 'waiting_scan' as const, pollMs: 1_000 };
+      });
+      await expect(controlStatelessScan(dir, readReceipt(dir), 'ascii', start3.sessionId))
+        .rejects.toThrow(/Only a live, unscanned QR/);
+      expect(readReceipt(dir).status.state).toBe('expired');
+      expect(fs.existsSync(path.join(dir, `${start3.sessionId}.session`))).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('coordinates claimLogin mutual exclusion and releases receipts cleanly', () => {
     const claim = claimLogin('mcp', () => {});
     try {

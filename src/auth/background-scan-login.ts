@@ -270,9 +270,11 @@ export async function startBackgroundScan(
   // Only an explicit in-place display request can reuse an existing login.
   // Pin its ID before redisplay so a concurrent replacement cannot leak through.
   if (delivery.here) {
+    let record: Receipt | undefined;
     let status: Receipt['status'] | undefined;
     try {
-      status = readReceipt(sessionDir());
+      record = readReceiptRecord(sessionDir());
+      status = record ? normalizeReceiptStatus(record) : undefined;
     } catch (error) {
       // A dead background worker must not block --here from starting a fresh text QR.
       if (!(error instanceof LoginError && error.recovery?.reason === 'AUTH_DISPLAY_UNAVAILABLE')) throw error;
@@ -282,6 +284,12 @@ export async function startBackgroundScan(
       const replay = await controlBackgroundScan(delivery.compact ? 'compact' : 'ascii', status.sessionId);
       if ('qrText' in replay) return replay;
       throw new Error(inactive);
+    }
+    if (status?.state === 'waiting_app' && record?.stateless) {
+      // Stateless sessions have no background poller; refresh once so --here
+      // reports phone approval or cancellation instead of a stale waiting_app receipt.
+      const refreshed = await controlBackgroundScan('status', status.sessionId);
+      if ('sessionId' in refreshed && !('qrText' in refreshed)) return refreshed;
     }
     if (status && !['expired', 'cancelled', 'failed', 'changed'].includes(status.state)) return status;
   }

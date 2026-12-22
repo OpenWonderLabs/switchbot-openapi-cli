@@ -12,7 +12,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed (BREAKING)
 
 - When missing credentials block a requested device task in trusted private chat, CLI recovery and `agent-bootstrap` now recommend `start_private_qr` instead of `offer_sign_in`. The CLI does not start a login on its own. Rejected credentials and MCP still require permission to begin. Always ask before saving credentials.
-- In supported terminal agents (Codex, Claude Code, Gemini CLI, OpenCode, Cursor, Antigravity), `auth login` and `auth qr` (including `--json`) now return a pending QR session instead of waiting for sign-in or opening a browser. Check `state` and `nextAction`, not just the exit code. Use `auth login --method browser` for blocking browser OAuth. For `--agent --json`, handle `data.file_path` or `data.qrText` instead of assuming a base64 image.
+- In supported terminal agents (Codex, Claude Code, Gemini CLI, OpenCode, Cursor, Antigravity), `auth login` and `auth qr` (including `--json` and legacy `auth qr --no-wait --json`) now return a pending QR session instead of waiting for sign-in or opening a browser, and adapt the QR payload to the terminal. Check `state` and `nextAction`, not just the exit code. Use `auth login --method browser` for blocking browser OAuth. For JSON consumers of both `auth login --agent --json` and `auth qr --no-wait --json`, branch on `data.presentation.kind` (`inline_text` -> `data.qrText`, `local_png` -> `data.file_path`, `private_png` -> explicit `--output <file.png>`, `inline_png` -> base64 `data.qrPng`) instead of assuming `data.qrPng` is always present inside agent shells. Outside supported agent shells, `auth qr --no-wait --json` keeps returning `inline_png` with `data.qrPng`.
 
 ### Changed
 

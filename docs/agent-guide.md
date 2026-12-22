@@ -295,12 +295,21 @@ requested; `page_requested` is not approval.
    `switchbot auth login --agent --json --output <new-private-file.png>`.
    On older versions that support background QR use
    `switchbot auth qr --no-wait --json --output <new-private-file.png>`.
-   Outside Codex, `auth qr --no-wait --json` returns base64 `data.qrPng`. The background
-   session runs on the same host; preserve any `--profile` or `--config` on
-   every command. `--status` never reprints the QR or link.
-2. Show the returned PNG inline, not the path, JSON or base64. Include the
-   exact clickable `verificationUrl` if present, destination (`profile` or
-   selected config file), whether credentials will be replaced, and `expiresAt`.
+   Outside supported agent shells, `auth qr --no-wait --json` returns
+   `presentation.kind: "inline_png"` with base64 `data.qrPng`. Inside supported
+   agent shells (Codex, Claude Code, Gemini CLI, OpenCode, Cursor, Antigravity),
+   both `auth login --agent --json` and `auth qr --no-wait --json` adapt to the
+   terminal environment — branch on `data.presentation.kind`:
+   - `inline_text`: copy `data.qrText` verbatim into one text code block.
+   - `local_png`: follow `data.hint` to display `data.file_path` inline.
+   - `private_png` (explicit `--output <file.png>`): display the saved PNG file inline.
+   - `inline_png`: display base64 `data.qrPng` inline.
+   Preserve any `--profile` or `--config` on every command. `--status` never reprints the QR or link.
+2. Show the returned QR according to `data.presentation.kind` (copy `data.qrText`
+   verbatim for `inline_text`, or display the PNG inline — not the path, JSON or
+   base64 — for image modes). Include the exact clickable `verificationUrl` if
+   present, destination (`profile` or selected config file), whether credentials
+   will be replaced, and `expiresAt`.
    The QR and link are different sign-in methods; never derive one from the other.
    The browser must run on the CLI host. If the OAuth port is busy, scanning
    still works. Ask the user to return after signing in. **End this turn.**

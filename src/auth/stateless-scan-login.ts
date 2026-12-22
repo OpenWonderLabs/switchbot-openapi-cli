@@ -249,9 +249,15 @@ export async function startStatelessTextScan(
 
     const controller = new AbortController();
     const challenge = await timed(timings, 'challengeRequest', () => createScanChallenge(controller.signal));
+    if (Date.now() >= challenge.expiresAt) {
+      throw new Error('The QR login expired. Start a new login.');
+    }
     const compact = options.compact ?? (!!detectedAgent() && useCompactQr());
     const qrText = await timed(timings, 'qrRender', async () =>
       renderQrText(QRCode.create(challenge.qrContent, { errorCorrectionLevel: 'L' }).modules, 'chat', compact));
+    if (Date.now() >= challenge.expiresAt) {
+      throw new Error('The QR login expired. Start a new login.');
+    }
 
     const sessionId = randomUUID();
     const fileHash = fileSnapshotHash(target);
@@ -337,6 +343,12 @@ async function refreshStateless(
       { qrContent: '', qrToken: record.qrToken, expiresAt: record.expiresAt, pollMs: record.pollMs },
       controller.signal,
     );
+    if (Date.now() >= record.expiresAt) {
+      removeSessionRecord(dir, record.sessionId);
+      const expired = buildStatus(record, 'expired');
+      publishStateless(dir, expired);
+      return expired;
+    }
     if (result.state === 'expired' || result.state === 'cancelled') {
       removeSessionRecord(dir, record.sessionId);
       const done = buildStatus(record, result.state);
@@ -496,106 +508,124 @@ export async function controlStatelessScan(
       return finish(cancelled);
     }
 
-    const current = await refreshStateless(dir, lockedStatus, record);
-    if (action === 'status') return finish(current);
-
-    if (action === 'ascii' || action === 'compact') {
-      if (current.state !== 'waiting_scan' || !record.qrContent || Date.now() >= record.expiresAt) {
-        throw new Error('Only a live, unscanned QR can be shown.');
-      }
+    if (action === 'confirm') {
       if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) {
         throw new Error('Remove SWITCHBOT_TOKEN and SWITCHBOT_SECRET before confirming; they override the selected destination.');
       }
-      try {
-        await assertTargetMatches(record);
-      } catch {
+      if (Date.now() >= record.expiresAt) {
         removeSessionRecord(dir, sessionId);
-        publishStateless(dir, buildStatus(record, 'changed'));
-        throw new Error('Only a live, unscanned QR can be shown.');
+        const expired = buildStatus(record, 'expired');
+        publishStateless(dir, expired);
+        return finish(expired);
       }
-      const qrText = renderQrText(
-        QRCode.create(record.qrContent, { errorCorrectionLevel: 'L' }).modules,
-        'chat',
-        action === 'compact',
-      );
-      return finish({ ...current, qrText });
+      if (!isDisplayUnchanged(record)) {
+        removeSessionRecord(dir, sessionId);
+        const changed = buildStatus(record, 'changed');
+        publishStateless(dir, changed);
+        return finish(changed);
+      }
+      // Never poll and redeem in one call: require awaiting_confirmation to be
+      // observed first via --status so the user gives explicit post-approval consent.
+      if (lockedStatus.state !== 'awaiting_confirmation' || !record.authCode) {
+        throw new Error('No sign-in is awaiting confirmation. Check the session status first.');
+      }
+
+      const timings = record.timings;
+      if (timings && record.approvedAt !== undefined) {
+        timings.confirmationWaitMs = Math.round(Date.now() - record.approvedAt);
+      }
+      const authCode = record.authCode;
+      const controller = new AbortController();
+      let saved: { revision: string };
+      let backend: string;
+      try {
+        const target = await assertTargetMatches(record);
+        if (Date.now() >= record.expiresAt) {
+          removeSessionRecord(dir, sessionId);
+          const expired = buildStatus(record, 'expired');
+          publishStateless(dir, expired);
+          return finish(expired);
+        }
+        // Scrub the single-use authorization code from disk before exchanging it so
+        // an interrupted confirm can never replay or leave authCode on disk.
+        record.authCode = undefined;
+        writeSessionRecord(dir, record);
+        publishStateless(dir, buildStatus(record, 'connecting'));
+        const credentials = await timed(timings, 'exchange', () => redeemScanChallenge(authCode, controller.signal));
+        const check = await timed(timings, 'credentialVerify', () => verifyCredentials(credentials));
+        if (!check.ok) {
+          throw new LoginError(`Credential verification failed: ${check.reason}`, check.recovery ?? serviceRecovery('verify'));
+        }
+        saved = await withRequestContext({ profile: record.profile }, () =>
+          timed(timings, 'credentialSave', () => saveCredentialTarget(target, credentials)));
+        backend = target.store?.name ?? 'file';
+      } catch (error) {
+        try { removeSessionRecord(dir, sessionId); } catch { /* Best-effort session cleanup. */ }
+        const recovery = loginRecovery(error);
+        if (error instanceof CredentialSyncError) {
+          const unsynced = buildStatus(record, 'saved_unsynced', { message: error.message, recovery });
+          try { publishStateless(dir, unsynced); } catch { /* Preserve the actual commit outcome. */ }
+          return finish(unsynced);
+        }
+        if (error instanceof CredentialMutationUncertainError) {
+          const uncertain = buildStatus(record, 'verification_required', { message: error.message, recovery });
+          try { publishStateless(dir, uncertain); } catch { /* Preserve the actual commit outcome. */ }
+          return finish(uncertain);
+        }
+        const failed = buildStatus(record, 'failed', {
+          message: error instanceof Error && error instanceof CredentialScopeChangedError ? error.message : undefined,
+          recovery,
+        });
+        try { publishStateless(dir, failed); } catch { /* Keep the original failure state. */ }
+        return finish(failed);
+      }
+
+      // Credentials are already durably saved. Never convert a post-commit
+      // session cleanup or receipt publish error into a failed login.
+      const connected = buildStatus(record, 'connected', { backend });
+      try {
+        removeSessionRecord(dir, sessionId);
+      } catch {
+        connected.message += ' Local QR session cleanup could not complete.';
+      }
+      try {
+        publishStateless(dir, connected, saved.revision);
+      } catch {
+        // Remove stale "connecting" receipt if possible so later status checks
+        // do not misreport a committed login as interrupted/failed.
+        try { fs.rmSync(path.join(dir, 'status.json'), removeOptions); } catch { /* Ignore cleanup error. */ }
+        connected.message += ' Local QR status receipt could not be updated.';
+      }
+      return finish(connected);
     }
 
-    // action === 'confirm'
+    const current = await refreshStateless(dir, lockedStatus, record);
+    if (action === 'status') return finish(current);
+
+    if (current.state !== 'waiting_scan' || !record.qrContent || Date.now() >= record.expiresAt) {
+      throw new Error('Only a live, unscanned QR can be shown.');
+    }
     if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) {
       throw new Error('Remove SWITCHBOT_TOKEN and SWITCHBOT_SECRET before confirming; they override the selected destination.');
     }
-    if (current.state !== 'awaiting_confirmation' || !record.authCode) {
-      throw new Error('No sign-in is awaiting confirmation. Check the session status first.');
+    try {
+      await assertTargetMatches(record);
+    } catch {
+      removeSessionRecord(dir, sessionId);
+      publishStateless(dir, buildStatus(record, 'changed'));
+      throw new Error('Only a live, unscanned QR can be shown.');
     }
     if (Date.now() >= record.expiresAt) {
       removeSessionRecord(dir, sessionId);
-      const expired = buildStatus(record, 'expired');
-      publishStateless(dir, expired);
-      return finish(expired);
+      publishStateless(dir, buildStatus(record, 'expired'));
+      throw new Error('Only a live, unscanned QR can be shown.');
     }
-
-    const timings = record.timings;
-    if (timings && record.approvedAt !== undefined) {
-      timings.confirmationWaitMs = Math.round(Date.now() - record.approvedAt);
-    }
-    const authCode = record.authCode;
-    const controller = new AbortController();
-    let saved: { revision: string };
-    let backend: string;
-    try {
-      const target = await assertTargetMatches(record);
-      // Scrub the single-use authorization code from disk before exchanging it so
-      // an interrupted confirm can never replay or leave authCode on disk.
-      record.authCode = undefined;
-      writeSessionRecord(dir, record);
-      publishStateless(dir, buildStatus(record, 'connecting'));
-      const credentials = await timed(timings, 'exchange', () => redeemScanChallenge(authCode, controller.signal));
-      const check = await timed(timings, 'credentialVerify', () => verifyCredentials(credentials));
-      if (!check.ok) {
-        throw new LoginError(`Credential verification failed: ${check.reason}`, check.recovery ?? serviceRecovery('verify'));
-      }
-      saved = await withRequestContext({ profile: record.profile }, () =>
-        timed(timings, 'credentialSave', () => saveCredentialTarget(target, credentials)));
-      backend = target.store?.name ?? 'file';
-    } catch (error) {
-      try { removeSessionRecord(dir, sessionId); } catch { /* Best-effort session cleanup. */ }
-      const recovery = loginRecovery(error);
-      if (error instanceof CredentialSyncError) {
-        const unsynced = buildStatus(record, 'saved_unsynced', { message: error.message, recovery });
-        try { publishStateless(dir, unsynced); } catch { /* Preserve the actual commit outcome. */ }
-        return finish(unsynced);
-      }
-      if (error instanceof CredentialMutationUncertainError) {
-        const uncertain = buildStatus(record, 'verification_required', { message: error.message, recovery });
-        try { publishStateless(dir, uncertain); } catch { /* Preserve the actual commit outcome. */ }
-        return finish(uncertain);
-      }
-      const failed = buildStatus(record, 'failed', {
-        message: error instanceof Error && error instanceof CredentialScopeChangedError ? error.message : undefined,
-        recovery,
-      });
-      try { publishStateless(dir, failed); } catch { /* Keep the original failure state. */ }
-      return finish(failed);
-    }
-
-    // Credentials are already durably saved. Never convert a post-commit
-    // session cleanup or receipt publish error into a failed login.
-    const connected = buildStatus(record, 'connected', { backend });
-    try {
-      removeSessionRecord(dir, sessionId);
-    } catch {
-      connected.message += ' Local QR session cleanup could not complete.';
-    }
-    try {
-      publishStateless(dir, connected, saved.revision);
-    } catch {
-      // Remove stale "connecting" receipt if possible so later status checks
-      // do not misreport a committed login as interrupted/failed.
-      try { fs.rmSync(path.join(dir, 'status.json'), removeOptions); } catch { /* Ignore cleanup error. */ }
-      connected.message += ' Local QR status receipt could not be updated.';
-    }
-    return finish(connected);
+    const qrText = renderQrText(
+      QRCode.create(record.qrContent, { errorCorrectionLevel: 'L' }).modules,
+      'chat',
+      action === 'compact',
+    );
+    return finish({ ...current, qrText });
   } finally {
     unlock();
   }
