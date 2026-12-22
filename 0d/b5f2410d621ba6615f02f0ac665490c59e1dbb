@@ -1,0 +1,24 @@
+CHANGELOG.md
+  h_dab4e149c2c598 15
+docs/agent-guide.md
+  h_dab4e149c2c598 298-312
+src/auth/background-scan-login.ts
+  h_dab4e149c2c598 273,276-277,288-293
+src/auth/stateless-scan-login.ts
+  h_dab4e149c2c598 252-254,258-260,346-351,511,515,517-530,533-535,537-580,582-589,591-599,602-609,612,614-616,618-628
+tests/auth/stateless-scan-login.test.ts
+  h_dab4e149c2c598 236-324
+tests/commands/scan-login.test.ts
+  h_dab4e149c2c598 1094-1175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0db5f2410d621ba6615f02f0ac665490c59e1dbb",
+  "prompts": {},
+  "humans": {
+    "h_dab4e149c2c598": {
+      "author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
