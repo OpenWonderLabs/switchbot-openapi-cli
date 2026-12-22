@@ -1,0 +1,18 @@
+src/auth/stateless-scan-login.ts
+  h_dab4e149c2c598 447-454,460,462
+tests/auth/qr-text.test.ts
+  h_dab4e149c2c598 4,6,196-209
+tests/auth/stateless-scan-login.test.ts
+  h_dab4e149c2c598 1-249
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7a4989fa6d48a5c9a7675f7f8738208f5c10497a",
+  "prompts": {},
+  "humans": {
+    "h_dab4e149c2c598": {
+      "author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
