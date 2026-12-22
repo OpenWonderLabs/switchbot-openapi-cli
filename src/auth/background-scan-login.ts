@@ -395,10 +395,19 @@ function aliasScanStatus() {
   if (stateless) return publicSummary(stateless);
 }
 
+// A selector's text receipt can outlive its ticket after another selector
+// takes over the same destination. CLI and MCP must agree on local activity.
+function activeLocalStatus(dir: string, record: Receipt | undefined) {
+  if (!record) return;
+  const status = record.stateless ? statelessSnapshot(dir, record) : record.status;
+  if (running.has(status.state)) return status;
+}
+
 export function externalScanStatus() {
   try {
-    const status = readReceipt(sessionDir());
-    if (status && running.has(status.state)) return publicSummary(status);
+    const dir = sessionDir();
+    const status = activeLocalStatus(dir, readReceiptRecord(dir));
+    if (status) return publicSummary(status);
   } catch { /* A dead worker must not hide a live login at another selector. */ }
   return aliasScanStatus();
 }
@@ -450,12 +459,9 @@ export async function controlBackgroundScan(action: 'status' | 'confirm' | 'canc
   }
   const initialRecord = readReceiptRecord(dir);
   const unscopedStatus = action === 'status' && id === undefined;
-  if (unscopedStatus) {
-    const local = initialRecord?.stateless ? statelessSnapshot(dir, initialRecord) : initialRecord?.status;
-    if (!local || !running.has(local.state)) {
-      const external = aliasScanStatus();
-      if (external) return external;
-    }
+  if (unscopedStatus && !activeLocalStatus(dir, initialRecord)) {
+    const external = aliasScanStatus();
+    if (external) return external;
   }
   if (initialRecord?.stateless) {
     const result = await controlStatelessScan(dir, initialRecord, action, id, includeTimings, offlineOnly);

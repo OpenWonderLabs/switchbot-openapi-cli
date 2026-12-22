@@ -2198,6 +2198,49 @@ describe('trusted agent QR login', () => {
       expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(mode !== 'keychain');
     }, 15_000);
 
+  qrTest.each(['profile', 'config'])('reports the new MCP owner after a live %s text target changes', async kind => {
+    const profile = ['--profile', 'work'];
+    const target = join(home, '.switchbot', 'profiles', 'work.json');
+    const file = ['--config', target];
+    const [origin, alias] = kind === 'profile' ? [profile, file] : [file, profile];
+    // Keep the original receipt well inside its deadline throughout the handoff.
+    const terminal = { ...windowsTerminal, QR_TEST_CLOCK_OFFSET: '60000' };
+    const text = (...args: string[]) => cli([...origin, 'auth', 'qr', '--json', ...args], 'scanned', 8_000, terminal);
+    const old = privateStart(await text('--no-wait'));
+    expect(old.presentation.kind).toBe('inline_text');
+    expect(JSON.parse((await text('--status', old.sessionId)).out).data.state).toBe('waiting_app');
+    const observer = await localClient(['--agent-qr', ...origin], 'linked');
+    expect((await loginAction(observer, 'status')).structuredContent).toMatchObject({
+      state: 'waiting_app', owner: 'cli', nextAction: 'return_to_owner',
+    });
+
+    mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+    const replacement = JSON.stringify({ token: 'fixture-other', secret: 'fixture-secret' });
+    writeFileSync(target, replacement);
+    const invalidated = await loginAction(observer, 'status');
+    const owner = await localClient(['--agent-qr', ...alias], 'linked');
+    const active = await loginAction(owner, 'start');
+    const id = active.structuredContent!.sessionId as string;
+    expect(active.structuredContent).toMatchObject({ state: 'waiting_scan', nextAction: 'present_qr' });
+    const external = await loginAction(observer, 'status');
+    expect(external.structuredContent).toMatchObject({ state: 'waiting_scan', owner: 'mcp', nextAction: 'return_to_owner' });
+    expect(invalidated.structuredContent?.state).toBe('idle');
+    const output = JSON.stringify(external);
+    expect(output).not.toMatch(/sessionId|qrPng|qrText|verificationUrl|https?:|fixture-|iVBOR/);
+    expect(output).not.toContain(id);
+    expect(output).not.toContain(old.sessionId);
+    for (const action of ['status', 'show', 'confirm', 'cancel'] as const) {
+      expect((await loginAction(observer, action, id)).isError).toBe(true);
+    }
+    expect(JSON.parse((await qr(...origin, '--status', old.sessionId)).out).data)
+      .toMatchObject({ state: 'expired', sessionId: old.sessionId });
+    expect((await loginAction(owner, 'status')).structuredContent).toMatchObject({ sessionId: id, state: 'waiting_scan' });
+    expect((await loginAction(owner, 'cancel', id)).structuredContent?.state).toBe('cancelled');
+    expect((await loginAction(observer, 'status')).structuredContent?.state).toBe('idle');
+    expect(readFileSync(target, 'utf8')).toBe(replacement);
+    expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('11');
+  }, 15_000);
+
   qrTest.each(['profile', 'config'])('finds the alias worker after an unobserved %s text expiry', async kind => {
     const profile = ['--profile', 'work'];
     const file = ['--config', join(home, '.switchbot', 'profiles', 'work.json')];
