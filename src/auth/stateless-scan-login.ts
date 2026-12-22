@@ -416,6 +416,19 @@ function readLatestReceipt(dir: string): Receipt | undefined {
   }
 }
 
+// A worker at another selector can retire the ticket while leaving status.json
+// untouched. Apply the same read-only checks before waiting and on timeout.
+export function statelessSnapshot(dir: string, receipt: Receipt, id?: string): AgentScanStatus & { display?: 'text_sent' } {
+  const current = normalizeCommittedReceipt(receipt);
+  if (id !== undefined && current.sessionId !== id) throw new Error(inactive);
+  if (!running.has(current.state)) return current;
+  const record = readSessionRecord(dir, current.sessionId);
+  if (!record) return { ...current, state: 'expired', display: undefined, message: 'The QR login expired. Start a new login.' };
+  if (Date.now() >= record.expiresAt) return buildStatus(record, 'expired');
+  if (!isDisplayUnchanged(record)) return buildStatus(record, 'changed');
+  return current;
+}
+
 function ownsConfirmation(dir: string, receipt: Receipt, record: StatelessSessionRecord): boolean {
   const { status } = receipt;
   const owner = activeStatelessOwner();
@@ -467,20 +480,7 @@ export async function controlStatelessScan(
   // Offline status (agent-bootstrap) and --dry-run status must never acquire
   // write locks, delete .session files, or mutate status.json.
   if (action === 'status' && (offlineOnly || isDryRun())) {
-    const latest = readLatestReceipt(dir) ?? receipt;
-    const current = normalizeCommittedReceipt(latest);
-    if (id !== undefined && current.sessionId !== id) throw new Error(inactive);
-    if (!running.has(current.state)) return finish(current);
-    const record = readSessionRecord(dir, current.sessionId);
-    if (!record || Date.now() >= record.expiresAt) {
-      return finish(record
-        ? buildStatus(record, 'expired')
-        : { ...current, state: 'expired', display: undefined, message: 'The QR login expired. Start a new login.' });
-    }
-    if (!isDisplayUnchanged(record)) {
-      return finish(buildStatus(record, 'changed'));
-    }
-    return finish(current);
+    return finish(statelessSnapshot(dir, readLatestReceipt(dir) ?? receipt, id));
   }
 
   let compromised = false;
@@ -493,10 +493,7 @@ export async function controlStatelessScan(
       if (!(error instanceof LoginError && error.recovery?.reason === 'AUTH_SESSION_ACTIVE')) throw error;
       if (Date.now() >= deadline) {
         if (action === 'status') {
-          const latest = readLatestReceipt(dir) ?? receipt;
-          const snapshot = normalizeCommittedReceipt(latest);
-          if (id !== undefined && snapshot.sessionId !== id) throw new Error(inactive);
-          return finish(snapshot);
+          return finish(statelessSnapshot(dir, readLatestReceipt(dir) ?? receipt, id));
         }
         throw error;
       }

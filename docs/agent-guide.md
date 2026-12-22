@@ -345,9 +345,11 @@ requested; `page_requested` is not approval.
    Never replay an action that may already have been dispatched.
 
 For an explicit redisplay request in `waiting_scan`, reuse the private image
-or offer `switchbot auth qr --show <sessionId> --ascii` for a Codex preview.
-Only if the user requests a browser, run `switchbot auth qr --show
-<sessionId> --browser` on the original CLI host.
+or use `switchbot auth qr --show <sessionId> --ascii` when `ascii` is listed.
+A stateless text QR supports only `--ascii`. Check the same destination with
+`agent-bootstrap --sections auth`. Only if the user requests a browser and
+`data.auth.redisplayModes` includes `browser`, run
+`switchbot auth qr --show <sessionId> --browser` on the original CLI host.
 The browser page only displays the QR. Confirm through the original session.
 An inline MCP client that advertises `show` can redisplay the image with
 `{"action":"show","sessionId":"<id>"}` on the same connection. A second

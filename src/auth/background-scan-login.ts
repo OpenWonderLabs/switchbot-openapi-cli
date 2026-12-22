@@ -12,7 +12,7 @@ import { canonicalPath, readConfigForUpdate } from '../credentials/files.js';
 import { startAgentScan, type DisplayState, type AgentScanLogin, type AgentScanStart, type AgentScanStatus } from './agent-scan-login.js';
 import type { LoginTimings } from './login-timings.js';
 import type { ScanLoginOptions } from './scan-session.js';
-import { activeStatelessStatus, controlStatelessScan, startStatelessTextScan } from './stateless-scan-login.js';
+import { activeStatelessStatus, controlStatelessScan, startStatelessTextScan, statelessSnapshot } from './stateless-scan-login.js';
 import { getActiveProfile } from '../lib/request-context.js';
 
 // One short-lived worker per account. Grants, polling tokens and OAuth state stay
@@ -449,12 +449,19 @@ export async function controlBackgroundScan(action: 'status' | 'confirm' | 'canc
     }
   }
   const initialRecord = readReceiptRecord(dir);
-  if (action === 'status' && id === undefined && (!initialRecord || !running.has(initialRecord.status.state))) {
-    const external = aliasScanStatus();
-    if (external) return external;
+  const unscopedStatus = action === 'status' && id === undefined;
+  if (unscopedStatus) {
+    const local = initialRecord?.stateless ? statelessSnapshot(dir, initialRecord) : initialRecord?.status;
+    if (!local || !running.has(local.state)) {
+      const external = aliasScanStatus();
+      if (external) return external;
+    }
   }
   if (initialRecord?.stateless) {
-    return controlStatelessScan(dir, initialRecord, action, id, includeTimings, offlineOnly);
+    const result = await controlStatelessScan(dir, initialRecord, action, id, includeTimings, offlineOnly);
+    // The old session may also have expired while waiting for the shared lock.
+    if (unscopedStatus && !running.has(result.state)) return aliasScanStatus() ?? result;
+    return result;
   }
   const read = () => {
     const status = readReceipt(dir);

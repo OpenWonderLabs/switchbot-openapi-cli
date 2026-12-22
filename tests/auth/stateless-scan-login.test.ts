@@ -45,7 +45,7 @@ import {
   type Receipt,
 } from '../../src/auth/scan-lock.js';
 import * as locks from '../../src/auth/scan-lock.js';
-import { startBackgroundScan } from '../../src/auth/background-scan-login.js';
+import { controlBackgroundScan, startBackgroundScan } from '../../src/auth/background-scan-login.js';
 import * as targets from '../../src/credentials/target.js';
 import { LoginError } from '../../src/auth/login-recovery.js';
 
@@ -406,6 +406,57 @@ describe('stateless text QR login (in-process)', () => {
     });
     await expect(confirm()).rejects.toThrow(/No matching/);
     expect(fs.existsSync(configFile)).toBe(false);
+  });
+
+  it.each(['before', 'during'])('returns the alias worker when a ticket disappears %s lock acquisition', async when => {
+    const { sessionId } = await startStatelessTextScan('default');
+    const dir = sessionDir();
+    const receipt = readReceipt(dir);
+    const alias = path.join(tmpDir, 'alias');
+    const switchToWorker = () => {
+      fs.unlinkSync(path.join(dir, sessionId + '.session'));
+      fs.mkdirSync(alias);
+      fs.mkdirSync(alias + '.lock');
+      publish(alias, { status: { ...receipt.status, sessionId: 'private-worker-id' }, workerPid: process.pid });
+    };
+    vi.spyOn(locks, 'aliasSessionDirs').mockReturnValue([alias]);
+    const unlock = lockSession(dir, () => {}, true);
+    const acquire = vi.spyOn(locks, 'lockSession');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      if (when === 'before') switchToWorker();
+      const queued = controlBackgroundScan('status');
+      if (when === 'during') switchToWorker();
+      clock.mockReturnValue(now + 1_501);
+      const result = await queued;
+      if (when === 'before') expect(acquire).not.toHaveBeenCalled();
+      else expect(acquire).toHaveBeenCalled();
+      expect(result).toMatchObject({ owner: 'cli', state: 'waiting_scan' });
+      expect(result).not.toHaveProperty('sessionId');
+      expect(readReceipt(dir)).toEqual(receipt);
+    } finally { unlock(); }
+  });
+
+  it.each(['expired', 'missing', 'changed'])('rechecks %s text sessions on status lock timeout', async reason => {
+    if (reason === 'expired') exchangeMocks.createScanChallenge.mockResolvedValueOnce({
+      qrContent: 'https://example.test/scan/short', qrToken: 'fixture', expiresAt: Date.now() + 2_000, pollMs: 1_000,
+    });
+    const { sessionId } = await startStatelessTextScan('default');
+    const dir = sessionDir();
+    const receipt = readReceipt(dir);
+    const unlock = lockSession(dir, () => {}, true);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const queued = controlStatelessScan(dir, receipt, 'status', sessionId);
+      if (reason === 'missing') fs.unlinkSync(path.join(dir, sessionId + '.session'));
+      if (reason === 'changed') fs.writeFileSync(configFile, '{}');
+      clock.mockReturnValue(reason === 'expired' ? activeStatelessOwner()!.expiresAt : now + 1_501);
+      expect(await queued).toMatchObject({ sessionId, state: reason === 'changed' ? 'changed' : 'expired' });
+      expect(readReceipt(dir)).toEqual(receipt);
+      expect(exchangeMocks.pollScanChallenge).not.toHaveBeenCalled();
+    } finally { unlock(); }
   });
 
   it('times out without retaining a queued confirmation', async () => {

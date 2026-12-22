@@ -22,7 +22,7 @@ const boundaries = `
   const mode = process.env.QR_TEST_MODE;
   // Keep the fictional service clock monotonic across host wall-clock corrections.
   // Real timers and countdown assertions still run; production clocks are untouched.
-  const clockEpoch = Date.now() - performance.now();
+  const clockEpoch = Date.now() - performance.now() + Number(process.env.QR_TEST_CLOCK_OFFSET ?? 0);
   Date.now = () => Math.floor(clockEpoch + performance.now());
   const event = (kind, pid = process.pid) => {
     try { fs.appendFileSync(process.env.HOME + '/fixture-processes.jsonl', JSON.stringify({ kind, pid }) + '\\n'); } catch {}
@@ -2197,6 +2197,47 @@ describe('trusted agent QR login', () => {
       expect(saved).toMatchObject({ state: 'connected', backend: mode === 'keychain' ? 'secret-service' : 'file' });
       expect(existsSync(join(home, '.switchbot', 'profiles', 'work.json'))).toBe(mode !== 'keychain');
     }, 15_000);
+
+  qrTest.each(['profile', 'config'])('finds the alias worker after an unobserved %s text expiry', async kind => {
+    const profile = ['--profile', 'work'];
+    const file = ['--config', join(home, '.switchbot', 'profiles', 'work.json')];
+    const [origin, alias] = kind === 'profile' ? [profile, file] : [file, profile];
+    // Only the first process runs in the past. No status call retires its receipt.
+    const old = privateStart(await cli([...origin, 'auth', 'qr', '--no-wait', '--json'], 'linked', 8_000,
+      { ...windowsTerminal, QR_TEST_CLOCK_OFFSET: '-60000' }));
+    expect(old.presentation.kind).toBe('inline_text');
+    const active = await background('linked', ...alias);
+    const status = await qr(...origin, '--status');
+    const summary = await cli([...origin, 'agent-bootstrap', '--sections', 'auth']);
+    const client = await localClient(['--agent-qr', ...origin], 'linked');
+    const external = await loginAction(client, 'status');
+    const expected = { state: 'waiting_scan', owner: 'cli', nextAction: 'return_to_owner' };
+    expect(JSON.parse(status.out).data).toMatchObject(expected);
+    expect(external.structuredContent).toMatchObject(expected);
+    expect(JSON.parse(summary.out).data.auth).toMatchObject({
+      qrSessionState: 'waiting_scan', nextAction: 'return_to_owner', redisplayModes: [],
+    });
+    const publicOutput = status.out + summary.out + JSON.stringify(external);
+    expect(publicOutput).not.toMatch(/sessionId|qrPng|qrText|verificationUrl|fixture-|iVBOR|start_private_qr/);
+    expect(publicOutput).not.toContain(active.sessionId);
+    expect(publicOutput).not.toContain(old.sessionId);
+    expect(JSON.parse((await qr(...origin, '--status', old.sessionId)).out).data)
+      .toMatchObject({ state: 'expired', sessionId: old.sessionId });
+    for (const action of ['--status', '--confirm', '--cancel']) {
+      expect((await qr(...origin, action, active.sessionId)).code).toBe(1);
+    }
+    expect(JSON.parse((await qr('--profile', 'other', '--status')).out).data.state).toBe('idle');
+    expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('11');
+    expect((await qr(...alias, '--cancel', active.sessionId)).code).toBe(0);
+  }, 15_000);
+
+  it('requires both browser capability and an explicit request in the guide redisplay instructions', () => {
+    const guide = readFileSync(join(process.cwd(), 'docs/agent-guide.md'), 'utf8');
+    const paragraph = guide.split('\n\n').find(part => part.startsWith('For an explicit redisplay request'));
+    const instructions = paragraph?.replace(/\s+/g, ' ');
+    expect(instructions).toMatch(/stateless text QR supports only `--ascii`/i);
+    expect(instructions).toMatch(/Only if the user requests a browser and `data.auth.redisplayModes` includes `browser`, run `switchbot auth qr --show <sessionId> --browser`/);
+  });
 
   qrTest.each(['profile', 'config'])('returns to the original %s for the same physical target', async kind => {
     const profile = ['--profile', 'work'];
