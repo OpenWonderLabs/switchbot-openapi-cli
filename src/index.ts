@@ -8,7 +8,7 @@ import { CredentialChangePendingError, CredentialScopeChangedError, readCredenti
 import { CredentialStateError } from './credentials/files.js';
 import { getConfigPath } from './utils/flags.js';
 import { getActiveProfile } from './lib/request-context.js';
-import { agentLoginFlow, cliSignInHint, codexQrMode } from './install/auth-hint.js';
+import { agentLoginFlow, agentQrMode, cliSignInHint } from './install/auth-hint.js';
 
 // Early initialization: check for --no-color flag or NO_COLOR env var and disable chalk.
 // This must happen before any commands run so all chalk output is affected.
@@ -38,7 +38,7 @@ program.hook('preAction', async (_, command) => {
 
 program.addHelpText('after', () => `
 Credentials:
-  ${codexQrMode() ? cliSignInHint('AUTH_REQUIRED') : `In a private terminal, use 'switchbot auth qr' to scan or click the SwitchBot sign-in link.
+  ${agentQrMode() ? cliSignInHint('AUTH_REQUIRED') : `In a private terminal, use 'switchbot auth qr' to scan or click the SwitchBot sign-in link.
   For a user device task blocked by missing credentials in trusted private chat,
   run 'switchbot auth login --agent --json' and follow data.agentInstructions.
   For text-only chat use 'switchbot auth login --agent --format markdown' and copy the QR code block verbatim.
@@ -57,7 +57,7 @@ Environment:
   NO_COLOR                 disable ANSI colors (auto-respected via chalk)
 
 Examples:
-  $ switchbot ${codexQrMode() ? agentLoginFlow.start.join(' ') : 'auth qr\n  $ switchbot config set-token <token> <secret>'}
+  $ switchbot ${agentQrMode() ? agentLoginFlow.start.join(' ') : 'auth qr\n  $ switchbot config set-token <token> <secret>'}
   $ switchbot devices list
   $ switchbot devices list --json | jq '.data.deviceList[].deviceId'
   $ switchbot devices describe <deviceId>         # what commands does this device support?

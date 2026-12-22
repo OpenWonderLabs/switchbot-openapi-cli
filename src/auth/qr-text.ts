@@ -13,23 +13,39 @@ function hasKittyGraphics(): boolean {
     /kitty|ghostty|wezterm/i.test(env.TERM ?? '') || /^(kitty|ghostty|wezterm)$/i.test(env.TERM_PROGRAM ?? ''));
 }
 
+export type DetectedAgent = 'codex' | 'claude-code' | 'gemini' | 'opencode' | 'cursor' | 'antigravity';
+
+export function detectedAgent(): DetectedAgent | undefined {
+  const env = process.env;
+  if (env.CODEX_THREAD_ID || env.CODEX_CI === '1') return 'codex';
+  if (env.CLAUDECODE === '1' || env.CLAUDE_CODE_ENTRYPOINT) return 'claude-code';
+  if (env.GEMINI_CLI === '1') return 'gemini';
+  if (env.OPENCODE === '1') return 'opencode';
+  if (env.CURSOR_AGENT === '1') return 'cursor';
+  if (env.ANTIGRAVITY_AGENT === '1') return 'antigravity';
+  return undefined;
+}
+
 /** The tool PTY cannot acknowledge a chat preview. Prefer standard text
  * unless the local client advertises graphics or a desktop display. */
 export function preferTextQr(): boolean {
   const env = process.env;
   if (env.SWITCHBOT_QR_MODE === 'text') return true;
   if (env.SWITCHBOT_QR_MODE === 'image' || hasKittyGraphics()) return false;
+  if (process.platform === 'win32') return true;
   return !env.TERM || env.TERM === 'dumb' || !(env.DISPLAY || env.WAYLAND_DISPLAY) ||
     !!(env.WT_SESSION || env.WSL_DISTRO_NAME || env.WSL_INTEROP ||
       /^WindowsTerminal$/i.test(env.TERM_PROGRAM ?? ''));
 }
 
-/** Only the text renderer needs to know whether the font likely supports octants. */
+/** Unicode 16 block octants (U+1CD00..U+1CDE5) require both a font with
+ * Unicode 16 glyphs and Unicode 16 width tables. Default to universal half
+ * blocks; opt in explicitly with SWITCHBOT_QR_COMPACT=1 on a capable terminal. */
 export function useCompactQr(): boolean {
   const env = process.env;
-  if (!env.WT_SESSION || env.SWITCHBOT_QR_COMPACT === '0' || isRemoteTerminal() || hasKittyGraphics()) return false;
-  // Codex can set TERM=dumb for the tool, not the terminal showing the reply.
-  if (!env.CODEX_THREAD_ID && env.TERM === 'dumb') return false;
+  if (env.SWITCHBOT_QR_COMPACT !== '1' || isRemoteTerminal() || hasKittyGraphics()) return false;
+  // Agents can set TERM=dumb for the tool, not the terminal showing the reply.
+  if (!detectedAgent() && env.TERM === 'dumb') return false;
   return !(env.TMUX || env.TMUX_PANE || env.STY || env.ZELLIJ || env.ZELLIJ_SESSION_NAME ||
     /^(tmux|screen)(-|$)/i.test(env.TERM ?? '') ||
     (env.TERM_PROGRAM && !/^WindowsTerminal$/i.test(env.TERM_PROGRAM)));

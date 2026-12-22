@@ -1,5 +1,5 @@
 import { Command } from 'commander';
-import { agentLoginFlow, cliSignInHint, codexQrMode } from '../install/auth-hint.js';
+import { agentLoginFlow, agentQrMode, cliSignInHint } from '../install/auth-hint.js';
 import { printJson, exitWithError } from '../utils/output.js';
 import { loadCache } from '../devices/cache.js';
 import {
@@ -122,7 +122,7 @@ function localCredentialState(backend?: CredentialsBackend) {
 
 async function authSummary(backend?: CredentialsBackend) {
   const credentialState = localCredentialState(backend);
-  const receipt = await controlBackgroundScan('status').catch(() => undefined);
+  const receipt = await controlBackgroundScan('status', undefined, false, true).catch(() => undefined);
   const qrSessionState = receipt?.state ?? 'unknown';
   const actions = { missing: 'start_private_qr', present: 'continue', partial: 'check_credentials', unknown: 'check_credentials' };
   let nextAction = actions[credentialState];
@@ -133,7 +133,7 @@ async function authSummary(backend?: CredentialsBackend) {
   else if (['unknown', 'verification_required', 'saved_unsynced'].includes(qrSessionState) ||
       (qrSessionState === 'changed' && credentialState !== 'missing')) nextAction = 'check_credentials';
   else if (receipt?.state === 'failed' && credentialState !== 'present') nextAction = receipt.recovery?.action ?? 'check_failure';
-  const mode = codexQrMode();
+  const mode = agentQrMode();
   return {
     credentialState, verification: 'not_checked', qrSessionState,
     preferredMethod: 'qr', presentation: mode === 'image' ? 'local_png' : mode ? 'terminal_or_text' : 'qr_with_optional_browser_link',

@@ -8,7 +8,7 @@ import { parseConfigForUpdate, profileFilePath, writeCredentials } from './crede
 import { readCredentialScope } from './credentials/scope.js';
 import { exitWithError } from './utils/output.js';
 import { LoginError } from './auth/login-recovery.js';
-import { cliSignInHint, cliSignInRecovery, codexCredentialCheck, credentialCommand, signInHint, signInRecovery } from './install/auth-hint.js';
+import { agentCredentialCheck, cliSignInHint, cliSignInRecovery, credentialCommand, mcpSignInHint, signInHint, signInRecovery } from './install/auth-hint.js';
 import { credentialReadFailed, getPrimedCredentials, clearPrimedCredentials, KeychainCredentialsUnavailableError } from './credentials/prime.js';
 
 export interface SwitchBotConfig {
@@ -101,7 +101,9 @@ export function loadConfig(): SwitchBotConfig {
   const target = getConfigPath() ? ' for the specified --config file' : profile ? ` for profile "${profile}"` : '';
   const message = `No credentials configured${target}.`;
   // A signing read can fail even after MCP preflight. Never exit the host or switch transports.
-  if (requestContext.getStore()?.transport === 'mcp') throw new LoginError(message, signInRecovery('AUTH_REQUIRED'));
+  if (requestContext.getStore()?.transport === 'mcp') {
+    throw new LoginError(message, signInRecovery('AUTH_REQUIRED'), mcpSignInHint());
+  }
   exitWithError({
     code: 1, kind: 'runtime', message,
     hint: cliSignInHint('AUTH_REQUIRED'),
@@ -224,7 +226,7 @@ export function getConfigSummary(): ConfigSummary {
   try {
     const cfg = fs.existsSync(file) ? parseConfigForUpdate(fs.readFileSync(file, 'utf-8')) : {};
     if (cfg.token === undefined && cfg.secret === undefined) {
-      return { source: 'none', agentInstructions: codexCredentialCheck() };
+      return { source: 'none', agentInstructions: agentCredentialCheck() };
     }
     if (!hasCredentials(cfg)) return { source: 'invalid', path: file };
     return {

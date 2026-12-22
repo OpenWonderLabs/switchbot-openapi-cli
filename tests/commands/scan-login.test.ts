@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'v
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import QRCode from 'qrcode';
@@ -196,15 +196,24 @@ const boundaries = `
         throw new Error('Unexpected QR request');
       }
       if (JSON.parse(config.data).serviceID !== 'switchbot') throw new Error('Wrong QR sign-in service');
+      writeFileSync(process.env.HOME + '/mock-server-mode', mode ?? '');
+      writeFileSync(process.env.HOME + '/mock-server-polls', '0');
       const qrContent = process.env.QR_TEST_CONTENT ?? 'https://example.test/scan/fixture';
       data = accepted({ qrContent, qrToken: 'fixture-private-qr-token', expiresIn: mode === 'expired' ? 1 : 30, pollInterval: 1 });
     }
     else if (url.endsWith('/scanlogin/status') && config.params?.qrToken === 'fixture-private-qr-token') {
-      if (mode === 'poll-offline') throw new axios.AxiosError('fixture-private-qr-token', 'ETIMEDOUT', config);
-      if (mode === 'scan-back') data = accepted({ status: fs.existsSync(process.env.HOME + '/resume-scan') ? 1 : 2 });
-      else if (mode === 'cancelled') data = accepted({ status: 5 });
-      else if (mode === 'scanned' && polls++ === 0) data = accepted({ status: 2 });
-      else if (['linked', 'agent-open-exit', 'viewer', 'unscanned-no-loopback', 'preview-denied'].includes(mode)) data = accepted({ status: 1 });
+      const savedMode = fs.existsSync(process.env.HOME + '/mock-server-mode')
+        ? fs.readFileSync(process.env.HOME + '/mock-server-mode', 'utf8') : '';
+      const statusMode = (mode && mode !== 'no-scan') ? mode : savedMode;
+      const pollFile = process.env.HOME + '/mock-server-polls';
+      const currentPolls = fs.existsSync(pollFile) ? Number(fs.readFileSync(pollFile, 'utf8')) || 0 : polls;
+      polls = currentPolls + 1;
+      try { writeFileSync(pollFile, String(polls)); } catch {}
+      if (statusMode === 'poll-offline') throw new axios.AxiosError('fixture-private-qr-token', 'ETIMEDOUT', config);
+      if (statusMode === 'scan-back') data = accepted({ status: fs.existsSync(process.env.HOME + '/resume-scan') ? 1 : 2 });
+      else if (statusMode === 'cancelled') data = accepted({ status: 5 });
+      else if (statusMode === 'scanned' && currentPolls === 0) data = accepted({ status: 2 });
+      else if (['linked', 'agent-open-exit', 'viewer', 'unscanned-no-loopback', 'preview-denied'].includes(statusMode)) data = accepted({ status: 1 });
       else data = accepted({ status: 3, authCode: 'fixture-scan-code' });
     }
     else if (url.endsWith('/scanlogin/token')) {
@@ -344,7 +353,9 @@ function processOptions(mode = '') {
       SWITCHBOT_OAUTH_CLIENT_SECRET: 'fixture-client-secret',
       SWITCHBOT_TOKEN_AES_KEY: 'test-only-key123', SWITCHBOT_TOKEN_AES_IV: 'test-only-iv1234',
       QR_TEST_MODE: mode, QR_TEST_URL: urlFile,
-      CODEX_THREAD_ID: '', WT_SESSION: '', SWITCHBOT_QR_COMPACT: '', SWITCHBOT_QR_MODE: '',
+      CODEX_THREAD_ID: '', CODEX_CI: '', CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: '',
+      GEMINI_CLI: '', OPENCODE: '', CURSOR_AGENT: '', ANTIGRAVITY_AGENT: '',
+      WT_SESSION: '', WSL_DISTRO_NAME: '', WSL_INTEROP: '', SWITCHBOT_QR_COMPACT: '', SWITCHBOT_QR_MODE: '',
     },
   };
 }
@@ -361,12 +372,18 @@ interface CliResult {
   err: string;
 }
 
+function hasAgentEnv(env: NodeJS.ProcessEnv): boolean {
+  return !!(env.CODEX_THREAD_ID || env.CODEX_CI === '1' || env.CLAUDECODE === '1' ||
+    env.CLAUDE_CODE_ENTRYPOINT || env.GEMINI_CLI === '1' || env.OPENCODE === '1' ||
+    env.CURSOR_AGENT === '1' || env.ANTIGRAVITY_AGENT === '1');
+}
+
 function cli(args: string[], mode = '', timeoutMs = 8_000, environment?: NodeJS.ProcessEnv) {
   const env: NodeJS.ProcessEnv = { ...process.env, ...processOptions(mode).env, ...environment };
-  if (env.CODEX_THREAD_ID || args.some(arg => (arg === '--agent' && args.includes('login')) || arg === '--no-wait' || arg === '--here' || arg.startsWith('--output'))) env.QR_TEST_PRELOAD = boundaries;
+  if (hasAgentEnv(env) || args.some(arg => (arg === '--agent' && args.includes('login')) || arg === '--no-wait' || arg === '--here' || arg.startsWith('--output'))) env.QR_TEST_PRELOAD = boundaries;
   // Ordinary captured commands must not inherit the developer's controlling
   // terminal. Tests for shared terminals allocate their own PTY below.
-  const child = spawn(process.execPath, cliArgs(...args), { env, detached: process.platform === 'linux' && !!env.CODEX_THREAD_ID });
+  const child = spawn(process.execPath, cliArgs(...args), { env, detached: process.platform === 'linux' && hasAgentEnv(env) });
   children.push(child);
   const command = args.includes('qr') ? 'auth qr ' + (['--status', '--confirm', '--cancel', '--no-wait'].find(flag => args.includes(flag)) ?? 'start')
     : ['install', 'reset', 'devices', 'config', 'mcp'].find(name => args.includes(name)) ?? 'cli';
@@ -586,6 +603,10 @@ describe('trusted agent QR login', () => {
 
   const windowsTerminal = { ...localCodex, WT_SESSION: 'windows-terminal', CI: '1' };
   const windowsImage = { ...windowsTerminal, SWITCHBOT_QR_MODE: 'image' };
+  const compactWindowsTerminal = { ...windowsTerminal, SWITCHBOT_QR_COMPACT: '1' };
+  const codexPngTerminal = process.platform === 'win32'
+    ? { ...localCodex, TERM: 'xterm-kitty', KITTY_WINDOW_ID: '1' }
+    : localCodex;
 
   function localPreview(result: CliResult) {
     expect(result.code).toBe(0);
@@ -629,15 +650,26 @@ describe('trusted agent QR login', () => {
       }
     }, 12_000);
 
-    qrTest('falls back to compact text if a Windows Terminal PNG cannot be saved', async () => {
+    qrTest('falls back to compact text if an opt-in compact Windows Terminal PNG cannot be saved', async () => {
       const payload = 'https://example.test/q/' + 'a'.repeat(62);
       const start = await cli(['auth', 'login', '--agent', '--json'], 'preview-denied', 8_000,
-        { ...windowsImage, QR_TEST_CONTENT: payload });
+        { ...windowsImage, SWITCHBOT_QR_COMPACT: '1', QR_TEST_CONTENT: payload });
       const data = privateStart(start);
       expect(data.presentation.kind).toBe('inline_text');
       expect(start.out).not.toMatch(/file_path|\.png|qrMarkdown|verificationUrl/);
       expectCompactQr(data.qrText, payload);
-      const standard = await cli(['auth', 'qr', '--show', data.sessionId, '--ascii'], 'linked', 8_000, windowsTerminal);
+      expect((await qr('--cancel', data.sessionId)).code).toBe(0);
+    }, 10_000);
+
+    qrTest('returns compact text on opt-in for Windows Terminal JSON login and allows standard --ascii redisplay', async () => {
+      const payload = 'https://example.test/q/' + 'a'.repeat(62);
+      const start = await cli(['auth', 'login', '--agent', '--json'], 'linked', 8_000,
+        { ...compactWindowsTerminal, QR_TEST_CONTENT: payload });
+      const data = privateStart(start);
+      expect(data.presentation.kind).toBe('inline_text');
+      expect(start.out).not.toMatch(/file_path|\.png|qrMarkdown|verificationUrl/);
+      expectCompactQr(data.qrText, payload);
+      const standard = await cli(['auth', 'qr', '--show', data.sessionId, '--ascii'], 'linked', 8_000, compactWindowsTerminal);
       expect(standard.code).toBe(0);
       expectChatQr(standard.out.match(/^```text\n([^`]+)\n```$/m)![1], payload);
       expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
@@ -648,7 +680,7 @@ describe('trusted agent QR login', () => {
       const result = await cli(['auth', 'login', '--agent', '--format', 'markdown'], mode, 8_000,
         { ...windowsTerminal, TERM_PROGRAM: 'WindowsTerminal' });
       expect(result.code).toBe(0);
-      expectCompactQr(result.out.match(/^```text\n([^`]+)\n```$/m)![1], 'https://example.test/scan/fixture');
+      expectChatQr(result.out.match(/^```text\n([^`]+)\n```$/m)![1], 'https://example.test/scan/fixture');
       const id = result.out.match(/sessionId=([a-f0-9-]{36})/)![1];
       await waitForState(id, mode === 'expired' ? 'expired' : 'waiting_app');
       const denied = await qr('--show', id, '--ascii');
@@ -659,9 +691,10 @@ describe('trusted agent QR login', () => {
     }, 10_000);
 
     qrTest.each([
-      { env: windowsTerminal, compact: true },
-      { env: { ...windowsTerminal, TERM: 'dumb', CODEX_CI: '1' }, compact: true },
-      { env: { ...windowsTerminal, TMUX: 'multiplexer' }, compact: false },
+      { env: windowsTerminal, compact: false },
+      { env: compactWindowsTerminal, compact: true },
+      { env: { ...compactWindowsTerminal, TERM: 'dumb', CODEX_CI: '1' }, compact: true },
+      { env: { ...compactWindowsTerminal, TMUX: 'multiplexer' }, compact: false },
       { env: { ...localCodex, WSL_INTEROP: 'wsl' }, compact: false },
     ])('delivers a complete QR rather than an image label for a Windows or WSL device task (case %#)', async ({ env, compact }) => {
       const blocked = await cli(['--no-cache', 'devices', 'list', '--json'], 'no-scan', 8_000, env);
@@ -687,6 +720,44 @@ describe('trusted agent QR login', () => {
       expect(existsSync(join(home, 'terminal-launch'))).toBe(false);
       expect((await qr('--cancel', id)).code).toBe(0);
     }, 12_000);
+
+    qrTest.each([
+      { name: 'Claude Code', env: { CLAUDECODE: '1', WT_SESSION: 'windows-terminal' } },
+      { name: 'Gemini CLI', env: { GEMINI_CLI: '1', WSL_DISTRO_NAME: 'Ubuntu' } },
+      { name: 'Cursor Agent', env: { CURSOR_AGENT: '1' } },
+      { name: 'OpenCode', env: { OPENCODE: '1' } },
+      { name: 'Antigravity', env: { ANTIGRAVITY_AGENT: '1', WSL_INTEROP: 'wsl' } },
+    ])('defaults $name on WSL/Windows to non-blocking standard text QR without opening a browser', async ({ env }) => {
+      const blocked = await cli(['--no-cache', 'devices', 'list', '--json'], 'no-scan', 8_000, env);
+      const { recovery, hint } = JSON.parse(blocked.out).error;
+      expect(recovery).toMatchObject({
+        reason: 'AUTH_REQUIRED', action: 'start_private_qr',
+        agentCommand: ['auth', 'login', '--agent', '--format', 'markdown'],
+      });
+      expect(hint).toMatch(/auth login --agent --format markdown.*non-destructive/);
+
+      const bootstrap = await cli(['agent-bootstrap', '--sections', 'auth'], 'no-scan', 8_000, env);
+      expect(JSON.parse(bootstrap.out).data.auth).toMatchObject({
+        presentation: 'terminal_or_text', agentCommand: recovery.agentCommand,
+      });
+
+      const direct = await cli(['auth', 'login'], 'linked', 8_000, env);
+      expect(direct.code).toBe(0);
+      expect(direct.out + direct.err).not.toMatch(/!\[|file_path|\.png|https?:|verificationUrl|iVBOR|Ctrl\+T/);
+      expectChatQr(direct.out.match(/^```text\n([^`]+)\n```$/m)![1]);
+      const id = direct.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+      expect(existsSync(urlFile)).toBe(false);
+      expect((await qr('--cancel', id)).code).toBe(0);
+
+      const jsonStart = await cli(['auth', 'login', '--agent', '--json'], 'linked', 8_000, env);
+      const data = privateStart(jsonStart);
+      expect(data.presentation.kind).toBe('inline_text');
+      expect(data.qrPng).toBeUndefined();
+      expect(data.file_path).toBeUndefined();
+      expectChatQr(data.qrText);
+      expect(existsSync(urlFile)).toBe(false);
+      expect((await qr('--cancel', data.sessionId)).code).toBe(0);
+    }, 15_000);
 
     qrTest.each([
       imageTerminal, { ...imageTerminal, WT_SESSION: 'inherited', WSL_INTEROP: 'wsl' },
@@ -736,131 +807,27 @@ describe('trusted agent QR login', () => {
       expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
       expect((await qr('--cancel', data.sessionId)).code).toBe(0);
     }, 10_000);
-  });
-
-  describe.skipIf(process.platform !== 'linux')('Codex current terminal', () => {
-    // The shell owns the foreground PTY. Capture CLI output separately just as
-    // an agent does, so we can tell what actually reached the user's screen.
-    async function captured(flags: string[], options: {
-      size?: string; detached?: boolean; toolPty?: boolean; env?: NodeJS.ProcessEnv;
-      profile?: boolean; mode?: string;
-    } = {}) {
-      const payload = 'https://example.test/scan/fixture' + 'x'.repeat(52);
-      const target = options.profile ? '--profile work' : '--config "$CONFIG"';
-      const redirect = options.toolPty ? '' : ' >"$HOME/result" 2>"$HOME/errors"';
-      const child = spawn('/usr/bin/script', ['-qefc',
-        `stty ${options.size ?? 'cols 80 rows 24'}; ${options.detached ? 'setsid ' : ''}"$NODE" --input-type=module --eval "$SETUP" -- ${target} auth ${flags.join(' ')}${redirect}; exit $?`,
-        '/dev/null',
-      ], { env: {
-        ...process.env, ...processOptions(options.mode ?? 'preview-denied').env, ...localCodex, ...options.env,
-        CONFIG: config, NODE: process.execPath, SETUP: setup, QR_TEST_PRELOAD: boundaries, QR_TEST_CONTENT: payload,
-      } });
-      children.push(child);
-      let screen = '';
-      child.stdout.setEncoding('utf8').on('data', chunk => { screen += chunk; });
-      expect((await once(child, 'close'))[0]).toBe(0);
-      const out = options.toolPty ? screen.replaceAll('\r', '') : readFileSync(join(home, 'result'), 'utf8');
-      const err = options.toolPty ? '' : readFileSync(join(home, 'errors'), 'utf8');
-      expect(existsSync(join(home, 'terminal-launch'))).toBe(false);
-      expect(existsSync(urlFile)).toBe(false);
-      expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
-      return { out, err, screen: screen.replaceAll('\r', ''), payload };
-    }
-
-    qrTest.each([['qr', '--no-wait', '--json'], ['login', '--agent', '--json'], ['login', '--agent', '--format', 'markdown']])(
-      'writes a complete QR only to the shared foreground terminal (case %#)', async flags => {
-        const { out, err, screen, payload } = await captured(flags);
-        expect(out + err).not.toMatch(/qrPng|qrText|[█▀▄]|verificationUrl|https?:|iVBOR|fixture-|separate terminal|\x1b/);
-        const data = flags.includes('--json') ? privateStart({ code: 0, out, err }) : undefined;
-        if (data) expect(data).toMatchObject({ presentation: { kind: 'current_terminal' }, nextAction: 'wait_for_scan' });
-        const id = data?.sessionId ?? out.match(/sessionId=([a-f0-9-]{36})/)![1];
-        expect(out).toMatch(/current terminal.*End this turn without polling/);
-        expect(out).toMatch(/selected config file|"target": "config"/);
-        const text = screen.match(/[█▀▄][█▀▄ \n]+[█▀▄]/)![0];
-        expect(text.split('\n').length).toBeLessThanOrEqual(23);
-        expectChatQr(text, payload);
-        expect(screen).not.toContain(id);
-        expect((await waitForState(id, 'waiting_scan')).nextAction).toBe('wait_for_scan');
-        expect((await qr('--cancel', id)).code).toBe(0);
-        expect(existsSync(config)).toBe(false);
-      }, 10_000);
-
-    qrTest.each([
-      { size: 'cols 44 rows 40' }, { size: 'cols 80 rows 22' }, { detached: true },
-      { env: { SSH_CONNECTION: 'remote' } }, { env: { MOSH_IP: 'remote' } },
-      { env: { CI: '1' } }, { env: { TERM: 'dumb' } },
-    ])('falls back to scannable text without writing to an unsuitable terminal (case %#)', async options => {
-      const { out, screen, payload } = await captured(['login', '--agent', '--json'], options);
-      expect(screen).not.toMatch(/[█▀▄]/);
-      const { data } = JSON.parse(out);
-      expect(data.presentation.kind).toBe('inline_text');
-      expect(data.agentInstructions).toMatch(/qrText.*verbatim/i);
-      expectChatQr(data.qrText, payload);
-      expect((await qr('--cancel', data.sessionId)).code).toBe(0);
-    }, 10_000);
-
-    qrTest.each(['profile', 'config'])('requires save consent for --ascii in a Codex tool PTY with --%s', async target => {
-      const profile = target === 'profile';
-      const flags = profile ? ['--profile', 'work'] : [];
-      const command = profile ? 'switchbot --profile work' : 'switchbot --config "$SWITCHBOT_CONFIG"';
-      const file = profile ? join(home, '.switchbot', 'profiles', 'work.json') : config;
-      if (profile) mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
-      const original = JSON.stringify({ token: 'original', secret: 'secret' });
-      writeFileSync(file, original);
-      const { out, payload } = await captured(['qr', '--ascii'], {
-        profile, mode: 'scanned', toolPty: true, env: windowsTerminal,
-      });
-      expectChatQr(out.match(/^```text\n([^`]+)\n```$/m)![1], payload);
-      expect(out).toContain(`${command} auth qr --show <sessionId> --ascii`);
-      expect(out).toContain(`${command} auth qr --status <sessionId> --json`);
-      expect(out).not.toContain(home);
-      const id = out.match(/sessionId=([a-f0-9-]{36})/)![1];
-      const pending = await waitForState(id, 'awaiting_confirmation', ...flags);
-      expect(pending.agentInstructions).toContain(`${command} auth qr --confirm <sessionId> --json`);
-      expect(pending.agentInstructions).toContain(`${command} auth qr --cancel <sessionId> --json`);
-      expect(readFileSync(file, 'utf8')).toBe(original);
-      expect((await qr(...flags, '--cancel', id)).code).toBe(0);
-    }, 12_000);
-
-    qrTest('fits a compact QR on a shared terminal too small for standard text', async () => {
-      const { screen, out, payload } = await captured(['login', '--agent', '--json'], {
-        size: 'cols 24 rows 13', env: { ...windowsTerminal, CI: '' },
-      });
-      const data = JSON.parse(out).data;
-      expect(data.presentation.kind).toBe('current_terminal');
-      expect(data.qrText).toBeUndefined();
-      expectCompactQr(screen.match(/\x1b\[97;40m([^\x1b]+)\x1b\[0m/)![1], payload);
-      expect((await qr('--cancel', data.sessionId)).code).toBe(0);
-    });
-
-    qrTest('does not mistake a nested tool PTY for a user-visible terminal', async () => {
-      const { out, payload } = await captured(['login', '--agent', '--format', 'markdown'], { toolPty: true });
-      expect(out).not.toMatch(/\x1b|scan the QR in the current terminal/);
-      expectChatQr(out.match(/^```text\n([^`]+)\n```$/m)![1], payload);
-      const id = out.match(/sessionId=([a-f0-9-]{36})/)![1];
-      expect((await qr('--cancel', id)).code).toBe(0);
-    }, 10_000);
 
     qrTest.each([['qr'], ['login'], ['qr', '--json'], ['login', '--json']])(
-      'keeps implicit Windows Terminal sign-in scannable without opening a window (case %#)', async flags => {
+      'keeps implicit Windows Terminal sign-in scannable with standard blocks without opening a window (case %#)', async flags => {
         const start = await cli(['auth', ...flags], 'linked', 8_000, windowsTerminal);
         expect(start.code).toBe(0);
         expect(start.out + start.err).not.toMatch(/file_path|\.png|verificationUrl|https?:|qrPng|iVBOR/);
         const data = flags.includes('--json') ? privateStart(start) : undefined;
-        expectCompactQr(data?.qrText ?? start.out.match(/^```text\n([^`]+)\n```$/m)![1], 'https://example.test/scan/fixture');
+        expectChatQr(data?.qrText ?? start.out.match(/^```text\n([^`]+)\n```$/m)![1], 'https://example.test/scan/fixture');
         const id = data?.sessionId ?? start.out.match(/sessionId=([a-f0-9-]{36})/)![1];
         expect(existsSync(urlFile)).toBe(false);
         expect(existsSync(join(home, 'terminal-launch'))).toBe(false);
         expect((await qr('--cancel', id)).code).toBe(0);
       }, 10_000);
 
-    qrTest('shows the original login in Codex shell mode even when the reply only contains an image link', async () => {
+    qrTest('shows the original login in Codex shell mode and cleans up reply handoff files', async () => {
       const payload = 'https://example.test/q/' + 'a'.repeat(62);
       const start = await cli(['--profile', 'work', 'auth', 'login', '--agent', '--format', 'markdown'], 'linked', 8_000,
-        { ...windowsTerminal, QR_TEST_CONTENT: payload });
+        { ...compactWindowsTerminal, QR_TEST_CONTENT: payload });
       const id = start.out.match(/sessionId=([a-f0-9-]{36})/)![1];
       expect(start.out).toContain('!switchbot --profile work auth qr --here');
-      const here = (...flags: string[]) => cli(['--profile', 'work', 'auth', 'qr', '--here', ...flags], 'no-scan', 8_000, windowsTerminal);
+      const here = (...flags: string[]) => cli(['--profile', 'work', 'auth', 'qr', '--here', ...flags], 'no-scan', 8_000, compactWindowsTerminal);
       const direct = await here();
       expect(direct.out + direct.err).not.toMatch(/```|https?:|\.png|sessionId|Agent only|--confirm|fixture-/);
       expect(direct.out).not.toContain(id);
@@ -869,6 +836,10 @@ describe('trusted agent QR login', () => {
       expectCompactQr(frame, payload);
       expect(frame).toBe(start.out.match(/^```text\n([^`]+)\n```$/m)![1]);
       expectChatQr(directQr(await here('--ascii')), payload);
+      const sessionsRoot = join(home, '.switchbot', 'qr-sessions');
+      const replyFiles = readdirSync(sessionsRoot).flatMap(dir =>
+        readdirSync(join(sessionsRoot, dir)).filter(name => name.endsWith('.reply')));
+      expect(replyFiles).toEqual([]);
       await waitForState(id, 'waiting_scan', '--profile', 'work');
       expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
       expect(existsSync(urlFile)).toBe(false);
@@ -878,10 +849,10 @@ describe('trusted agent QR login', () => {
 
     qrTest('starts a direct QR after expiry and never shows it again after phone approval', async () => {
       const expired = await cli(['auth', 'qr', '--here'], 'expired', 8_000, windowsTerminal);
-      expectCompactQr(directQr(expired), 'https://example.test/scan/fixture');
+      expectChatQr(directQr(expired), 'https://example.test/scan/fixture');
       const first = JSON.parse((await qr('--status')).out).data.sessionId;
       await waitForState(first, 'expired');
-      const fresh = await cli(['auth', 'qr', '--here', '--ascii'], 'scanned', 8_000, windowsTerminal);
+      const fresh = await cli(['auth', 'qr', '--here', '--ascii'], 'scanned', 8_000, compactWindowsTerminal);
       expectChatQr(directQr(fresh));
       const second = JSON.parse((await qr('--status')).out).data.sessionId;
       expect(second).not.toBe(first);
@@ -911,7 +882,7 @@ describe('trusted agent QR login', () => {
       writeFileSync(config, '{}');
       await waitForState(first.sessionId, 'changed');
       const fresh = await cli(['auth', 'qr', '--here'], 'linked', 8_000, windowsTerminal);
-      expectCompactQr(directQr(fresh), 'https://example.test/scan/fixture');
+      expectChatQr(directQr(fresh), 'https://example.test/scan/fixture');
       const current = JSON.parse((await qr('--status')).out).data;
       expect(current.sessionId).not.toBe(first.sessionId);
       expect(current.state).toBe('waiting_scan');
@@ -924,15 +895,184 @@ describe('trusted agent QR login', () => {
       expect((await qr('--cancel', data.sessionId)).code).toBe(0);
       expect(existsSync(data.file_path)).toBe(false);
     });
+
+    qrTest('returns stateless inline text for JSON login on Windows Terminal instead of an unscannable PNG label', async () => {
+      const data = privateStart(await cli(['auth', 'login', '--agent', '--json'], 'linked', 8_000, windowsTerminal));
+      expect(data.presentation.kind).toBe('inline_text');
+      expect(data.file_path).toBeUndefined();
+      expectChatQr(data.qrText);
+      expect(fixtureProcesses()).toEqual([]);
+      expect((await qr('--cancel', data.sessionId)).code).toBe(0);
+    });
+
+    qrTest('completes a full stateless text QR login with zero background workers running', async () => {
+      const payload = 'https://example.test/q/' + 's'.repeat(60);
+      const start = await cli(['auth', 'login', '--agent', '--format', 'markdown'], 'scanned', 8_000,
+        { ...windowsTerminal, QR_TEST_CONTENT: payload });
+      expect(start.code).toBe(0);
+      expectChatQr(start.out.match(/^```text\n([^`]+)\n```$/m)![1], payload);
+      const id = start.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+      // Stateless text QR must not leave any detached worker process behind
+      // so sandboxed shells (bwrap / Windows Job Objects) cannot kill sign-in.
+      expect(fixtureProcesses()).toEqual([]);
+      const sessionsRoot = join(home, '.switchbot', 'qr-sessions');
+      const statusText = readdirSync(sessionsRoot)
+        .filter(name => !name.endsWith('.lock'))
+        .map(dir => readFileSync(join(sessionsRoot, dir, 'status.json'), 'utf8'))
+        .join('\n');
+      expect(statusText).not.toMatch(/fixture-private-qr-token|example\.test|fixture-scan-code/);
+
+      const pending = await waitForState(id, 'awaiting_confirmation');
+      expect(pending.approvalMethod).toBe('app');
+      expect(pending.nextAction).toBe('request_save_consent');
+      expect((await qr('--show', id, '--ascii')).code).toBe(1);
+      expect(existsSync(config)).toBe(false);
+
+      const done = await qr('--confirm', id);
+      expect(done.code).toBe(0);
+      expect(JSON.parse(done.out).data).toMatchObject({ state: 'connected', target: 'config', nextAction: 'revalidate_original_task' });
+      expect(JSON.parse(readFileSync(config, 'utf8')).token).toBe('53424f54');
+      const leftovers = readdirSync(sessionsRoot).flatMap(entry =>
+        entry.endsWith('.lock') ? [entry] : readdirSync(join(sessionsRoot, entry)).filter(f => f.endsWith('.session')));
+      expect(leftovers).toEqual([]);
+      expect(fixtureProcesses()).toEqual([]);
+    }, 12_000);
+
+    qrTest('detects a terminated background QR worker immediately and recovers without waiting for lock expiry', async () => {
+      const png = join(home, 'worker-killed.png');
+      const start = await background('linked', '--output', png);
+      const id = start.sessionId;
+      const live = fixtureProcesses();
+      expect(live.length).toBeGreaterThan(0);
+      for (const pid of live) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* Already exited. */ }
+      }
+      await vi.waitFor(() => {
+        for (const pid of live) {
+          expect(() => process.kill(pid, 0)).toThrow();
+        }
+      }, { timeout: 2_000 });
+      const status = await qr('--status', id);
+      expect(status.code).toBe(1);
+      expect(JSON.parse(status.out).error).toMatchObject({
+        kind: 'runtime',
+        message: expect.stringMatching(/ended unexpectedly.*auth qr --ascii/i),
+        recovery: { reason: 'AUTH_DISPLAY_UNAVAILABLE', action: 'use_private_terminal' },
+      });
+
+      // Cancelling a dead worker clears its stale lock instead of throwing.
+      const cancelled = await qr('--cancel', id);
+      expect(cancelled.code).toBe(0);
+      expect(JSON.parse(cancelled.out).data).toMatchObject({ state: 'cancelled', sessionId: id });
+
+      // Starting a fresh stateless text QR after a killed worker must also succeed immediately.
+      const png2 = join(home, 'worker-killed-2.png');
+      await background('linked', '--output', png2);
+      const live2 = fixtureProcesses();
+      expect(live2.length).toBeGreaterThan(0);
+      for (const pid of live2) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* Already exited. */ }
+      }
+      await vi.waitFor(() => {
+        for (const pid of live2) {
+          expect(() => process.kill(pid, 0)).toThrow();
+        }
+      }, { timeout: 2_000 });
+      const recovered = await cli(['auth', 'login', '--agent', '--format', 'markdown'], 'linked', 8_000, windowsTerminal);
+      expect(recovered.code).toBe(0);
+      expectChatQr(recovered.out.match(/^```text\n([^`]+)\n```$/m)![1]);
+      const newId = recovered.out.match(/sessionId=([a-f0-9-]{36})/)![1];
+      expect((await qr('--cancel', newId)).code).toBe(0);
+    }, 15_000);
+  });
+
+  describe.skipIf(process.platform !== 'linux')('Codex current terminal', () => {
+    // The shell owns the foreground PTY. Capture CLI output separately just as
+    // an agent does, so we can verify stdout preserves qrText without drawing over a TUI.
+    async function captured(flags: string[], options: {
+      size?: string; detached?: boolean; toolPty?: boolean; env?: NodeJS.ProcessEnv;
+      profile?: boolean; mode?: string;
+    } = {}) {
+      const payload = 'https://example.test/scan/fixture' + 'x'.repeat(52);
+      const target = options.profile ? '--profile work' : '--config "$CONFIG"';
+      const redirect = options.toolPty ? '' : ' >"$HOME/result" 2>"$HOME/errors"';
+      const child = spawn('/usr/bin/script', ['-qefc',
+        `stty ${options.size ?? 'cols 80 rows 24'}; ${options.detached ? 'setsid ' : ''}"$NODE" --input-type=module --eval "$SETUP" -- ${target} auth ${flags.join(' ')}${redirect}; exit $?`,
+        '/dev/null',
+      ], { env: {
+        ...process.env, ...processOptions(options.mode ?? 'preview-denied').env, ...localCodex, ...options.env,
+        CONFIG: config, NODE: process.execPath, SETUP: setup, QR_TEST_PRELOAD: boundaries, QR_TEST_CONTENT: payload,
+      } });
+      children.push(child);
+      let screen = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => { screen += chunk; });
+      expect((await once(child, 'close'))[0]).toBe(0);
+      const out = options.toolPty ? screen.replaceAll('\r', '') : readFileSync(join(home, 'result'), 'utf8');
+      const err = options.toolPty ? '' : readFileSync(join(home, 'errors'), 'utf8');
+      expect(existsSync(join(home, 'terminal-launch'))).toBe(false);
+      expect(existsSync(urlFile)).toBe(false);
+      expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
+      return { out, err, screen: screen.replaceAll('\r', ''), payload };
+    }
+
+    qrTest.each([['qr', '--no-wait', '--json'], ['login', '--agent', '--json'], ['login', '--agent', '--format', 'markdown']])(
+      'preserves qrText in captured tool output instead of writing raw ANSI over a host TUI (case %#)', async flags => {
+        const { out, err, screen, payload } = await captured(flags);
+        expect(screen).not.toMatch(/[█▀▄]/);
+        expect(err).toBe('');
+        const data = flags.includes('--json') ? privateStart({ code: 0, out, err }) : undefined;
+        if (data) {
+          expect(data).toMatchObject({ presentation: { kind: 'inline_text' }, nextAction: 'present_qr' });
+          expectChatQr(data.qrText, payload);
+        } else {
+          expectChatQr(out.match(/^```text\n([^`]+)\n```$/m)![1], payload);
+        }
+        const id = data?.sessionId ?? out.match(/sessionId=([a-f0-9-]{36})/)![1];
+        expect(out).toMatch(/End this turn without polling/);
+        expect((await waitForState(id, 'waiting_scan')).nextAction).toBe('wait_for_scan');
+        expect((await qr('--cancel', id)).code).toBe(0);
+        expect(existsSync(config)).toBe(false);
+      }, 10_000);
+
+    qrTest.each(['profile', 'config'])('requires save consent for --ascii in a Codex tool PTY with --%s', async target => {
+      const profile = target === 'profile';
+      const flags = profile ? ['--profile', 'work'] : [];
+      const command = profile ? 'switchbot --profile work' : 'switchbot --config "$SWITCHBOT_CONFIG"';
+      const file = profile ? join(home, '.switchbot', 'profiles', 'work.json') : config;
+      if (profile) mkdirSync(join(home, '.switchbot', 'profiles'), { recursive: true });
+      const original = JSON.stringify({ token: 'original', secret: 'secret' });
+      writeFileSync(file, original);
+      const { out, payload } = await captured(['qr', '--ascii'], {
+        profile, mode: 'scanned', toolPty: true, env: windowsTerminal,
+      });
+      expectChatQr(out.match(/^```text\n([^`]+)\n```$/m)![1], payload);
+      expect(out).toContain(`${command} auth qr --show <sessionId> --ascii`);
+      expect(out).toContain(`${command} auth qr --status <sessionId> --json`);
+      expect(out).not.toContain(home);
+      const id = out.match(/sessionId=([a-f0-9-]{36})/)![1];
+      const pending = await waitForState(id, 'awaiting_confirmation', ...flags);
+      expect(pending.agentInstructions).toContain(`${command} auth qr --confirm <sessionId> --json`);
+      expect(pending.agentInstructions).toContain(`${command} auth qr --cancel <sessionId> --json`);
+      expect(readFileSync(file, 'utf8')).toBe(original);
+      expect((await qr(...flags, '--cancel', id)).code).toBe(0);
+    }, 12_000);
+
+    qrTest('does not mistake a nested tool PTY for a user-visible terminal', async () => {
+      const { out, payload } = await captured(['login', '--agent', '--format', 'markdown'], { toolPty: true });
+      expect(out).not.toMatch(/\x1b|scan the QR in the current terminal/);
+      expectChatQr(out.match(/^```text\n([^`]+)\n```$/m)![1], payload);
+      const id = out.match(/sessionId=([a-f0-9-]{36})/)![1];
+      expect((await qr('--cancel', id)).code).toBe(0);
+    }, 10_000);
   });
 
   qrTest('delivers a private PNG for a blocked Codex device request and reuses it only on explicit browser fallback', async () => {
-    const result = await cli(['devices', 'list', '--json'], 'no-scan', 8_000, localCodex);
+    const result = await cli(['devices', 'list', '--json'], 'no-scan', 8_000, codexPngTerminal);
     const { recovery, hint } = JSON.parse(result.out).error;
     expect(hint).toMatch(/--agent --json.*file_path/);
     expect(recovery.agentCommand).not.toContain('--browser');
     expect(existsSync(join(home, 'scan-requested'))).toBe(false);
-    const start = await cli(recovery.agentCommand, 'linked', 8_000, localCodex);
+    const start = await cli(recovery.agentCommand, 'linked', 8_000, codexPngTerminal);
     expect(start.err).toBe('');
     const data = localPreview(start);
     expect(data).toMatchObject({ target: 'config', replacing: false, expiresAt: expect.any(String) });
@@ -1029,7 +1169,7 @@ describe('trusted agent QR login', () => {
       });
     }, { timeout: 4_000 });
     const here = await cli(['auth', 'qr', '--here'], 'no-scan', 8_000, windowsTerminal);
-    expectCompactQr(directQr(here), 'https://example.test/scan/fixture');
+    expectChatQr(directQr(here), 'https://example.test/scan/fixture');
     expect((await waitForState(sessionId, 'waiting_scan')).nextAction).toBe('wait_for_scan');
     expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
     expect((await qr('--cancel', sessionId)).code).toBe(0);
@@ -1074,7 +1214,7 @@ describe('trusted agent QR login', () => {
     expect(start.out).not.toMatch(/qrPng|loggedIn|fixture-private/);
     expect(readFileSync(png).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
     const direct = await cli(['auth', 'qr', '--here'], 'no-scan', 8_000, windowsTerminal);
-    expectCompactQr(directQr(direct), 'https://example.test/scan/fixture');
+    expectChatQr(directQr(direct), 'https://example.test/scan/fixture');
     const shown = await qr('--show', data.sessionId, '--ascii');
     expect(shown.code).toBe(0);
     expectChatQr(JSON.parse(shown.out).data.qrText);
@@ -1104,7 +1244,7 @@ describe('trusted agent QR login', () => {
 
   qrTest('guides a new Codex device task after logout without reviving the old login', async () => {
     const target = ['--profile', 'work'];
-    const codex = (...args: string[]) => cli([...target, ...args], 'no-scan', 8_000, localCodex);
+    const codex = (...args: string[]) => cli([...target, ...args], 'no-scan', 8_000, codexPngTerminal);
     const bootstrap = async () => JSON.parse((await codex('agent-bootstrap', '--sections', 'auth')).out).data.auth;
     const previous = await background('no-loopback', ...target);
     await waitForState(previous.sessionId, 'awaiting_confirmation', ...target);
@@ -1131,7 +1271,7 @@ describe('trusted agent QR login', () => {
     expect(hint).not.toMatch(/auth qr|config set-token|SWITCHBOT_TOKEN|--browser/);
     expect(readFileSync(join(home, 'challenge-count'), 'utf8')).toBe('1');
 
-    const fresh = await cli([...target, ...recovery.agentCommand], 'linked', 8_000, localCodex);
+    const fresh = await cli([...target, ...recovery.agentCommand], 'linked', 8_000, codexPngTerminal);
     const { sessionId: id } = localPreview(fresh);
     expect(JSON.parse(fresh.out).data.hint).toContain('switchbot --profile work auth qr --show <sessionId> --ascii');
     expect(id).not.toBe(previous.sessionId);
@@ -1733,9 +1873,11 @@ describe('trusted agent QR login', () => {
   qrTest('gives private MCP an actionable missing-credentials hint without starting login', async () => {
     const client = await localClient(['--agent-qr'], 'no-scan');
     const missing = await client.callTool({ name: 'list_devices', arguments: {} });
-    expect(missing.structuredContent).toMatchObject({ error: { context: {
-      recovery: { reason: 'AUTH_REQUIRED', action: 'offer_sign_in', preferredMethod: 'qr' },
-    } } });
+    expect(missing.structuredContent).toMatchObject({ error: {
+      hint: expect.stringMatching(/auth qr|auth login --agent --format markdown/),
+      context: { recovery: { reason: 'AUTH_REQUIRED', action: 'offer_sign_in', preferredMethod: 'qr' } },
+    } });
+    expect(JSON.stringify(missing)).not.toContain(home);
     writeFileSync(config, '{invalid');
     const broken = await client.callTool({ name: 'list_devices', arguments: {} });
     expect(broken.structuredContent).toMatchObject({ error: { context: {

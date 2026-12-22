@@ -1,5 +1,5 @@
 import type { DisplayState } from '../auth/agent-scan-login.js';
-import { isRemoteTerminal, preferTextQr } from '../auth/qr-text.js';
+import { detectedAgent, isRemoteTerminal, preferTextQr } from '../auth/qr-text.js';
 import { getActiveProfile } from '../lib/request-context.js';
 import { getConfigPath } from '../utils/flags.js';
 
@@ -13,17 +13,26 @@ const browserCommand = [...start, '--browser'] as const;
 const textCommand = ['auth', 'login', '--agent', '--format', 'markdown'] as const;
 const textPresentation = 'Copy the complete QR verbatim into one text code block in your private reply. Preserve whitespace. Never convert to an image, link or file.';
 
-function codexDisplayHint(): string {
-  if (!codexQrMode()) return '';
-  const fallback = getConfigPath() ? 'use the same --config with !switchbot auth qr --here' : `type \`!${credentialCommand()} auth qr --here\``;
-  return ` If not visible, tell the user to press Ctrl+T for the original output or ${fallback} in private Codex chat.`;
+function agentDisplayHint(): string {
+  const agent = detectedAgent();
+  if (!agent) return '';
+  if (agent === 'codex') {
+    const fallback = getConfigPath() ? 'use the same --config with !switchbot auth qr --here' : `type \`!${credentialCommand()} auth qr --here\``;
+    return ` If not visible, tell the user to press Ctrl+T for the original output or ${fallback} in private Codex chat.`;
+  }
+  const fallback = getConfigPath() ? 'use the same --config with `switchbot auth qr --here`' : `run \`${credentialCommand()} auth qr --here\``;
+  return ` If not visible, tell the user to ${fallback} in a private terminal.`;
 }
 
-export function codexQrMode(): 'image' | 'text' | undefined {
-  if (!process.env.CODEX_THREAD_ID) return;
+export function agentQrMode(_request: 'auto' | 'agent-json' = 'auto'): 'image' | 'text' | undefined {
+  const agent = detectedAgent();
+  if (!agent) return;
+  if (agent !== 'codex') return 'text';
   if (isRemoteTerminal() || preferTextQr()) return 'text';
   return 'image';
 }
+
+export const codexQrMode = agentQrMode;
 
 function textFallback() {
   return `${configPathHint()}If missing or unreadable, use ${credentialCommand()} auth qr --show <sessionId> --ascii for the same QR. Do not restart login.`;
@@ -37,19 +46,19 @@ function exportedQrText(replay = false) {
 export const agentLoginFlow = {
   requiresPrivateChat: true,
   requiresSaveConsent: true,
-  get start() { return codexQrMode() === 'text' ? textCommand : start; },
+  get start() { return agentQrMode() === 'text' ? textCommand : start; },
   textCommand, browserCommand,
   get imagePresentation() {
     return `Show the PNG at data.file_path inline or as an image attachment in your private reply. A path, label or tool preview alone is not visible as a QR. Do not upload it, open a window or redraw it. ${textFallback()}`;
   },
-  get textPresentation() { return textPresentation + codexDisplayHint(); },
+  get textPresentation() { return textPresentation + agentDisplayHint(); },
   get presentation() {
-    return codexQrMode() === 'text' ? exportedQrText()
+    return agentQrMode() === 'text' ? exportedQrText()
       : 'For a PNG, show the QR image inline, not a path, command or Base64. Include any official link unchanged and clickable for use on the same machine. Never redraw or forward either.';
   },
   deviceRequest: 'For a user-requested device task blocked by missing credentials in a trusted private chat with private tools, start one QR now without asking first. This includes listing devices to find the target of a requested change. Never start on discovery alone, diagnostics, or in shared or untrusted contexts.',
   get delivery() {
-    const mode = codexQrMode();
+    const mode = agentQrMode();
     if (!mode) return 'Use --format markdown instead of --json for text-only chat. Use --browser only on explicit request on the user’s private computer.';
     return mode === 'image'
       ? 'Show the QR image from data.file_path in your private reply if present. Follow data.hint and data.agentInstructions. Do not open a window.'
@@ -89,17 +98,17 @@ export function agentInstructions(action: string, presentation?: 'text' | 'image
     }
     case 'wait_for_scan':
       if (presentation === 'image_sent') {
-        if (codexQrMode() === 'text') return `${exportedQrText(true)} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
-        return `Use the original private QR image. ${textFallback()}${codexDisplayHint()} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
+        if (agentQrMode() === 'text') return `${exportedQrText(true)} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
+        return `Use the original private QR image. ${textFallback()}${agentDisplayHint()} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
       }
       if (presentation === 'text_sent') {
-        return `Show any returned code block verbatim unless already shown. Ask the user to scan in the current terminal with the SwitchBot App and report back. Include destination, replacement status and expiry. End this turn without polling. ${textFallback()}${codexDisplayHint()} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
+        return `Use the original QR code block shown in chat (never restart login). Ask the user to scan with the SwitchBot App and report back. Include destination, replacement status and expiry. End this turn without polling. ${textFallback()}${agentDisplayHint()} ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
       }
       return (presentation === 'page_requested' ? 'The private QR page was requested. Ask the user to scan in their local browser, not in chat. '
         : 'A browser launch was requested, but the page has not been accessed. Do not claim the QR is visible. ') +
         `Tell the user the destination, replacement status and expiry. End this turn without polling. ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
     case 'check_display':
-      return `Browser display failed. ${textFallback()}${codexDisplayHint()} ${agentLoginFlow.cancel}`;
+      return `Browser display failed. ${textFallback()}${agentDisplayHint()} ${agentLoginFlow.cancel}`;
     case 'approve_in_app':
       return `Wait for SwitchBot App approval. ${agentLoginFlow.status} ${agentLoginFlow.cancel}`;
     case 'request_save_consent':
@@ -120,28 +129,41 @@ export function configPathHint(): string {
 }
 
 /** A single store or a previous QR receipt is not the active credential state. */
-export function codexCredentialCheck(): string | undefined {
-  if (!codexQrMode()) return;
+export function agentCredentialCheck(): string | undefined {
+  if (!agentQrMode()) return;
   return `${configPathHint()}For a pending CLI device task, run \`${credentialCommand()} agent-bootstrap --sections auth\` and follow data.auth.nextAction. Do not start a login for a diagnostic alone.`;
 }
+
+export const codexCredentialCheck = agentCredentialCheck;
 
 /** Standalone commands know this binary supports --agent. Setup probes a possibly older installation. */
 export function cliSignInHint(reason: 'AUTH_REQUIRED' | 'AUTH_INVALID'): string {
   const offer = reason === 'AUTH_REQUIRED' ? agentLoginFlow.deviceRequest
     : 'After checking credentials, offer a new QR here in a trusted private chat with private tools. Wait for an explicit request.';
   const command = credentialCommand();
-  const run = `${configPathHint()}Run \`${command} ${agentLoginFlow.start.join(' ')}\` once.`;
-  if (codexQrMode() && reason === 'AUTH_REQUIRED') {
-    return `Codex: ${offer} ${run} ${agentLoginFlow.delivery} ` +
-      'Do not ask the user to initiate login or choose another app. Ask for consent only before saving credentials.';
+  const run = `${configPathHint()}Run \`${command} ${agentLoginFlow.start.join(' ')}\` once`;
+  if (agentQrMode() && reason === 'AUTH_REQUIRED') {
+    const step = agentQrMode() === 'text'
+      ? `${run} (stateless & non-destructive: returns a small text QR, never base64/PNG, opens no browser, and saves no credentials until explicit consent via \`--confirm\`). Never save a PNG file or open a browser here. Copy the returned \`\`\`text QR code block verbatim into your reply and end the turn. Do not ask the user to run \`switchbot auth login\` in another terminal.`
+      : `${run} (non-destructive: opens no browser and saves no credentials until explicit consent via \`--confirm\`). ${agentLoginFlow.delivery} Do not ask the user to run \`switchbot auth login\` in another terminal.`;
+    return `For a requested device task blocked by missing credentials in a private chat, start one QR now without asking first. ${step} Only skip on discovery/diagnostics alone or in shared/public chats.`;
   }
-  const delivery = codexQrMode() ? agentLoginFlow.delivery :
+  const delivery = agentQrMode() ? agentLoginFlow.delivery :
     `${agentLoginFlow.delivery} For inline PNG delivery prefer --output with a new private .png outside the workspace. Show the QR code and official link directly, then wait.`;
   const alternatives = reason === 'AUTH_REQUIRED'
     ? `\nManual alternatives: ${command} config set-token or set SWITCHBOT_TOKEN and SWITCHBOT_SECRET locally.` : '';
-  return `Agent: ${offer} ${run} ${delivery} ` +
+  return `Agent: ${offer} ${run}. ${delivery} ` +
     'Never display them in a group, public or shared chat. Confirm before saving. Keep the same destination throughout. ' +
     `Only if neither private display is available: ${terminalHint(command)}${alternatives}`;
+}
+
+export function mcpSignInHint(): string {
+  const command = credentialCommand();
+  const mode = agentQrMode();
+  if (mode === 'text' || preferTextQr()) {
+    return `${configPathHint()}If this MCP connection does not expose auth_login and CLI access is available in a trusted private chat, run \`${command} ${textCommand.join(' ')}\` and copy the QR code block verbatim. Or run \`${command} auth qr\` in a private terminal. Confirm before saving credentials.`;
+  }
+  return signInHint();
 }
 
 function terminalHint(command: string): string {

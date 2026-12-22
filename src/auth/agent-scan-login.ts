@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
-import { QUIET_ZONE, renderQrText, useCompactQr } from './qr-text.js';
+import { detectedAgent, QUIET_ZONE, renderQrText, useCompactQr } from './qr-text.js';
 import { loginRecovery, type LoginRecovery } from './login-recovery.js';
 import { timed, type LoginTimings } from './login-timings.js';
 import { startScanViewer } from './local-scan-login.js';
@@ -91,7 +91,7 @@ export async function startAgentScan(options: ScanLoginOptions & {
             if (content && scan.status().state === 'waiting_scan') qrFile = chat(image);
           } catch { /* A failed private preview must not invalidate the challenge. */ }
         }
-        if (content && !qrFile) qrText = renderText(options.compact ?? (!!process.env.CODEX_THREAD_ID && useCompactQr()));
+        if (content && !qrFile) qrText = renderText(options.compact ?? (!!detectedAgent() && useCompactQr()));
       });
     } else {
       await prepareImage();

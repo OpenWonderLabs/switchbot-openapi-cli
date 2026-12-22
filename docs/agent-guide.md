@@ -240,16 +240,19 @@ the failed request. The command is an argument array for `switchbot`; keep
 the original destination flags. For JSON, follow `data.agentInstructions`
 and `data.nextAction`. No Skill or MCP setup is needed.
 
-Use the advertised command. Codex sessions without a graphics signal,
-including most Windows Terminal and WSL sessions, default to text.
-`switchbot auth login --agent --json` also adapts to the environment.
-Read `data.presentation.kind` on a new QR. For `inline_text`, copy
-`data.qrText` verbatim into one code block with decoded newlines.
-If the local client has verified PNG support, it can set
-`SWITCHBOT_QR_MODE=image`. Use `SWITCHBOT_QR_MODE=text` for text-only clients.
-Omit `--output` for chat. If a PNG was exported in a text-only session,
-run `switchbot auth qr --show <sessionId> --ascii` at the same destination
-and copy the complete code block into the private reply before waiting.
+Use the advertised command. On Windows, WSL, headless/unknown terminals, and
+non-Codex terminal agents (Claude Code, Gemini CLI, OpenCode, Cursor,
+Antigravity), both `--agent --format markdown` and `--agent --json` default to a
+stateless standard half-block text QR (no background worker required across
+turns) because images in terminal chat can appear as just a label. Read
+`data.presentation.kind` on a new QR: for `inline_text`, copy `data.qrText`
+verbatim into one code block with decoded newlines. On graphics-capable local
+Codex terminals (or when `SWITCHBOT_QR_MODE=image` is set), `switchbot auth
+login --agent --json` returns `local_png` at `data.file_path`. Use
+`SWITCHBOT_QR_MODE=text` for text-only clients. Omit `--output` for chat; if a
+PNG was exported in a text-only session, run
+`switchbot auth qr --show <sessionId> --ascii` at the same destination and copy
+the complete code block into the private reply before waiting.
 For `local_png`, follow `data.hint` and display
 the PNG at `data.file_path` inline or as an image attachment in the private
 reply. Do not upload it, open a window or just print the path.
@@ -257,23 +260,28 @@ For text-only chat, use `switchbot auth login --agent --format markdown`.
 Keep its full output in the tool transcript. Never slice the code block
 or convert it to an image link. In private Codex chat, Ctrl+T opens that
 transcript. If the reply is missing the code, the user can type
-`!switchbot auth qr --here` directly in the Codex input box, keeping the
+`!switchbot auth qr --here` directly in the Codex input box (or run
+`switchbot auth qr --here` in a private terminal), keeping the
 same profile or config. This is a user shell command, not an agent tool call.
 It reuses a waiting CLI QR or starts a new one when none is pending. Add
-`--ascii` for standard blocks. On return, `auth qr --status --json` at
-the same destination identifies the session. Never confirm automatically.
+`--ascii` for standard blocks if `SWITCHBOT_QR_COMPACT=1` was enabled. On
+return, `auth qr --status --json` at the same destination identifies the
+session. Never confirm automatically.
 If opening the viewer fails for an existing chat QR, the same code is
 still available as text. Browser-only sessions stay private to the browser.
-If the image is missing, the compact QR shows boxes, or scanning fails, run
+If the image is missing, or scanning fails, run
 `switchbot auth qr --show <sessionId> --ascii` for the same destination.
 Copy the standard-sized code block into the private reply. Never open
 another terminal or start a second login.
-For `current_terminal`, ask the user to scan there. For `inline_text`,
-copy the entire code block verbatim, decoding newlines in `data.qrText`
-when using JSON. A tool preview is not a user-facing message. Keep the
-session ID private and never print the image path separately.
+For `inline_text`, copy the entire code block verbatim, decoding newlines in
+`data.qrText` when using JSON. A tool preview is not a user-facing message.
+Keep the session ID private and never print the image path separately.
 Include the expiry, destination and replacement warning. Ask the user to
 scan and report back, then **end this turn**. Continue at step 3 on return.
+If a restricted sandbox or Windows command runner terminates the background
+worker before sign-in completes, `auth qr --status` reports the unexpected
+exit immediately; ask the user to run `switchbot auth qr` in a private
+terminal (or approve unsandboxed execution for the login command).
 If the code wraps, widen the terminal. Only on explicit request, use
 `switchbot auth qr --show <sessionId> --browser` on the original private
 computer. Do not start a second login. `open_requested` means launch

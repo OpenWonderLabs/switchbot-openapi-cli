@@ -66,9 +66,13 @@ test('all private sign-in guides use the same QR fallback and task recovery rule
     assert.match(section, /AUTH_REQUIRED.*without asking/i, file);
     assert.match(section, /never start.*group.*shared/i, file);
     assert.match(section, /data\.auth\.agentCommand/, file);
+    assert.match(section, /start_private_qr/, file);
+    assert.match(section, /auth login --agent --format markdown/, file);
     assert.match(section, /auth login --agent --json --output/, file);
     assert.match(section, /auth qr --no-wait --json/, file);
+    assert.match(section, /--show <sessionId> --ascii/, file);
     assert.match(section, /--show <sessionId> --browser/, file);
+    assert.match(section, /auth qr --here/, file);
     assert.match(section, /action=show/, file);
     assert.match(section, /awaiting_confirmation.*explicit.*saving/i, file);
     assert.match(section, /connected.*revalidate.*original.*policy/i, file);

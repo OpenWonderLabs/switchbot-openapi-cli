@@ -192,7 +192,7 @@ function apiErrorToMcpError(err: unknown, recovery = err instanceof LoginError ?
   const payload = buildErrorPayload(err);
   if (payload.subKind === 'auth-failed') recovery = signInRecovery('AUTH_INVALID');
   return mcpError(payload.kind, payload.code, payload.message, {
-    hint: payload.hint,
+    hint: payload.hint ?? (err instanceof LoginError ? err.hint : undefined),
     retryable: payload.retryable,
     context: recovery ? { ...payload.context, recovery } : payload.context,
     subKind: payload.subKind,

@@ -15,7 +15,7 @@ export function serviceRecovery(stage: 'challenge' | 'poll' | 'exchange' | 'veri
 }
 
 export class LoginError extends Error {
-  constructor(message: string, readonly recovery?: LoginRecovery) {
+  constructor(message: string, readonly recovery?: LoginRecovery, readonly hint?: string) {
     super(message);
   }
 }

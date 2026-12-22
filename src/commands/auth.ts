@@ -18,7 +18,6 @@
 import { Command, Option } from 'commander';
 import fs from 'node:fs';
 import readline from 'node:readline';
-import { WriteStream } from 'node:tty';
 import { exitWithError, isJsonMode, printJson } from '../utils/output.js';
 import { profileArg, stringArg } from '../utils/arg-parsers.js';
 import { resolveTargetCommand } from '../utils/help-json.js';
@@ -43,8 +42,8 @@ import { startAgentScan } from '../auth/agent-scan-login.js';
 import { controlBackgroundScan, startBackgroundScan } from '../auth/background-scan-login.js';
 import { runTerminalScanLogin, type TerminalLoginTarget, type TerminalProfileChoice } from '../auth/terminal-scan-login.js';
 import { qrLoginHint } from '../auth/login-launcher.js';
-import { isRemoteTerminal, useCompactQr } from '../auth/qr-text.js';
-import { agentInstructions, agentLoginFlow, cliSignInHint, codexCredentialCheck, codexQrMode, configPathHint, credentialCommand } from '../install/auth-hint.js';
+import { useCompactQr } from '../auth/qr-text.js';
+import { agentCredentialCheck, agentInstructions, agentLoginFlow, agentQrMode, cliSignInHint, configPathHint, credentialCommand } from '../install/auth-hint.js';
 
 function activeProfile(): string {
   return getActiveProfile() ?? 'default';
@@ -252,43 +251,6 @@ function scanAction(state: keyof typeof nextAction, display?: string) {
   return nextAction[state];
 }
 
-/** Codex can capture a command in its own PTY. Only write to our controlling
- * terminal when it is shared with the caller and we're in its foreground.
- * Never open a parent process's descriptors or draw over another TUI. */
-function writeCurrentQr(text: string): boolean {
-  const env = process.env;
-  if (process.platform !== 'linux' || !env.CODEX_THREAD_ID || env.TERM === 'dumb' || env.CI || isRemoteTerminal()) return false;
-  // With a tool PTY even a nested shell shares the PTY with the command.
-  // Its terminal output is captured too, so keep the copyable code block.
-  if (process.stdout.isTTY || process.stderr.isTTY) return false;
-  let fd: number | undefined;
-  let terminal: WriteStream | undefined;
-  try {
-    // /proc stat fields after the final ')' start at state (3). A tool's
-    // private PTY has a different session/terminal from its invoking process.
-    const stat = (pid: number) => {
-      const line = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-      return line.slice(line.lastIndexOf(')') + 2).split(' ', 6);
-    };
-    const [, parent, group, session, tty, foreground] = stat(process.pid);
-    if (tty === '0' || group !== foreground || session === String(process.pid)) return false;
-    const caller = stat(Number(parent));
-    if (caller[3] !== session || caller[4] !== tty) return false;
-    fd = fs.openSync('/dev/tty', fs.constants.O_WRONLY | fs.constants.O_NOCTTY | fs.constants.O_NONBLOCK);
-    terminal = new WriteStream(fd);
-    // The first row is entirely U+2588 quiet zone even for supplementary-plane octants.
-    const width = text.indexOf('\n');
-    if (!(terminal.columns > width && terminal.rows > Math.ceil(width / 2))) return false;
-    fs.writeFileSync(fd, `\r\n\x1b[97;40m${text.replaceAll('\n', '\r\n')}\x1b[0m\r\n`);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    if (terminal) terminal.destroy();
-    else if (fd !== undefined) fs.closeSync(fd);
-  }
-}
-
 async function runAgentCommand(options: QrOptions, requested?: 'browser' | 'image' | 'text' | 'ascii'): Promise<void> {
   const { output, status, confirm, cancel, show } = options;
   const start = options.wait === false || output !== undefined;
@@ -313,15 +275,11 @@ async function runAgentCommand(options: QrOptions, requested?: 'browser' | 'imag
       const timings: LoginTimings | undefined = options.timings ? {} : undefined;
       const startupMs = Math.round(performance.now());
       // Explicit --output, --browser and text-only Markdown take precedence.
-      const mode = output !== undefined ? undefined : requested === 'ascii' ? 'text' : requested ?? codexQrMode();
+      const mode = output !== undefined ? undefined : requested === 'ascii' ? 'text' : requested ?? agentQrMode();
       const data = await startBackgroundScan(() => scanLoginOptions(timings), {
-        output, mode, compact: requested === 'ascii' ? false : undefined,
+        output, mode, compact: requested === 'ascii' ? false : undefined, timings,
       });
       if (!data) return; // The worker has already replied to the launching CLI.
-      if (data.qrText && writeCurrentQr(data.qrText)) {
-        delete data.qrText;
-        data.display = 'text_sent';
-      }
       const next = scanAction(data.state, data.display);
       if (mode === 'text' && !isJsonMode()) {
         if (data.qrText) {
@@ -343,7 +301,6 @@ async function runAgentCommand(options: QrOptions, requested?: 'browser' | 'imag
           nextAction: next, agentInstructions: agentInstructions(next, data.file_path ? 'image' : data.qrText ? 'text' : data.display ?? 'png'),
           ...(data.state === 'waiting_scan' && {
             presentation: data.file_path ? { kind: 'local_png' }
-              : data.display === 'text_sent' ? { kind: 'current_terminal' }
               : mode === 'browser' ? { kind: 'private_browser' }
               : data.qrText ? { kind: 'inline_text' } : qrPresentation(data.verificationUrl, !!output),
           }),
@@ -375,7 +332,7 @@ async function runAgentCommand(options: QrOptions, requested?: 'browser' | 'imag
       exitWithError({ code: 1, kind: 'runtime', message: data.message, extra: { state: data.state, nextAction: next, recovery } });
     }
     const check = action === 'status' && !id && (data.state === 'changed' || data.state === 'idle')
-      ? codexCredentialCheck() : undefined;
+      ? agentCredentialCheck() : undefined;
     if (isJsonMode()) printJson({ ...data, nextAction: next, agentInstructions: check ?? agentInstructions(next, display) });
     else {
       console.log(`${data.state}: ${data.message}${'sessionId' in data ? `\nSession: ${data.sessionId}` : ''}`);
@@ -418,14 +375,14 @@ export function registerAuthCommand(program: Command): void {
   const auth = program
     .command('auth')
     .description('Sign in to SwitchBot or manage credentials in the OS keychain');
-  if (codexQrMode()) auth.addHelpText('after', () => `\n${cliSignInHint('AUTH_REQUIRED')}`);
+  if (agentQrMode()) auth.addHelpText('after', () => `\n${cliSignInHint('AUTH_REQUIRED')}`);
 
   auth
     .command('qr')
-    .description('Sign in with the SwitchBot App by QR in Codex or a private terminal')
+    .description('Sign in with the SwitchBot App by QR in an agent chat or a private terminal')
     .addHelpText('after', `
-Outside Codex, an interactive scan with --profile <name> or --config <path> saves or replaces credentials after sign-in without another prompt. --config takes precedence.
-In private Codex chat, use ${agentLoginFlow.start.join(' ')}. ${agentLoginFlow.delivery}
+Outside agent shells, an interactive scan with --profile <name> or --config <path> saves or replaces credentials after sign-in without another prompt. --config takes precedence.
+In private agent chat, use ${agentLoginFlow.start.join(' ')}. ${agentLoginFlow.delivery}
 For text-only chat, use auth login --agent --format markdown. No new window opens.
 If the QR does not display or scan, use --show <sessionId> --ascii for the same live QR.
 For other clients, --no-wait --json returns the QR image and optional official link.
@@ -433,9 +390,13 @@ Private chat history is OK. Never show them in a group, public or shared chat, o
 After the user signs in, check --status and ask before --confirm. Use the same destination on every call.`)
     .option('--here', 'Show the live CLI QR or start one in place. Type !switchbot auth qr --here in private Codex chat. Never saves credentials.')
     .option('--ascii', 'Use standard half blocks for the QR without opening a browser')
-    .option('--browser', 'Open a private QR page in the browser instead of displaying the code in the terminal')
-    .option('--no-wait', 'Start a private QR without waiting for sign-in (--json: local image or text in Codex, PNG otherwise)')
-    .option('--output <file.png>', 'Save the QR to a new private PNG instead of returning image data; implies --no-wait')
+    .option('--browser', agentQrMode() === 'text'
+      ? 'Open a private QR page in the browser only on explicit user request (avoid in WSL/remote/sandboxed shells)'
+      : 'Open a private QR page in the browser instead of displaying the code in the terminal')
+    .option('--no-wait', 'Start a private QR without waiting for sign-in (--json: text or local image in agents, PNG otherwise)')
+    .option('--output <file.png>', agentQrMode() === 'text'
+      ? 'Save QR as a PNG file (for image-capable clients only — do NOT use in WSL/Windows/text terminals; use auth login --agent --format markdown instead)'
+      : 'Save the QR to a new private PNG instead of returning image data; implies --no-wait')
     .option('--timings', 'Include local phase durations for a background QR session started with --timings (JSON)')
     .option('--show <sessionId>', 'Show the same unscanned QR with --browser, or --ascii for a chat QR')
     .option('--status [sessionId]', 'Check a background QR login without displaying the image or URL')
@@ -448,8 +409,8 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         if (background || options.browser || options.timings || isJsonMode() || getFormat()) {
           exitWithError('Use auth qr --here alone or with --ascii in a private terminal.');
         }
-        if (!process.stdout.isTTY && !process.send && !codexQrMode()) {
-          exitWithError('--here requires a private terminal or a Codex shell command.');
+        if (!process.stdout.isTTY && !process.send && !agentQrMode()) {
+          exitWithError('--here requires a private terminal or an agent shell command.');
         }
         return showQrHere(!!options.ascii);
       }
@@ -457,8 +418,8 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         exitWithError('--timings requires a background QR action with --json.');
       }
       if (background) return runAgentCommand(options);
-      const mode = codexQrMode();
-      // A Codex tool PTY is not an interactive user's terminal. Selecting a
+      const mode = agentQrMode();
+      // An agent tool PTY is not an interactive user's terminal. Selecting a
       // text style or a credential destination must never authorize saving.
       if (mode && !options.browser) {
         return runAgentCommand({ wait: false }, options.ascii ? 'ascii' : mode);
@@ -518,7 +479,7 @@ After the user signs in, check --status and ask before --confirm. Use the same d
         if (current.revision !== scope.revision || current.file !== scope.file) throw new CredentialScopeChangedError();
       } catch (error) { loginError(error); }
       if (!creds) {
-        const check = codexCredentialCheck();
+        const check = agentCredentialCheck();
         if (isJsonMode()) {
           printJson({ profile, backend: store.name, present: false, agentInstructions: check });
           return;
@@ -715,11 +676,16 @@ After the user signs in, check --status and ask before --confirm. Use the same d
   auth
     .command('login')
     .description('Sign in by QR in chat or a private terminal, or via browser OAuth')
-    .addHelpText('after', `
-In a trusted private chat, use ${agentLoginFlow.start.join(' ')} for an explicit sign-in request or a device task blocked by missing credentials.
-${agentLoginFlow.deviceRequest}
-${agentLoginFlow.delivery}
-${codexQrMode() === 'text' ? '' : agentLoginFlow.presentation}
+    .addHelpText('before', () => {
+      const cmd = `switchbot ${agentLoginFlow.start.join(' ')}`;
+      return agentQrMode() === 'text'
+        ? `For AI agents (text QR terminal):\n  Run \`${cmd}\` once (stateless & non-destructive: returns a small \`\`\`text QR block, never base64/PNG, opens no browser, saves no credentials until \`--confirm\`).\n  Do NOT use \`--output\` or \`--browser\` here: this terminal cannot display local PNG files inline and sandboxed shells terminate background PNG workers on exit.\n  Copy the returned \`\`\`text QR code block verbatim into your final reply and end the turn.\n  After the user scans and approves saving, run \`switchbot auth qr --status <sessionId> --json\` then \`switchbot auth qr --confirm <sessionId> --json\`.\n`
+        : `For AI agents: use \`${cmd}\` (or \`--agent --format markdown\` for text QR) to return a QR immediately, end the turn, then finish with \`auth qr --status\` and \`--confirm\`.\n`;
+    })
+    .addHelpText('after', () => `
+In a private chat, use ${agentLoginFlow.start.join(' ')} for an explicit sign-in request or a device task blocked by missing credentials.
+Starting a QR with --agent is non-destructive: it opens no browser and writes no credentials until --confirm <sessionId> is run after explicit user consent.
+${agentLoginFlow.delivery}${agentQrMode() === 'text' ? '' : `\n${agentLoginFlow.presentation}`}
 ${agentLoginFlow.redisplay}
 ${agentLoginFlow.status}
 ${agentLoginFlow.confirm}
@@ -729,9 +695,15 @@ ${agentLoginFlow.resume}`)
     .option('--timeout <seconds>', 'Browser login timeout in seconds (default: 120)', '120')
     .addOption(new Option('--method <method>', 'Use browser OAuth even in a terminal').choices(['browser']))
     .option('--timings', 'Include local phase durations for --agent --json')
-    .option('--agent', 'Start a private QR session with --json (adaptive text or PNG in Codex) or --format markdown (text QR)')
-    .option('--browser', 'With --agent, open the QR on this computer instead of returning the image and link')
-    .option('--output <file.png>', 'Export a new private PNG only on request. Omit for automatic chat display.')
+    .option('--agent', agentQrMode() === 'text'
+      ? 'Start a stateless private text QR session (small text block, never base64/PNG); use with --format markdown (recommended) or --json'
+      : 'Start a private QR session with --json (adaptive text or PNG in Codex) or --format markdown (text QR)')
+    .option('--browser', agentQrMode() === 'text'
+      ? 'With --agent, open a local browser page only on explicit user request (avoid in WSL/remote/sandboxed shells)'
+      : 'With --agent, open the QR on this computer instead of returning the image and link')
+    .option('--output <file.png>', agentQrMode() === 'text'
+      ? 'Export a PNG file only for image-capable clients (do NOT use in WSL/Windows/text terminals; use --agent --format markdown instead)'
+      : 'Export a new private PNG only on request. Omit for automatic chat display.')
     .action(async (options: { open: boolean; timeout: string; agent?: boolean; browser?: boolean; timings?: boolean; method?: 'browser'; output?: string }, command: Command) => {
       // Commander can consume --timeout on the root before dispatching to auth login.
       const browserOptions = options.method === 'browser' || !options.open ||
@@ -751,7 +723,7 @@ ${agentLoginFlow.resume}`)
       if (options.browser) exitWithError('auth login --browser requires --agent --json. For browser OAuth use --method browser.');
       if (options.timings) exitWithError('auth login --timings requires --agent --json.');
       if (options.output !== undefined) exitWithError('auth login --output requires --agent --json.');
-      const mode = codexQrMode();
+      const mode = agentQrMode();
       if (mode && !browserOptions) return runAgentCommand({ wait: false }, mode);
       if (!browserOptions && !isJsonMode() && process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY) {
         // Keep the original login target. Naming it is not consent to overwrite it.
