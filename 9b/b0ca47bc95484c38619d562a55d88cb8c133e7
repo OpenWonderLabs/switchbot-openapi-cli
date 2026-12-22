@@ -1,0 +1,58 @@
+CHANGELOG.md
+  h_dab4e149c2c598 15,19-23
+README.md
+  h_dab4e149c2c598 291,297-299,311,314-315,324,326-329,333-335
+docs/agent-guide.md
+  h_dab4e149c2c598 263-264,267-269,272,276-278,281-284
+packages/claude-code-plugin/plugins/switchbot/skills/switchbot/SKILL.md
+  h_dab4e149c2c598 126,131-134
+packages/codex-plugin/plugins/switchbot/skills/switchbot/SKILL.md
+  h_dab4e149c2c598 120,125-128
+packages/codex-plugin/skills/switchbot/SKILL.md
+  h_dab4e149c2c598 120,125-128
+packages/codex-plugin/tests/skill-sync.test.js
+  h_dab4e149c2c598 69-70,73,75
+packages/gemini-extension/GEMINI.md
+  h_dab4e149c2c598 120,125-128
+src/auth/agent-scan-login.ts
+  h_dab4e149c2c598 3,94
+src/auth/background-scan-login.ts
+  h_dab4e149c2c598 9,13,15-16,22,27-39,70-76,82-89,95,101,133-139,142-151,156,206,212,217,222,253-260,290,295-302,305,309-312,315-317,330-334,346,348-369,395-396,398,411-413,426
+src/auth/login-recovery.ts
+  h_dab4e149c2c598 18
+src/auth/qr-text.ts
+  h_dab4e149c2c598 16-28,41-43,46-48
+src/auth/scan-lock.ts
+  h_dab4e149c2c598 16-62,67-68,87,91-130,134,136,138-139,141-153,161,166-174,180,190,194-197
+src/auth/stateless-scan-login.ts
+  h_dab4e149c2c598 1-509
+src/commands/agent-bootstrap.ts
+  h_dab4e149c2c598 2,125,136
+src/commands/auth.ts
+  h_dab4e149c2c598 45-46,280,335,378,382,384-385,393-399,412-413,421-422,482,679-688,698-699,701-704,726
+src/commands/mcp.ts
+  h_dab4e149c2c598 195
+src/config.ts
+  h_dab4e149c2c598 11,104-106,229
+src/index.ts
+  h_dab4e149c2c598 11,41,60
+src/install/auth-hint.ts
+  h_dab4e149c2c598 2,16-24,27-31,35-36,49,54,61,102,105,111,132-133,137-138,144-149,151,155,160-168
+tests/auth/qr-text.test.ts
+  h_dab4e149c2c598 1-11,13-66,68,74-75,80-86,91-132
+tests/commands/scan-login.test.ts
+  h_dab4e149c2c598 5,199-200,205-216,356-357,375-380,383,386,606-609,664,666-667,672,683,694-697,724-761,812,817,824,827,830,839-842,852,855,885,899-904,907-1066,1070,1075,1172,1217,1247,1274,1876-1880
+tests/setup-isolation.ts
+  h_dab4e149c2c598 10-11,13-16,18-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9bb0ca47bc95484c38619d562a55d88cb8c133e7",
+  "prompts": {},
+  "humans": {
+    "h_dab4e149c2c598": {
+      "author": "chenliuyun <chenliuyun@onero.com>"
+    }
+  }
+}
