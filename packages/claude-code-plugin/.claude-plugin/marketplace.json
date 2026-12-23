@@ -10,7 +10,7 @@
     {
       "name": "switchbot",
       "description": "Control SwitchBot smart-home devices from Claude Code via MCP.",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "author": {
         "name": "OpenWonderLabs"
       },

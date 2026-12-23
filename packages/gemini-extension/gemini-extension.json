@@ -1,6 +1,6 @@
 {
   "name": "switchbot",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Control SwitchBot smart-home devices from Gemini CLI via MCP using the default tool profile and policy-based safety gates",
   "contextFileName": "GEMINI.md",
   "mcpServers": {

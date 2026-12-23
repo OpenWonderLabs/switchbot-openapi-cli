@@ -2,8 +2,9 @@
 
 ## Release boundary
 
-The 0.3.0 integrations require CLI 3.9.0 or later. For QR sign-in, use CLI
-3.12.0 or later. Setup checks which sign-in commands the CLI supports.
+The 0.3.1 integrations require CLI 3.9.0 or later. For QR sign-in, use CLI
+3.12.0 or later. For the new agent QR flow, use CLI 3.13.0 or later.
+Setup checks which sign-in commands the CLI supports.
 
 The MCP profiles expose
 15 readonly, 18 default and 29 all-profile tools, including three retained

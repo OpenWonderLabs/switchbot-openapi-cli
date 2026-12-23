@@ -1,6 +1,6 @@
 {
   "name": "@switchbot/claude-code-plugin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "SwitchBot Claude Code plugin \u2014 wires Claude Code to the SwitchBot CLI MCP server using the default tool profile",
   "homepage": "https://github.com/OpenWonderLabs/switchbot-openapi-cli/tree/main/packages/claude-code-plugin",
