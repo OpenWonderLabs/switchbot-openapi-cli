@@ -9,6 +9,7 @@ beforeEach(() => {
   vi.spyOn(os, 'homedir').mockReturnValue(isolatedHome);
   vi.stubEnv('SWITCHBOT_TOKEN', 'fake-token');
   vi.stubEnv('SWITCHBOT_SECRET', 'fake-secret');
+  vi.stubEnv('CODEX_THREAD_ID', undefined);
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -195,7 +196,8 @@ describe('createClient', () => {
       expect(thrown.hint).toContain('switchbot auth qr');
       expect(thrown.hint).toContain('official sign-in link below the countdown');
       expect(thrown.hint).toContain('trusted private chat');
-      expect(thrown.hint).toContain('--no-wait --json');
+      expect(thrown.hint).toContain('auth login --agent --json');
+      expect(thrown.hint).toContain('Wait for an explicit request');
       expect(thrown.hint).toContain('local request count');
     });
 

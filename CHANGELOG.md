@@ -9,6 +9,25 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed (BREAKING)
+
+- When missing credentials block a requested device task in trusted private chat, CLI recovery and `agent-bootstrap` now recommend `start_private_qr` instead of `offer_sign_in`. The CLI does not start a login on its own. Rejected credentials and MCP still require permission to begin. Always ask before saving credentials.
+
+#### Upgrading CLI sign-in from 3.12.0 to 3.13.0
+
+- **QR expiry.** The service currently reports 120 seconds (2 minutes) per code. Follow the countdown or `expiresAt` for each code. Waiting longer does not extend its lifetime. If it expires, start sign-in again for a new code.
+- **Ordinary terminal.** Interactive `switchbot auth login` now waits for a terminal QR scan and save confirmation. For the previous blocking browser OAuth flow, use `switchbot auth login --method browser`. Outside agent shells, `auth login --json` still uses blocking browser OAuth and interactive `auth qr` still waits for sign-in.
+- **Codex and other supported terminal agents** (Claude Code, Gemini CLI, OpenCode, Cursor, Antigravity). By default, `auth login` and `auth qr`, including with `--json`, now return a pending session. Exit 0 can mean the QR is ready. Replace chains like `switchbot auth login && switchbot devices list` with the [private sign-in flow](docs/agent-guide.md#inline-sign-in-for-a-private-chat). Start with `switchbot auth login --json`. After the user returns, run `switchbot auth qr --status <sessionId> --json` and check `data.state` and `data.nextAction`. At `awaiting_confirmation`, ask before saving with `switchbot auth qr --confirm <sessionId> --json`. Wait for `connected` before listing devices.
+- **Existing asynchronous clients.** `switchbot auth qr --no-wait --json` was already asynchronous. Without `--output`, it still returns `inline_png` with base64 `data.qrPng` outside agent shells. Inside supported agents, it now adapts to the terminal like `switchbot auth login --agent --json`. Replace unconditional PNG decoding with a check of `data.presentation.kind`: read `data.qrText` for `inline_text`, `data.file_path` for `local_png`, or `data.qrPng` for `inline_png`. For `private_png`, use the path you supplied to `--output <file.png>`.
+
+### Changed
+
+- In private Codex chat, type `!switchbot auth qr --here` to see the QR directly if the assistant only shows an image label. This reuses a live CLI QR, including one saved with `--output`. Add `--ascii` for standard blocks when compact mode is opted in.
+- On Windows (including VS Code, PowerShell, CMD and Windows Terminal), WSL, and terminal agents without Kitty graphics, both Markdown and JSON agent sign-in now default to a stateless standard half-block text QR (no background worker process to be killed by Linux `bwrap` sandboxes or Windows Job Objects), so every font and TUI renders a scannable code and completes sign-in reliably. Opt into compact Unicode 16 octants with `SWITCHBOT_QR_COMPACT=1`.
+- On graphics-capable local Codex terminals, `switchbot auth login --agent --json` returns a private PNG at `data.file_path`; get the same live QR as text with `switchbot auth qr --show <sessionId> --ascii`.
+- Updated the Codex, Claude Code, and Gemini plugin guides to follow `data.auth.agentCommand` and deliver text QR code blocks natively instead of forcing `--output <file.png>`.
+- Fixed Windows file-unlink races in QR text redisplay (`--here` / `--show --ascii`), prevented piped agent commands from writing raw ANSI over host TUIs, and added immediate dead-worker detection on background QR receipts.
+
 ## [3.12.0]
 
 ### Added

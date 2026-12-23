@@ -5,7 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 const credentialsMock = vi.hoisted(() => ({
-  get: vi.fn(async () => ({ token: 'camera-test-token', secret: 'camera-test-secret' })),
+  read: vi.fn(async () => ({ token: 'camera-test-token', secret: 'camera-test-secret' })),
 }));
 
 vi.mock('../../src/credentials/keychain.js', () => ({
@@ -116,7 +116,7 @@ describe('camera MCP safety alignment', () => {
       axios.defaults.adapter = originalAdapter;
       cacheMock.devices.clear();
       cacheMock.getCachedDevice.mockClear();
-      credentialsMock.get.mockClear();
+      credentialsMock.read.mockClear();
       vi.unstubAllEnvs();
       __resetPrimedCredentials();
     }

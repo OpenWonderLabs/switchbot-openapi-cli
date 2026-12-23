@@ -42,6 +42,8 @@ If an active SwitchBot extension already provides the server, Gemini settings ta
 
 In a trusted private chat, say **“Sign me in to SwitchBot.”** With CLI access and inline images, the agent shows a QR code and, when available, a clickable official link right away. Private chat history is fine; don't forward the message. Scan with the SwitchBot App or open the link on the CLI computer. Tell the agent when you're done. Check the destination before approving a save or replacement.
 
+You can give the agent prior permission in this private chat to start sign-in when a device request needs credentials. The agent can show the QR immediately and continue the pending request after approval and safety checks. If the image did not appear, ask to see the same code again. Saving or replacing credentials still requires your consent.
+
 In a group, public or shared chat, or if the client cannot privately display images, run this yourself in a **private terminal**:
 
 ~~~bash

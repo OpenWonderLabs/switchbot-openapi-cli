@@ -51,7 +51,7 @@ function diagnostic(target: string, command: string[], fault: string) {
 
 describe('credential state runtime JSON boundary', () => {
   for (const target of ['config', 'default', 'named']) {
-    for (const command of [['doctor', '--section', 'credentials'], ['doctor'], ['config', 'show']]) {
+    for (const command of [['doctor', '--section', 'credentials'], ['doctor'], ['config', 'show'], ['auth', 'qr', '--status']]) {
       it.each(['revision', 'pending'])(`${target} ${command.join(' ')} returns one redacted error for unreadable %s`, fault => {
         const result = diagnostic(target, [...command, '--json'], fault);
         expect(result.status, result.stdout + result.stderr).toBe(1);

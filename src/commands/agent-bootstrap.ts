@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { agentLoginFlow, agentQrMode, cliSignInHint } from '../install/auth-hint.js';
 import { printJson, exitWithError } from '../utils/output.js';
 import { loadCache } from '../devices/cache.js';
 import {
@@ -6,6 +7,9 @@ import {
   deriveSafetyTier,
   CATALOG_SCHEMA_VERSION,
 } from '../devices/catalog.js';
+import { readCredentialScope } from '../credentials/scope.js';
+import { readConfigForUpdate } from '../credentials/files.js';
+import { controlBackgroundScan, redisplayModes } from '../auth/background-scan-login.js';
 import { readProfileMeta } from '../config.js';
 import { todayUsage, DAILY_QUOTA } from '../utils/quota.js';
 import { ALL_STRATEGIES } from '../utils/name-resolver.js';
@@ -43,7 +47,9 @@ const QUICK_REFERENCE = {
   history: ['history range <id> --since 7d', 'history stats <id>'],
   meta: ['devices meta set <id> --alias <name>', 'devices meta list', 'devices meta get <id>'],
   policy: ['policy validate', 'policy new', 'policy migrate'],
-  auth: ['auth keychain describe', 'auth keychain migrate', 'auth keychain get'],
+  auth: ['auth login --agent --json', 'auth login --agent --format markdown', 'auth qr --no-wait --json', 'auth qr --status', 'auth qr --confirm <sessionId>',
+    'auth qr --cancel <sessionId>', 'auth qr --show <sessionId> --ascii', 'auth qr --show <sessionId> --browser', 'auth qr --here',
+    'auth keychain describe', 'auth keychain migrate', 'auth keychain get'],
 };
 
 interface PolicyStatus {
@@ -86,16 +92,67 @@ interface CredentialsBackend {
   name: CredentialBackendName;
   label: string;
   writable: boolean;
+  verification?: 'not_checked';
 }
 
-async function readCredentialsBackend(): Promise<CredentialsBackend> {
+async function readCredentialsBackend(): Promise<CredentialsBackend | undefined> {
   try {
-    const store = await selectCredentialStore();
+    const store = await selectCredentialStore({ probeOnly: true });
     const desc = store.describe();
+    // Discovery only located secret-tool. Do not search the user's keyring.
+    if (store.name === 'secret-service') {
+      return { name: store.name, label: 'Secret Service helper detected (service unverified)',
+        writable: false, verification: 'not_checked' };
+    }
     return { name: store.name, label: desc.backend, writable: desc.writable };
   } catch {
-    return { name: 'file', label: 'File (~/.switchbot/config.json)', writable: true };
+    return undefined;
   }
+}
+
+function localCredentialState(backend?: CredentialsBackend) {
+  if (process.env.SWITCHBOT_TOKEN && process.env.SWITCHBOT_SECRET) return 'present';
+  try {
+    const scope = readCredentialScope();
+    // Do not read native secrets for discovery. A valid fallback file is
+    // still a local credential hint unless this account requires the keychain.
+    if (!scope.explicit && (scope.requireKeychain || !backend)) return 'unknown';
+    const { token, secret } = readConfigForUpdate(scope.file);
+    if (token?.trim() && secret?.trim()) return 'present';
+    if (!scope.explicit && backend?.name !== 'file') return 'unknown';
+    return token !== undefined || secret !== undefined ? 'partial' : 'missing';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function authSummary(backend?: CredentialsBackend) {
+  const credentialState = localCredentialState(backend);
+  const receipt = await controlBackgroundScan('status', undefined, false, true).catch(() => undefined);
+  const qrSessionState = receipt?.state ?? 'unknown';
+  const actions = { missing: 'start_private_qr', present: 'continue', partial: 'check_credentials', unknown: 'check_credentials' };
+  let nextAction = actions[credentialState];
+  if (receipt && 'owner' in receipt) nextAction = 'return_to_owner';
+  else if (['waiting_scan', 'waiting_app', 'awaiting_confirmation', 'connecting'].includes(qrSessionState)) nextAction = 'check_session';
+  // A completed login becomes "changed" after logout. Its receipt cannot
+  // authorize a retry, but must not block a new task on a known empty store.
+  else if (['unknown', 'verification_required', 'saved_unsynced'].includes(qrSessionState) ||
+      (qrSessionState === 'changed' && credentialState !== 'missing')) nextAction = 'check_credentials';
+  else if (receipt?.state === 'failed' && credentialState !== 'present') nextAction = receipt.recovery?.action ?? 'check_failure';
+  const mode = agentQrMode();
+  const modes = receipt?.state === 'waiting_scan' && 'sessionId' in receipt ? redisplayModes(receipt.sessionId) : [];
+  return {
+    credentialState, verification: 'not_checked', qrSessionState,
+    preferredMethod: 'qr', presentation: mode === 'image' ? 'local_png' : mode ? 'terminal_or_text' : 'qr_with_optional_browser_link',
+    requiresPrivateChat: true,
+    agentCommand: agentLoginFlow.start, supportsRedisplay: modes.length > 0,
+    redisplayModes: modes, requiresSaveConsent: true,
+    ...(nextAction === 'start_private_qr' && {
+      requiresDeviceRequest: true, requiresExplicitStart: false, browserCommand: agentLoginFlow.browserCommand,
+      agentInstructions: mode ? cliSignInHint('AUTH_REQUIRED') : `${agentLoginFlow.deviceRequest} ${agentLoginFlow.delivery}`,
+    }),
+    nextAction,
+  };
 }
 
 interface BootstrapOptions {
@@ -192,12 +249,17 @@ Examples:
         };
       });
 
+      const auth = await authSummary(credentialsBackend);
       const payload: Record<string, unknown> = {
         schemaVersion: AGENT_BOOTSTRAP_SCHEMA_VERSION,
         generatedAt: new Date().toISOString(),
         cliVersion: pkgVersion,
         identity: IDENTITY,
-        quickReference: QUICK_REFERENCE,
+        quickReference: {
+          ...QUICK_REFERENCE,
+          auth: QUICK_REFERENCE.auth.filter(command => !command.includes('--show ') ||
+            auth.redisplayModes.some(mode => command.endsWith('--' + mode))),
+        },
         safetyTiers: SAFETY_TIERS,
         nameStrategies: [...ALL_STRATEGIES],
         profile: meta
@@ -215,7 +277,8 @@ Examples:
           dailyLimit: DAILY_QUOTA,
         },
         policyStatus: readPolicyStatus(),
-        credentialsBackend,
+        credentialsBackend: credentialsBackend ?? { name: 'file', label: 'File fallback (backend unverified)', writable: false, verification: 'not_checked' },
+        auth,
         devices: cachedDevices,
         catalog: {
           scope,
@@ -225,14 +288,16 @@ Examples:
         // An empty array signals "nothing to act on" — agents should not treat
         // it as a disabled or missing field.
         hints: cachedDevices.length === 0
-          ? ['No cached devices. Run `switchbot devices list` to refresh the cache, or `switchbot schema export` for the full offline catalog.']
+          ? [auth.nextAction === 'start_private_qr'
+              ? 'No cached devices. For a requested device task, follow data.auth.agentInstructions before refreshing.'
+              : 'No cached devices. Run `switchbot devices list` to refresh the cache, or `switchbot schema export` for the full offline catalog.']
           : [],
       };
 
       const VALID_SECTIONS = new Set([
         'schemaVersion', 'generatedAt', 'cliVersion', 'identity', 'quickReference',
         'safetyTiers', 'nameStrategies', 'profile', 'quota', 'policyStatus',
-        'credentialsBackend', 'devices', 'catalog', 'hints',
+        'credentialsBackend', 'auth', 'devices', 'catalog', 'hints',
       ]);
 
       let finalPayload: Record<string, unknown> = payload as Record<string, unknown>;

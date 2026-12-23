@@ -18,8 +18,8 @@ import {
 import { nextRetryDelayMs, sleep, CircuitBreaker, CircuitOpenError } from '../utils/retry.js';
 import { recordRequest, checkDailyCap } from '../utils/quota.js';
 import { readProfileMeta } from '../config.js';
-import { getActiveProfile } from '../lib/request-context.js';
-import { signInHint } from '../install/auth-hint.js';
+import { getActiveProfile, requestContext } from '../lib/request-context.js';
+import { cliSignInHint, signInHint } from '../install/auth-hint.js';
 import { redactHeaders, warnOnceIfUnsafe } from '../utils/redact.js';
 import { primeCredentials } from '../credentials/prime.js';
 import { assertCredentialScope, readCredentialScope } from '../credentials/scope.js';
@@ -307,7 +307,8 @@ export function createClient(assertSigningCredentials?: (token: string, secret: 
             {
               transient: false,
               retryable: false,
-              hint: `Check the host credential environment first; \`switchbot quota status\` is only a local request count. ${signInHint()}`
+              hint: 'Check the host credential environment first; `switchbot quota status` is only a local request count. ' +
+                (requestContext.getStore()?.transport === 'mcp' ? signInHint() : cliSignInHint('AUTH_INVALID')),
             }
           );
         }

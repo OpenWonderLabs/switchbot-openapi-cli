@@ -229,7 +229,7 @@ describe('MCP resolved device type safety', () => {
 
       credentialStoreMock.mockResolvedValue({
         ...createFileBackend(), name: 'keychain',
-        get: async () => ({ token: 'replacement-token', secret: 'replacement-secret' }),
+        read: async () => ({ token: 'replacement-token', secret: 'replacement-secret' }),
       });
       const recovered = await client.callTool({ name: 'get_device_status', arguments: { deviceId: 'BOT1' } });
       expect(recovered.structuredContent).toMatchObject({ status: { deviceId: 'BOT1', account: 'replacement-token' } });

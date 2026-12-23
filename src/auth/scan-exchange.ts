@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import axios from 'axios';
+import { LoginError, serviceRecovery } from './login-recovery.js';
 import { ACCOUNT_API_BASE, OAUTH_CALLBACK_PORT, OAUTH_CLIENT_ID, OAUTH_SCOPE, SCAN_SERVICE_ID } from './constants.js';
 import { exchangeCodeForCredentials } from './token-exchange.js';
 import { configPathHint, credentialCommand } from '../install/auth-hint.js';
@@ -26,6 +27,8 @@ async function request(
   options: { data?: Record<string, unknown>; params?: Record<string, string>; token?: string } = {},
 ): Promise<Record<string, unknown>> {
   const { data, params, token } = options;
+  const stage = path.endsWith('/qrcode') ? 'challenge' : path.endsWith('/status') ? 'poll' : 'exchange';
+  let network = false;
   try {
     const response = await axios.request<{ statusCode?: number; body?: Record<string, unknown> }>({
       url: `${ACCOUNT_API_BASE}${path}`,
@@ -34,10 +37,12 @@ async function request(
       maxRedirects: 0, timeout: 12_000,
     });
     if (response.data?.statusCode === 100 && response.data.body) return response.data.body;
-  } catch {
+  } catch (err) {
+    network = axios.isAxiosError(err) && !err.response;
     // Axios errors can include authentication headers, request bodies and query values.
   }
-  throw new Error(`SwitchBot scan login request failed. ${configPathHint()}Try again or use \`${credentialCommand()} auth login\` in a private terminal.`);
+  throw new LoginError(`SwitchBot scan login request failed. ${configPathHint()}For browser sign-in use \`${credentialCommand()} auth login --method browser\` in a private terminal.`,
+    serviceRecovery(stage, network));
 }
 
 export async function createScanChallenge(signal: AbortSignal): Promise<ScanChallenge> {
@@ -47,7 +52,7 @@ export async function createScanChallenge(signal: AbortSignal): Promise<ScanChal
   if (typeof qrContent !== 'string' || !qrContent || qrContent.length > 2_048 ||
       typeof qrToken !== 'string' || !qrToken ||
       typeof expiresIn !== 'number' || !Number.isInteger(expiresIn) || expiresIn <= 0 || expiresIn > 86_400) {
-    throw new Error('SwitchBot returned an invalid QR login session.');
+    throw new LoginError('SwitchBot returned an invalid QR login session.', serviceRecovery('challenge'));
   }
   return { qrContent, qrToken, expiresAt: startedAt + expiresIn * 1_000, pollMs: pollInterval(body.pollInterval) };
 }
@@ -66,13 +71,13 @@ export async function pollScanChallenge(challenge: ScanChallenge, signal: AbortS
     case 4: case 6: case 7: return { state: 'expired' } as const;
     case 5: return { state: 'cancelled' } as const;
   }
-  throw new Error('SwitchBot could not complete App scan confirmation.');
+  throw new LoginError('SwitchBot could not complete App scan confirmation.', serviceRecovery('poll'));
 }
 
 export async function redeemScanChallenge(authCode: string, signal: AbortSignal) {
   const account = await request(`${SCAN_PATH}/token`, signal, { data: { serviceID: SCAN_SERVICE_ID, authCode } });
   const token = account.accessToken ?? account.access_token;
-  if (typeof token !== 'string' || !token) throw new Error('SwitchBot did not issue a scan login token.');
+  if (typeof token !== 'string' || !token) throw new LoginError('SwitchBot did not issue a scan login token.', serviceRecovery('exchange'));
   const merchant = await request('/merchant/v1/oauth/code', signal, {
     token,
     data: {
@@ -86,11 +91,12 @@ export async function redeemScanChallenge(authCode: string, signal: AbortSignal)
       deviceName: 'SwitchBot CLI',
     },
   });
-  if (typeof merchant.code !== 'string' || !merchant.code) throw new Error('SwitchBot did not issue an OpenAPI authorization code.');
+  if (typeof merchant.code !== 'string' || !merchant.code) throw new LoginError('SwitchBot did not issue an OpenAPI authorization code.', serviceRecovery('exchange'));
   signal.throwIfAborted();
   try {
     return await exchangeCodeForCredentials(merchant.code, REDIRECT_URI);
-  } catch {
-    throw new Error('SwitchBot OpenAPI credential exchange failed.');
+  } catch (error) {
+    if (error instanceof LoginError) throw error;
+    throw new LoginError('SwitchBot OpenAPI credential exchange failed.', serviceRecovery('exchange'));
   }
 }

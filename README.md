@@ -25,6 +25,10 @@ the countdown in a browser on the same computer. Check that the service is
 **SwitchBot** before approving. Return to the terminal and press Enter to save
 your first login to `default`. You don't need to copy API keys.
 
+The service currently reports **120 seconds (2 minutes)** per QR code.
+Follow the countdown for your code. If it expires, run `switchbot auth qr`
+again to get a new one.
+
 Keep the code and link private. Press Ctrl+C to cancel before saving.
 If your installed CLI doesn't list `qr` under `switchbot auth --help`,
 upgrade it or use `switchbot auth login` for browser sign-in to a profile.
@@ -75,7 +79,13 @@ or open the official link on the CLI computer. Tell the agent when you're done
 and check the destination before approving the save. In shared chats, use a
 private terminal instead. Never send tokens, secrets or local page addresses.
 
-The agent needs private image delivery and local CLI access, or a trusted stdio
+With local CLI access, no Skill or MCP plugin is required. For a device task
+blocked by missing credentials in a trusted private chat, the CLI directs the
+agent to show a QR immediately. Codex gets a text QR or private PNG
+without opening a browser. Saving or replacing credentials still requires
+separate consent. An ordinary `devices list` never launches a login on its own.
+
+The agent needs private display and local CLI access, or a trusted stdio
 server started with `switchbot mcp serve --local-auth --agent-qr`. With only
 `--local-auth`, authorization happens on a private page. HTTP and read-only MCP
 servers don't expose sign-in tools. See [inline sign-in](./docs/agent-guide.md#inline-sign-in-for-a-private-chat)
@@ -267,13 +277,69 @@ switchbot gemini doctor [--quiet] [--json]             # check CLI + MCP + crede
 
 ```bash
 switchbot auth qr [--ascii | --browser]
-switchbot auth login [--no-open] [--timeout 60]
+switchbot auth login                              # QR on a private interactive terminal
+switchbot auth login --method browser [--no-open] [--timeout 60]
+switchbot auth login --agent --format markdown     # ready-to-copy QR for private text chat
+switchbot auth login --agent --json [--output <new-file.png> | --browser] [--timings]
 switchbot auth qr --no-wait --json [--output <new-file.png>]
+switchbot auth qr --show <sessionId> --ascii        # standard text for the same live chat QR
+switchbot auth qr --here [--ascii]
+switchbot auth qr --show <sessionId> --browser      # only if auth.redisplayModes includes browser
 switchbot auth qr --status [sessionId]
 switchbot auth qr --confirm <sessionId>
 switchbot auth qr --cancel <sessionId>
 switchbot auth keychain describe/set/get/migrate/delete/recover
 ```
+
+Plain interactive `auth login` now shows a QR and asks before saving. Use
+`--method browser` to select browser OAuth. Outside supported agent shells, legacy JSON and
+piped login keep the blocking browser flow, as do `--no-open` and explicit
+timeout invocations. A timeout after `auth login` uses seconds. A root timeout
+before the command uses milliseconds for HTTP requests.
+
+Agent mode does not wait for sign-in. Check `state` and `nextAction` before continuing.
+In supported terminal agents (Codex, Claude Code, Gemini CLI, OpenCode, Cursor,
+Antigravity), `auth login` and `auth qr` default to a background QR session
+without launching a browser or another terminal. In agent shells, `auth qr --ascii`
+also requires a separate save confirmation, even with `--profile` or `--config`.
+Run `switchbot agent-bootstrap --sections auth --json` to preview the suggested
+presentation and command without starting a login. Automatic login and
+`--agent --json` use the same selection: remote shells, Windows, WSL, headless
+or unknown terminals, and non-Codex terminal agents default to stateless
+standard half-block text QR (no background worker process to be terminated by
+sandboxes or Windows Job Objects), so every terminal and font can render a
+scannable code directly. Locally in Codex, Kitty-compatible graphics or a
+desktop display with a non-dumb terminal suggest PNG. Set
+`SWITCHBOT_QR_MODE=text` or `SWITCHBOT_QR_MODE=image` to override the local
+Codex preference (unset to restore automatic selection).
+If a Codex reply only shows a label, **type `!switchbot auth qr --here` in the
+private Codex input box**, including the `!`. Codex displays the command
+output directly. It reuses the current unscanned CLI code or starts one
+if none is pending. Add `--ascii` if compact characters appear as boxes. Use the
+same profile or config throughout. After approving in the app, tell the agent;
+saving credentials still requires separate consent.
+For `switchbot auth login --agent --json`, show `data.qrText` verbatim in a code
+block when present. On local desktop/graphics Codex terminals (or with
+`SWITCHBOT_QR_MODE=image`), it returns a private 256 × 256 PNG at
+`data.file_path`; follow `data.hint` to show the image inline in the private
+reply. The file is
+removed when scanned, cancelled or expired. If only a label appears or the
+image is hard to scan, ask for the same QR as text (`auth qr --show <sessionId> --ascii`).
+Remote shells, non-Codex terminal agents, and clients unable to save the PNG get text instead.
+Use `--agent --format markdown` to request text from the start.
+Standard half-block characters are the default for broad font and TUI
+compatibility. To opt into compact Unicode 16 octants on a capable local
+Windows Terminal with a Unicode 16 font (such as recent Cascadia Mono), set
+`SWITCHBOT_QR_COMPACT=1`.
+Only scan on a private screen. Do not start a second login.
+`--output` still writes a private PNG. `--agent --json --browser` explicitly
+opens a private page and cancels if it isn't requested within five seconds.
+If a restricted sandbox or Windows command runner terminates the background
+worker before sign-in completes, run `switchbot auth qr` in a private terminal
+(or approve unsandboxed execution for the login command).
+Only `connected` confirms a saved login. To measure local startup, approvals,
+exchange and storage separately, include `--timings` at start and on subsequent
+JSON status or confirmation calls.
 
 ### `config`
 

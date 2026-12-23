@@ -478,6 +478,30 @@ describe('auth login', () => {
     verifyCredsMock.mockReset();
   });
 
+  it.each([['browser', '--method', 'browser'], ['legacy JSON'], ['explicit timeout', '--timeout', '30']])(
+    'preserves blocking %s login until verification and save', async (_label, ...flags) => {
+      browserLoginMock.mockResolvedValue({ token: 'tok-abc123', secret: 'sec-xyz987' });
+      verifyCredsMock.mockResolvedValue({ ok: true });
+      selectMock.mockResolvedValue(makeStore({ writable: true }));
+      const res = await runCli(['auth', 'login', '--json', ...flags]);
+      expect(res.exitCode).toBe(0);
+      expect(JSON.parse(res.stdout.join('')).data).toMatchObject({ loggedIn: true, verified: true });
+    });
+
+  it.each([
+    [['auth', 'login', '--timeout', '30'], 30_000],
+    [['auth', 'login', '--timeout=60'], 60_000],
+    [['--timeout', '4500', 'auth', 'login'], 120_000],
+    [['--profile', 'login', '--timeout', '4500', 'auth', 'login'], 120_000],
+    [['--config', 'login', '--timeout=4500', 'auth', 'login'], 120_000],
+    [['--timeout', '4500', 'auth', 'login', '--timeout=30', '--profile', 'login'], 30_000],
+  ] as const)('keeps the browser deadline distinct from root HTTP timeouts (%#)', async (argv, timeoutMs) => {
+    browserLoginMock.mockRejectedValue(new Error('cancelled'));
+    selectMock.mockResolvedValue(makeStore({ writable: true }));
+    expect((await runCommand(registerAuthCommand, [...argv])).exitCode).toBe(1);
+    expect(browserLoginMock).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs }));
+  });
+
   it('saves credentials and exits 0 on success', async () => {
     browserLoginMock.mockResolvedValue({ token: 'tok-abc123', secret: 'sec-xyz987' });
     verifyCredsMock.mockResolvedValue({ ok: true });

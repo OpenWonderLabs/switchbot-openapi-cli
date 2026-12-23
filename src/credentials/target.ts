@@ -38,12 +38,14 @@ export async function assertCredentialTarget(target: CredentialTarget): Promise<
   if (!await targetUnchanged(target)) throw new CredentialScopeChangedError();
 }
 
+export function fileTargetUnchanged(target: CredentialTarget): boolean {
+  const file = readConfigForUpdate(target.scope.file);
+  return !!fs.lstatSync(target.scope.file, { throwIfNoEntry: false }) === target.fileExists &&
+    JSON.stringify(file) === JSON.stringify(target.file);
+}
+
 export async function targetUnchanged(target: CredentialTarget): Promise<boolean> {
-  if (target.file) {
-    const file = readConfigForUpdate(target.scope.file);
-    return !!fs.lstatSync(target.scope.file, { throwIfNoEntry: false }) === target.fileExists &&
-      JSON.stringify(file) === JSON.stringify(target.file);
-  }
+  if (target.file) return fileTargetUnchanged(target);
   return sameFields(target.fields, await readStoreFields(target.store!, target.profile));
 }
 
