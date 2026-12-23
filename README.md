@@ -169,8 +169,8 @@ Install the [OpenClaw MCP bundle](./packages/openclaw-skill/) from a **local arc
 after [installing the CLI and signing in](#installation):
 
 ```bash
-npm pack @switchbot/openclaw-skill@0.3.0
-openclaw plugins install ./switchbot-openclaw-skill-0.3.0.tgz --force --accept-capabilities
+npm pack @switchbot/openclaw-skill@0.3.1
+openclaw plugins install ./switchbot-openclaw-skill-0.3.1.tgz --force --accept-capabilities
 ```
 
 `switchbot install --agent openclaw` isn't supported. Installing the bundle

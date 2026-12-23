@@ -1,6 +1,6 @@
 {
   "name": "@switchbot/openclaw-skill",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "OpenClaw MCP bundle that verifies prerequisites and delegates to the default MCP profile of @switchbot/openapi-cli >= 3.9.0.",
   "homepage": "https://github.com/OpenWonderLabs/switchbot-openapi-cli/tree/main/packages/openclaw-skill",
