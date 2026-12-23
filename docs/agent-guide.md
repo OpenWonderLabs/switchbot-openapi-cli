@@ -214,6 +214,13 @@ The tool can replace credentials for the selected profile or explicit config fil
 
 ### Inline sign-in for a private chat
 
+**[CLI 3.13.0 upgrade](../CHANGELOG.md#upgrading-cli-sign-in-from-3120-to-3130).**
+In Codex, even `switchbot auth login --json` can exit 0 with
+`data.state: "waiting_scan"`. For `data.nextAction: "present_qr"`, use the
+presentation below. For `wait_for_scan`, wait for the user. For `check_display`,
+check `data.auth.redisplayModes` as described below before showing the same QR again.
+Keep `data.sessionId` for status and save confirmation.
+
 In a trusted one-to-one chat, an explicit request to sign in or show a login
 QR is enough. Show the QR image and official link directly without a second
 display prompt. Ordinary private chat history is fine. This does **not**
@@ -311,17 +318,19 @@ requested; `page_requested` is not approval.
    `switchbot auth login --agent --json --output <new-private-file.png>`.
    On older versions that support background QR use
    `switchbot auth qr --no-wait --json --output <new-private-file.png>`.
-   Outside supported agent shells, `auth qr --no-wait --json` returns
+   Without `--output` outside supported agent shells, `auth qr --no-wait --json` returns
    `presentation.kind: "inline_png"` with base64 `data.qrPng`. Inside supported
    agent shells (Codex, Claude Code, Gemini CLI, OpenCode, Cursor, Antigravity),
    both `auth login --agent --json` and `auth qr --no-wait --json` adapt to the
    terminal environment — branch on `data.presentation.kind`:
    - `inline_text`: copy `data.qrText` verbatim into one text code block.
    - `local_png`: follow `data.hint` to display `data.file_path` inline.
-   - `private_png` (explicit `--output <file.png>`): display the saved PNG file inline.
+   - `private_png` (explicit `--output <file.png>`): display the file at the supplied path. Do not expect `data.file_path` or `data.qrPng`.
    - `inline_png`: display base64 `data.qrPng` inline.
+   - `private_browser` (explicit `auth login --agent --browser --json`): the private page displays the QR on the CLI host. No QR payload is returned.
+
    Preserve any `--profile` or `--config` on every command. `--status` never reprints the QR or link.
-2. Show the returned QR according to `data.presentation.kind` (copy `data.qrText`
+2. If a QR payload or file is available, show it according to `data.presentation.kind` (copy `data.qrText`
    verbatim for `inline_text`, or display the PNG inline — not the path, JSON or
    base64 — for image modes). Include the exact clickable `verificationUrl` if
    present, destination (`profile` or selected config file), whether credentials
@@ -338,8 +347,9 @@ requested; `page_requested` is not approval.
    a callback, a profile flag or generic permission to install as consent to save.
 4. On refusal, use `cancel` with the same ID or `switchbot auth qr --cancel <id>`.
    Expired sessions cannot be resumed. Wait for a new request before restarting.
-   Only `connected` means the account was saved. Follow the recovery rules above
-   for `changed` and `saved_unsynced`. Verify with `list_devices` on the same
+   Only `connected` confirms sign-in. For `saved_unsynced`, credentials were saved
+   but refresh failed. Follow the recovery rules above for `changed`,
+   `verification_required` and `saved_unsynced`. Verify with `list_devices` on the same
    connection or `switchbot devices list --json` at the same destination before
    continuing. Revalidate the original device, capabilities, policy and intent.
    Never replay an action that may already have been dispatched.
