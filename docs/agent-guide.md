@@ -346,7 +346,10 @@ requested; `page_requested` is not approval.
    `switchbot auth qr --confirm <id> --json`. Never treat a successful scan,
    a callback, a profile flag or generic permission to install as consent to save.
 4. On refusal, use `cancel` with the same ID or `switchbot auth qr --cancel <id>`.
-   Expired sessions cannot be resumed. Wait for a new request before restarting.
+   The service currently reports 120 seconds (2 minutes) per QR code.
+   Use the returned `expiresAt` for each session. Redisplay does not extend it.
+   If the session expires, wait for a new user request, then start a fresh
+   session to get a new code.
    Only `connected` confirms sign-in. For `saved_unsynced`, credentials were saved
    but refresh failed. Follow the recovery rules above for `changed`,
    `verification_required` and `saved_unsynced`. Verify with `list_devices` on the same

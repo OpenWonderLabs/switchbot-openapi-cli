@@ -25,6 +25,10 @@ the countdown in a browser on the same computer. Check that the service is
 **SwitchBot** before approving. Return to the terminal and press Enter to save
 your first login to `default`. You don't need to copy API keys.
 
+The service currently reports **120 seconds (2 minutes)** per QR code.
+Follow the countdown for your code. If it expires, run `switchbot auth qr`
+again to get a new one.
+
 Keep the code and link private. Press Ctrl+C to cancel before saving.
 If your installed CLI doesn't list `qr` under `switchbot auth --help`,
 upgrade it or use `switchbot auth login` for browser sign-in to a profile.
